@@ -1,6 +1,6 @@
 # Two-server VPN – experimental
 
-The Android **0.4.0-alpha6** prerelease offers guided **Double VPN** setup.
+The Android prerelease offers guided **Double VPN** setup.
 You can select any of the ten Android methods for either leg. Live connection
 and recovery results apply to the exact paths and builds in the test reports.
 The standalone [two-server Ubuntu scripts](https://github.com/VictorBoykoV/two-hop-vpn-gateway)

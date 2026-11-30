@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha6"><img src="https://img.shields.io/badge/prerelease-0.4.0--alpha6-ee3038?style=flat-square" alt="0.4.0-alpha6 prerelease"></a>
+  <a href="https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha7"><img src="https://img.shields.io/badge/prerelease-0.4.0--alpha7-ee3038?style=flat-square" alt="0.4.0-alpha7 prerelease"></a>
   <img src="https://img.shields.io/badge/interface-English-7058d9?style=flat-square" alt="English interface">
   <img src="https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square" alt="Android 8 and later">
   <img src="https://img.shields.io/badge/server-Ubuntu%20LTS-e95420?style=flat-square" alt="Ubuntu LTS">
@@ -36,16 +36,15 @@ See the [device guide](https://rookstride.com/connect) for supported clients and
 profile formats. The website offers a browser demo, a public VPN workspace and
 assistant setup. [Rookstride website](https://rookstride.com) · [VPN workspace](https://web.rookstride.com/) · [Assistant setup](https://rookstride.com/agents)
 
-**Android 0.4.0-alpha6** requires Android 8 or later. ARM64 is the recommended
+**Android 0.4.0-alpha7** requires Android 8 or later. ARM64 is the recommended
 download for most Android phones.
 
-- [Download ARM64 from Rookstride (69.6 MB)](https://rookstride.com/downloads/rookstride-0.4.0-alpha6-arm64.apk)
-- [Download the signed ARM64 APK from GitHub](https://github.com/VictorBoykoV/rookstride/releases/download/v0.4.0-alpha6/rookstride-0.4.0-alpha6-arm64.apk)
-- [Universal APK for supported 32-bit ARM and x86_64 devices](https://github.com/VictorBoykoV/rookstride/releases/download/v0.4.0-alpha6/rookstride-0.4.0-alpha6-universal.apk)
-- [Release notes, checksums and corresponding source](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha6)
+- [Download the signed ARM64 APK (69.6 MB)](https://github.com/VictorBoykoV/rookstride/releases/download/v0.4.0-alpha7/rookstride-0.4.0-alpha7-arm64.apk)
+- [Universal APK for supported 32-bit ARM and x86_64 devices](https://github.com/VictorBoykoV/rookstride/releases/download/v0.4.0-alpha7/rookstride-0.4.0-alpha7-universal.apk)
+- [Release notes, checksums and corresponding source](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha7)
 
-The signed release passed a saved-profile upgrade on Android 8 and live
-AmneziaWG Double VPN traffic on an Android 16 emulator. See the
+The signed release upgraded alpha6 in place on an Android 9 emulator and
+reopened an AmneziaWG Double VPN on two test VPSs. See the
 [current release test scope](docs/TESTING.md) and
 [Ubuntu compatibility](docs/UBUNTU-COMPATIBILITY.md) for your chosen method.
 
@@ -101,6 +100,8 @@ management interface is in English.
 | Deploy | Install a selected protocol and filtering over pinned SSH. |
 | Connect | Use the app's embedded clients on Android. |
 | Share | Export a compatible profile or reusable sign-in, depending on the method. |
+| Save owner access | Use one encrypted `.rookaccess` file for selected Single or Double VPN setups. |
+| Share multiple connections | Collect device VPN profiles in a `.rookbundle` file. |
 | Manage access | Organize servers, VPN users, shared accounts and separate device logins. |
 | See connections | Inspect sessions, observed endpoints, VPN addresses and counters; disconnect or revoke access. |
 | Track usage | Optionally collect daily and monthly estimates with a small local SQLite service. |

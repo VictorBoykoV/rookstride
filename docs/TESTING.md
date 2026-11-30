@@ -1,5 +1,17 @@
 # Testing and release gates
 
+## Android 0.4.0-alpha7
+
+The [signed 0.4.0-alpha7 prerelease](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha7)
+has version code 45. Both signed APKs passed package, signer and native
+alignment checks. The release JVM suite passed 444 tests.
+
+The signed universal APK upgraded alpha6 in place on Android 9 / API 28.
+The emulator verified matching connection status and action text. It
+reopened both pinned members of an existing AmneziaWG Double VPN, carried
+traffic through the expected exit and saved owner access again. A physical
+phone upgrade and other live VPN routes require separate qualification.
+
 ## Android 0.4.0-alpha6
 
 The [signed 0.4.0-alpha6 prerelease](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha6)
