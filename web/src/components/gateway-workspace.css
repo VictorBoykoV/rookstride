@@ -1,9 +1,6 @@
 body:has(.gateway-app) {
   background: var(--canvas);
 }
-body:has(.gateway-app) footer {
-  display: none;
-}
 .gateway-app {
   padding: clamp(0.75rem, 2.4vw, 2rem);
   padding-block-end: max(clamp(0.75rem, 2.4vw, 2rem), env(safe-area-inset-bottom));
@@ -79,16 +76,16 @@ body:has(.gateway-app) footer {
   padding: 2rem;
 }
 @media (min-height: 29rem) {
-  body:has(.gateway-app) {
-    height: 100vh;
-    height: 100dvh;
+  .site-content:has(.gateway-app) {
+    block-size: 100vh;
+    block-size: 100dvh;
     display: flex;
     flex-direction: column;
   }
-  body:has(.gateway-app) > header {
+  .site-content:has(.gateway-app) > header {
     flex: none;
   }
-  body:has(.gateway-app) #main {
+  .site-content:has(.gateway-app) > #main {
     flex: 1 1 0;
     min-block-size: 0;
   }
@@ -102,7 +99,6 @@ body:has(.gateway-app) footer {
   }
   .gateway-panel {
     overflow: auto;
-    overscroll-behavior-y: contain;
     scrollbar-gutter: stable;
     scroll-padding-block: 1rem;
     border-end-start-radius: inherit;

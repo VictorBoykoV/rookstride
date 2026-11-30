@@ -30,16 +30,36 @@ if [[ ${VPN_PORT:-500} != 500 && ${VPN_PORT:-500} != 4500 ]]; then
 fi
 
 if [[ ${PAIR_ENTRY:-NO} != YES ]]; then
-iptables -N SINGLEVPN_FWD 2>/dev/null || true
-iptables -F SINGLEVPN_FWD
-iptables -A SINGLEVPN_FWD -s "$CLIENT_POOL" -o "$UPLINK" \
-  -m policy --dir in --pol ipsec --proto esp -j ACCEPT
-iptables -A SINGLEVPN_FWD -d "$CLIENT_POOL" \
-  -m policy --dir out --pol ipsec --proto esp \
-  -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-iptables -A SINGLEVPN_FWD -s "$CLIENT_POOL" -j REJECT
-iptables -A SINGLEVPN_FWD -d "$CLIENT_POOL" -j REJECT
-ensure_jump iptables filter FORWARD SINGLEVPN_FWD
+  # Replace the owned forwarding chain atomically so a reload cannot open
+  # a window between removing the DNS guard and admitting tunnel traffic.
+  {
+    printf '*filter\n:SINGLEVPN_FWD - [0:0]\n-F SINGLEVPN_FWD\n'
+    if [[ ${PAIR_EXIT:-NO} == YES ]]; then
+      for protocol in udp tcp; do
+        printf '%s\n' "-A SINGLEVPN_FWD -s $CLIENT_POOL -p $protocol --dport 53 -m policy --dir in --pol ipsec --proto esp -j REJECT"
+      done
+    fi
+    cat <<EOF
+-A SINGLEVPN_FWD -s $CLIENT_POOL -o $UPLINK -m policy --dir in --pol ipsec --proto esp -j ACCEPT
+-A SINGLEVPN_FWD -d $CLIENT_POOL -m policy --dir out --pol ipsec --proto esp -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A SINGLEVPN_FWD -s $CLIENT_POOL -j REJECT
+-A SINGLEVPN_FWD -d $CLIENT_POOL -j REJECT
+COMMIT
+EOF
+  } | iptables-restore --wait --noflush
+  ensure_jump iptables filter FORWARD SINGLEVPN_FWD
+
+  if [[ ${PAIR_EXIT:-NO} == YES ]]; then
+    # DNAT only decapsulated queries from this exit's private client pool.
+    {
+      printf '*nat\n:SINGLEVPN_DNS - [0:0]\n-F SINGLEVPN_DNS\n'
+      for protocol in udp tcp; do
+        printf '%s\n' "-A SINGLEVPN_DNS -s $CLIENT_POOL -p $protocol --dport 53 -m policy --dir in --pol ipsec --proto esp -j DNAT --to-destination $DNS_IP:53"
+      done
+      printf 'COMMIT\n'
+    } | iptables-restore --wait --noflush
+    ensure_jump iptables nat PREROUTING SINGLEVPN_DNS
+  fi
 
 iptables -t nat -N SINGLEVPN_NAT 2>/dev/null || true
 iptables -t nat -F SINGLEVPN_NAT

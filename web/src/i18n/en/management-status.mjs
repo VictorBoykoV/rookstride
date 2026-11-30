@@ -1,8 +1,12 @@
 // English fallback for existing API and MCP callers. The UI resolves stable keys in its own locale.
 export const gatewayMessages = {
+  administratorReviewRequired:
+    "Administrator access changed or this review expired. Refresh administrator access and review again.",
+  administratorRevocationUnknown:
+    "The administrator change could not be confirmed. Refresh administrator access before trying again.",
   ready: "Your server passed the pre-installation checks.",
   occupied:
-    "This server has existing software, listeners or an unfinished setup. Use a fresh server for this installation.",
+    "The worker found a server setting it cannot safely use. Preinstalled software, firewall rules or an earlier setup can cause this. Check with your VPS provider before changing the server.",
   unsupported:
     "This setup needs a dedicated Ubuntu 22.04, 24.04 or 26.04 LTS server with root access on a supported processor.",
   running:
@@ -18,6 +22,12 @@ export const gatewayMessages = {
   protocolInstalled: "The installation passed the server checks.",
   protocolFailed:
     "Protocol setup stopped before verification. Inspect the server before trying again.",
+  additionalProtocolFailed:
+    "The additional protocol did not pass verification. You can still manage your existing VPN.",
+  additionalProtocolUnknown:
+    "The additional installation could not be confirmed. Reopen the server to check which protocols are available.",
+  ikeCoexistUnavailable:
+    "IKEv2 could not be added safely. Check UDP ports 500 and 4500, the server’s DNS configuration, and any unfinished VPN setup.",
   failed:
     "The installation or its checks did not finish successfully. Inspect the server before another attempt.",
   indeterminate:
@@ -43,7 +53,14 @@ export const gatewayMessages = {
   identityMismatch:
     "The server’s SSH identity differs from the supplied fingerprint. Its password was withheld.",
   inspectionUnavailable:
-    "Could not inspect this server. Check its address, SSH fingerprint, port and root sign-in.",
+    "Could not inspect this server. Check its address, SSH fingerprint, port and sign-in.",
+  sshAuthenticationRejected:
+    "The verified server rejected the SSH sign-in. Check the SSH user and password.",
+  sshSudoRequired:
+    "SSH sign-in succeeded. This account needs sudo access to set up or manage a VPN.",
+  ubuntuRootLoginRequired: "Reopen this server using the root SSH account to reinstall Ubuntu.",
+  hostKeyUnavailable:
+    "Could not read this server’s SSH fingerprint. Check its address and SSH port.",
   invalidInstallDetails: "Review the username, VPN password and confirmation.",
   operationBusy: "Wait for the current operation to finish.",
   verifiedSessionRequired:
@@ -55,6 +72,8 @@ export const gatewayMessages = {
   invalidUbuntuReinstall: "Review the Ubuntu version, recovery details and erase confirmation.",
   ubuntuReviewUnavailable:
     "The server could not prepare a reinstall review. Check the disk, boot layout and any active maintenance in your provider console.",
+  ubuntuBootNotEnabled:
+    "Browser reinstall is available for BIOS servers. Use your VPS provider’s rebuild tool for this server.",
   ubuntuReviewExpired:
     "Review the Ubuntu reinstall again. The previous review expired or the server changed.",
   ubuntuReinstalling:
@@ -64,6 +83,9 @@ export const gatewayMessages = {
     "The saved Ubuntu job does not match the hosted server. Reopen the workspace to check its current state.",
   removalReviewRequired:
     "Review the VPN removal again. The previous review may have expired or changed.",
+  pairSetupReviewExpired:
+    "Review the Double VPN setup again. The previous approval expired or changed.",
+  setupReviewExpired: "This setup review expired. Check the server again before installing.",
   protocolReviewRequired:
     "Review the VPN protocol, port and owner again before starting setup.",
   protocolRuntimeUnavailable:
@@ -78,6 +100,16 @@ export const gatewayMessages = {
     "The entry server has existing private DNS state. Use a clean entry server or review the existing VPN and DNS setup before trying again.",
   pairRecoveryUnavailable:
     "The owner recovery file could not be verified for this Double VPN. Check the file, passphrase and both server identities.",
+  pairReplacementUnsupported:
+    "Replacing a server requires the current gateway recipe and a Double VPN with an AmneziaWG entry and an AmneziaWG or VLESS TCP/REALITY exit.",
+  pairReplacementDistinct:
+    "Choose a third server with its own address, SSH key and physical identity.",
+  pairReplacementOccupied:
+    "The replacement server did not pass its checks. Check for an existing VPN or a port conflict.",
+  pairReplacementChanged:
+    "The current route or guest list changed while checking the candidate. Check the replacement again.",
+  pairReplacementUnavailable:
+    "Could not verify the active pair or its replacement exit. Check the current pair’s health and the candidate’s SSH access.",
   rosterChanged:
     "The guest list or gateway changed. Refresh and review before trying again.",
   invalidRoster:

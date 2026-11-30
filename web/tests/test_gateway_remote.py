@@ -1,11 +1,13 @@
 """Exercise guards locally using source files and fake target observations only."""
 import base64
 import contextlib
+import datetime
 import gzip
 from copy import deepcopy
 import hashlib
 import io
 import re
+import sqlite3
 import sys
 import importlib.util
 import json
@@ -34,6 +36,25 @@ class PairWrapperGuards(unittest.TestCase):
                 "engine": "native-v2", "entry_protocol": entry_protocol, "exit_protocol": exit_protocol,
                 "vpn_port": self.ports[entry_protocol],
                 "tunnel_port": 443 if exit_protocol == "awg" else self.ports[exit_protocol]}
+
+    def test_management_detection_requires_a_configured_owned_member_with_matching_local_address(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            with patch.object(gateway, "PAIR_MANIFEST", path), \
+                 patch.object(gateway, "valid_address", side_effect=lambda ip: ip in ("192.0.2.17", "198.51.100.18")):
+                self.assertIsNone(gateway.detect_pair_member("192.0.2.17"))
+                path.touch()
+                for role, address, peer in (("entry", "192.0.2.17", "198.51.100.18"),
+                                            ("exit", "198.51.100.18", "192.0.2.17")):
+                    manifest = {"configured": True, "plan": {**self.envelope(role=role), **gateway.PAIR_ROUTE_FIELDS}}
+                    with patch.object(gateway, "read_pair_manifest", return_value=(b"", manifest)):
+                        self.assertEqual(gateway.detect_pair_member(address),
+                                         {"state": "pairDetected", "role": role, "peerAddress": peer})
+                        self.assertIsNone(gateway.detect_pair_member(peer))
+                        manifest["configured"] = False
+                        self.assertIsNone(gateway.detect_pair_member(address))
+                with patch.object(gateway, "read_pair_manifest", side_effect=gateway.GuardError):
+                    self.assertIsNone(gateway.detect_pair_member("192.0.2.17"))
 
     def test_fresh_pair_envelopes_match_all_android_default_topologies(self):
         path = WEB.parent / "android/overlay/java/org/strongswan/android/rookstride/SingleProtocols.java"
@@ -345,6 +366,90 @@ class PairWrapperGuards(unittest.TestCase):
 
 
 class GatewayGuards(unittest.TestCase):
+    def test_reused_ike_install_holds_an_interruption_marker_before_mutation(self):
+        request = {"address": "192.0.2.8", "login": "owner", "vpnPassword": "sample-only", "files": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = Path(tmp)
+            fake = {"state": "removed"}
+            with (
+                patch.object(gateway, "OWNER", owner),
+                patch.object(gateway, "bundle", return_value={}),
+                patch.object(gateway, "exclusive_install", side_effect=contextlib.nullcontext),
+                patch.object(gateway, "inspect", return_value=fake),
+                patch.object(gateway, "guarded_ike_reuse", return_value=False) as reusable,
+                patch.object(gateway.tempfile, "TemporaryDirectory", side_effect=OSError("fixture")),
+            ):
+                self.assertEqual(gateway.install(request)["state"], "occupied")
+                self.assertFalse((owner / "ike.pending").exists())
+                reusable.return_value = True
+                with self.assertRaises(OSError):
+                    gateway.install(request)
+            self.assertTrue((owner / "ike.pending").is_file())
+            with patch.object(gateway, "OWNER", owner), patch.object(gateway, "guarded_fresh") as fresh:
+                self.assertEqual(gateway.inspect(request["address"])["state"], "occupied")
+                fresh.assert_not_called()
+
+    def test_ike_reuse_accepts_only_the_recorded_filter_bindings(self):
+        filter_path = Path("/var/lib/rookstride-filter/state.json")
+        record = {"owner": "rookstride-native-filter-v1", "address": "10.253.0.1",
+                  "api_port": 3001, "dns_port": 5354}
+        ssh = 'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))'
+        dns = 'udp UNCONN 0 0 10.253.0.1:5354 0.0.0.0:* users:(("AdGuardHome",pid=2,fd=6))'
+        socket_list = ssh + "\n" + dns
+
+        def response(args):
+            if args[0] == "/usr/bin/ss":
+                return socket_list
+            if args[0] == "/usr/sbin/ip":
+                return "[]"
+            return "rookstride-filter.service loaded active running\n"
+
+        with (
+            patch.object(gateway.os.path, "lexists", side_effect=lambda path: path == filter_path),
+            patch.object(gateway.Path, "glob", return_value=()),
+            patch.object(gateway, "require_secure_directory"),
+            patch.object(gateway, "read_owned", return_value=json.dumps(record).encode()),
+            patch.object(gateway.subprocess, "run", return_value=SimpleNamespace(returncode=2)),
+            patch.object(gateway.shutil, "which", return_value=None),
+            patch.object(gateway, "run", side_effect=response),
+            patch.dict(gateway.os.environ, {"SSH_CONNECTION": "192.0.2.1 55123 192.0.2.8 22"}),
+        ):
+            self.assertTrue(gateway.guarded_ike_reuse("192.0.2.8"))
+            socket_list += "\n" + dns.replace("5354", "500")
+            self.assertFalse(gateway.guarded_ike_reuse("192.0.2.8"))
+
+    def test_reviewed_pair_removal_allows_only_the_same_clear_server_to_be_reused(self):
+        address = "192.0.2.8"
+        machine = b"fixture-machine-id\n"
+        receipt_path = gateway.OWNER / "pair.removed.json"
+        receipt = {"version": 1, "address": address, "pair": "a" * 32,
+                   "machine": gateway.hashlib.sha256(machine).hexdigest()}
+        def response(command):
+            if command[0] == "/usr/bin/systemctl":
+                return services
+            return json.dumps(routes)
+
+        services = "docker.service loaded active running\n"
+        routes = [{"dst": "172.17.0.0/16"}]
+        with (
+            patch.object(gateway, "valid_address", return_value=True),
+            patch.object(gateway, "read_owned", return_value=json.dumps(receipt).encode()) as read,
+            patch.object(gateway.Path, "read_bytes", return_value=machine),
+            patch.object(gateway.os.path, "lexists", side_effect=lambda path: path == receipt_path),
+            patch.object(gateway, "run", side_effect=response),
+        ):
+            self.assertTrue(gateway.removed_pair_available(address))
+            self.assertFalse(gateway.removed_pair_available("192.0.2.9"))
+            routes.append({"dst": str(gateway.POOL_NETWORKS[0])})
+            self.assertFalse(gateway.removed_pair_available(address))
+            routes.pop()
+            services = "strongswan-starter.service loaded active running\n"
+            self.assertFalse(gateway.removed_pair_available(address))
+            services = "docker.service loaded active running\n"
+            receipt["machine"] = "b" * 64
+            read.return_value = json.dumps(receipt).encode()
+            self.assertFalse(gateway.removed_pair_available(address))
+
     def test_usage_excludes_identities_and_inactive_sessions(self):
         active = {"state": "ESTABLISHED", "children": [{}], "upload": 10, "download": 36,
                   "user": "private", "endpoint": "192.0.2.3"}
@@ -355,6 +460,25 @@ class GatewayGuards(unittest.TestCase):
             "available": True, "sessions": 1, "upload": 10, "download": 36})
         admin.sessions.side_effect = OSError("local monitoring unavailable")
         self.assertEqual(gateway.live_ike_usage(admin), {"available": False})
+
+    def test_ike_monthly_usage_reads_offline_accounts_without_changing_the_ledger(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "usage.db"
+            month = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+            with patch.object(gateway, "owned_file", side_effect=lambda file, _size: file.open("rb")):
+                self.assertIsNone(gateway.monthly_ike_usage(root, {"offline"}))
+                with contextlib.closing(sqlite3.connect(path)) as db, db:
+                    db.execute("CREATE TABLE daily (user TEXT, day TEXT, upload INTEGER, download INTEGER)")
+                    db.executemany("INSERT INTO daily VALUES (?,?,?,?)", [
+                        ("offline", month + "-01", 3, 5), ("offline", month + "-02", 4, 8),
+                        ("revoked", month + "-01", 17, 19), ("offline", "2000-01-01", 20, 30),
+                    ])
+                before = path.read_bytes()
+                self.assertEqual(gateway.monthly_ike_usage(root, {"offline"}), {
+                    "month": month, "accounts": [{"login": "offline", "upload": 7, "download": 13}],
+                })
+                self.assertEqual(path.read_bytes(), before)
 
     def test_inspection_reports_supported_release_and_keeps_other_targets_ineligible(self):
         releases = (
@@ -757,6 +881,64 @@ class GatewayGuards(unittest.TestCase):
             with patch.object(gateway, "CONFLICTS", (str(path),)):
                 self.assertTrue(gateway.has_conflicting_files())
 
+    def test_unstarted_ubuntu_review_leaves_fresh_single_vpn_available(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as patches:
+            state = Path(tmp) / "rookstride-reinstall"
+            state.mkdir(mode=0o700)
+            planned = state / ("planned-" + "a" * 32)
+            planned.mkdir(mode=0o700)
+            for name in ("ssh_host_ecdsa_key", "ssh_host_ecdsa_key.pub"):
+                (planned / name).write_text("synthetic key fixture")
+            plan = state / "plan.json"
+            details = {"version": "24.04", "job": "a" * 32, "token": "b" * 64,
+                       "fingerprint": "SHA256:" + "c" * 43, "scope": {}, "expires": 1000}
+            plan.write_text(json.dumps(details))
+            patches.enter_context(patch.object(gateway, "REINSTALL_STATE", state))
+            patches.enter_context(patch.object(gateway, "CONFLICTS", (str(state.parent / "rookstride*"),)))
+            patches.enter_context(patch.object(gateway, "require_secure_directory"))
+            patches.enter_context(patch.object(gateway, "owned_file", side_effect=lambda path, *args, **kwargs: path.open("rb")))
+
+            self.assertTrue(gateway.has_conflicting_files())
+            self.assertFalse(gateway.has_conflicting_files(allow_reinstall_review=True))
+            for unexpected in ("current.json", "foreign-data", "a" * 32):
+                marker = state / unexpected
+                marker.touch()
+                self.assertTrue(gateway.has_conflicting_files(allow_reinstall_review=True))
+                gateway.invalidate_unstarted_reinstall_review()
+                self.assertTrue(plan.exists())
+                marker.unlink()
+            plan.write_text(json.dumps({**details, "paired_operation": "d" * 32}))
+            self.assertTrue(gateway.has_conflicting_files(allow_reinstall_review=True))
+            plan.write_text(json.dumps(details))
+            state.chmod(0o755)
+            self.assertTrue(gateway.has_conflicting_files(allow_reinstall_review=True))
+            state.chmod(0o700)
+
+            owner = state.parent / "web-gateway"
+            patches.enter_context(patch.object(gateway, "OWNER", owner))
+            patches.enter_context(patch.object(gateway, "SINGLE_STATE", state.parent / "single"))
+            patches.enter_context(patch.object(gateway, "inspect", return_value={"state": "ready"}))
+            patches.enter_context(patch.dict(sys.modules, routes=SimpleNamespace(PROTOCOLS=())))
+            patches.enter_context(patch.dict(gateway.os.environ, SSH_CONNECTION="192.0.2.2 1024 203.0.113.20 22"))
+
+            def start_protocol(request):
+                if request["action"] == "plan":
+                    return {"port": 51820}
+                self.assertFalse(plan.exists())
+                return {"job": "d" * 32, "bundle": "e" * 64, "install_context": {"instance": "f" * 32}}
+
+            single = SimpleNamespace(model=SimpleNamespace(PROTOCOLS=["awg"]),
+                                     action=Mock(side_effect=start_protocol))
+            address = "203.0.113.20"
+            request = {"method": "awg"}
+            self.assertEqual(gateway.single_action(single, request, "protocolReview", address, "admin"), {"port": 51820})
+            self.assertTrue(plan.exists())
+            result = gateway.single_action(single, {**request, "port": 51820}, "protocolApply", address, "admin")
+            self.assertEqual(result["job"], "d" * 32)
+            self.assertFalse(plan.exists())
+            self.assertTrue(planned.is_dir())
+            self.assertFalse(gateway.has_conflicting_files(allow_reinstall_review=True))
+
     def test_refuses_unknown_actions_private_targets_and_extra_inputs(self):
         for req in ({"action": "run"}, {"action": "inspect", "files": {}},
                     {"action": "profile", "address": "127.0.0.1"},
@@ -827,6 +1009,7 @@ class GatewayGuards(unittest.TestCase):
                 stack.enter_context(patch.object(gateway, "OWNER", root / "owner"))
                 stack.enter_context(patch.object(gateway, "exclusive_install", contextlib.nullcontext))
                 stack.enter_context(patch.object(gateway, "inspect", return_value={"state":"ready"}))
+                invalidate_review = stack.enter_context(patch.object(gateway, "invalidate_unstarted_reinstall_review"))
                 stack.enter_context(patch.object(gateway.tempfile, "TemporaryDirectory", local_workspace))
                 stack.enter_context(patch.object(gateway.subprocess, "Popen", fake_process))
                 stack.enter_context(patch.object(gateway, "ca_der", return_value=b"test public certificate"))
@@ -846,6 +1029,7 @@ class GatewayGuards(unittest.TestCase):
                     self.assertNotIn("fixture value", record)
                 self.assertEqual(len(temporary_paths), 1 if installer_code else 2)
                 self.assertFalse(temporary_paths[0].exists())
+                invalidate_review.assert_called_once_with()
 
 
 class RouteRuntime(unittest.TestCase):
@@ -942,6 +1126,149 @@ class RouteRuntime(unittest.TestCase):
                 self.assertEqual(simple.action.call_count, 1)
 
 
+class ProviderDockerPreflight(unittest.TestCase):
+    def test_firewall_signature_ignores_counters_and_covers_packet_policy(self):
+        iptables = "*filter\n:FORWARD DROP [0:0]\n-A FORWARD -j DOCKER-USER\nCOMMIT\n"
+        nft = [{"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "handle": 3,
+                         "expr": [{"counter": {"packets": 4, "bytes": 32}}, {"drop": None}]}}]
+        expected = gateway.docker_firewall_signature(iptables, "", nft)
+        nft[0]["rule"]["handle"] = 38
+        nft[0]["rule"]["expr"][0]["counter"]["packets"] = 99
+        self.assertEqual(gateway.docker_firewall_signature(iptables.replace("[0:0]", "[1:8]"), "", nft), expected)
+        self.assertNotEqual(gateway.docker_firewall_signature(iptables.replace("DROP", "ACCEPT"), "", nft), expected)
+        nft[0]["rule"]["expr"][1] = {"accept": None}
+        self.assertNotEqual(gateway.docker_firewall_signature(iptables, "", nft), expected)
+
+    def test_docker_baseline_requires_empty_inventory_and_only_default_networks(self):
+        info = "0 0 /var/lib/docker inactive"
+        networks = "none null\nbridge bridge\nhost host\n"
+        for facts, volumes, links, expected in (
+            (info, "", networks, True),
+            ("1 0 /var/lib/docker inactive", "", networks, False),
+            (info, "stored-data\n", networks, False),
+            (info, "", networks + "site bridge\n", False),
+        ):
+            with self.subTest(expected=expected, facts=facts, volumes=volumes, links=links), \
+                 patch.object(gateway, "require_secure_directory"), \
+                 patch.object(gateway, "run", side_effect=[facts, volumes, links]):
+                self.assertEqual(gateway.idle_docker_image(), expected)
+
+
+class NativeProtocolInventory(unittest.TestCase):
+    def test_managed_native_listener_does_not_waive_ike_port_conflicts(self):
+        rows = [
+            'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+            'tcp LISTEN 0 128 *:443 *:* users:(("xray",pid=2,fd=4))',
+            'udp UNCONN 0 0 10.253.0.1:5354 0.0.0.0:* users:(("AdGuardHome",pid=3,fd=5))',
+        ]
+        listeners = {("tcp", "443"): {"xray"}, ("udp", "4500"): {"docker-proxy"}}
+        dns = {("udp", "10.253.0.1", "5354")}
+        self.assertFalse(gateway.reserved_socket_or_application("\n".join(rows), "22", dns, listeners))
+        self.assertTrue(gateway.reserved_socket_or_application("\n".join(rows).replace('"xray"', '"foreign"'), "22", dns, listeners))
+        busy = 'udp UNCONN 0 0 0.0.0.0:4500 0.0.0.0:* users:(("docker-proxy",pid=4,fd=6))'
+        self.assertTrue(gateway.reserved_socket_or_application("\n".join([*rows, busy]), "22", dns, listeners))
+
+    def test_trusttunnel_endpoint_can_keep_its_loopback_forwarder(self):
+        rows = [
+            'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+            'tcp LISTEN 0 128 *:443 *:* users:(("trusttunnel_end",pid=2,fd=4))',
+            'tcp LISTEN 0 128 127.0.0.1:32001 *:* users:(("rook-routes",pid=3,fd=5))',
+        ]
+        listeners = {("tcp", "443"): {"trusttunnel_end", "trusttunnel_endpoint"}}
+        self.assertFalse(gateway.reserved_socket_or_application("\n".join(rows), "22", (), listeners))
+        public = "\n".join(rows).replace("127.0.0.1:32001", "*:32001")
+        self.assertTrue(gateway.reserved_socket_or_application(public, "22", (), listeners))
+
+    def test_inventory_selects_ike_or_native_only_with_verified_ownership(self):
+        with patch.object(gateway, "protocol_inventory", return_value={"awg": (None, {})}), \
+             patch.object(gateway, "native_status", return_value={"state": "protocolInstalled", "method": "awg"}), \
+             patch.object(gateway, "ike_report", return_value={"state": "installed", "method": "ikev2"}) as ike:
+            mixed = ["awg", "ikev2"]
+            self.assertEqual(gateway.protocol_status("192.0.2.8")["installedMethods"], mixed)
+            self.assertEqual(gateway.protocol_status("192.0.2.8", "ikev2"),
+                             {"state": "installed", "method": "ikev2", "installedMethods": mixed})
+            ike.return_value = None
+            with self.assertRaises(gateway.Conflict):
+                gateway.protocol_status("192.0.2.8", "ikev2")
+
+    def test_addition_revalidates_owned_inventory_and_reviewed_port_before_start(self):
+        address = "203.0.113.20"
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as patches:
+            root = Path(tmp)
+            patches.enter_context(patch.object(gateway, "OWNER", root / "web"))
+            patches.enter_context(patch.object(gateway, "SINGLE_STATE", root / "single"))
+            patches.enter_context(patch.object(gateway, "CONFIG", root / "ipsec.conf"))
+            patches.enter_context(patch.object(gateway, "inspect", return_value={"state": "protocolInstalled"}))
+            patches.enter_context(patch.object(gateway, "protocol_inventory", return_value={"awg": (None, {})}))
+            patches.enter_context(patch.object(gateway, "native_status", return_value={"state": "protocolInstalled"}))
+            patches.enter_context(patch.object(gateway, "native_markers", return_value={}))
+            patches.enter_context(patch.dict(sys.modules, routes=SimpleNamespace(PROTOCOLS=())))
+            patches.enter_context(patch.dict(gateway.os.environ, SSH_CONNECTION="192.0.2.2 1024 203.0.113.20 22"))
+            gateway.OWNER.mkdir()
+            (gateway.SINGLE_STATE / "awg").mkdir(parents=True)
+            install = {"job": "a" * 32, "bundle": "b" * 64, "install_context": {"instance": "c" * 32}}
+            single = SimpleNamespace(
+                model=SimpleNamespace(PROTOCOLS=["awg", "xray", "xhttp"]),
+                filtering=SimpleNamespace(load=lambda: {"instance": "shared"}),
+                runtime=SimpleNamespace(load=lambda method: {"filtering": "shared"}),
+                action=Mock(side_effect=lambda req: {"port": 8443} if req["action"] == "plan" else install),
+            )
+            review = {"method": "xray", "additional": True}
+            self.assertEqual(gateway.single_action(single, review, "protocolReview", address, "admin"), {"port": 8443})
+            self.assertFalse((gateway.OWNER / "protocol.pending").exists())
+            (gateway.SINGLE_STATE / "xhttp").mkdir()
+            apply = {**review, "port": 8443}
+            with self.assertRaises(gateway.Conflict):
+                gateway.single_action(single, apply, "protocolApply", address, "admin")
+            self.assertEqual(single.action.call_count, 1)
+            (gateway.SINGLE_STATE / "xhttp").rmdir()
+            result = gateway.single_action(single, apply, "protocolApply", address, "admin")
+            self.assertEqual(result["job"], install["job"])
+            self.assertEqual([call.args[0]["action"] for call in single.action.call_args_list], ["plan", "plan", "start"])
+            self.assertEqual(single.action.call_args[0][0]["port"], 8443)
+            self.assertTrue((gateway.OWNER / "protocol.xray.json").exists())
+            self.assertTrue((gateway.SINGLE_STATE / "awg").exists())
+
+    def test_old_web_marker_and_verified_android_receipt_share_management(self):
+        address = "203.0.113.20"
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as patches:
+            root = Path(tmp)
+            for label, path in (("OWNER", "owner"), ("SINGLE_STATE", "single"),
+                                ("CONFIG", "ipsec.conf"), ("PAIR_MANIFEST", "pair/manifest.json")):
+                patches.enter_context(patch.object(gateway, label, root / path))
+            patches.enter_context(patch.object(gateway, "require_secure_directory"))
+            patches.enter_context(patch.object(gateway, "valid_address", side_effect=lambda value: value == address))
+            patches.enter_context(patch.object(gateway, "read_owned", side_effect=lambda path, limit: path.read_bytes()))
+            gateway.OWNER.mkdir()
+            for method, job, instance, port in (("awg", "a" * 32, "b" * 32, 51820),
+                                                 ("xray", "c" * 32, "d" * 32, 443)):
+                bundle = "e" * 64
+                state = gateway.SINGLE_STATE / method / "state.json"
+                state.parent.mkdir(parents=True)
+                state.write_text(json.dumps({
+                    "owner": "rookstride-single-v1", "protocol": method, "server": address,
+                    "instance": instance, "port": port, "filtering": "filter-fixture",
+                }))
+                status = gateway.SINGLE_STATE / "jobs" / job / "status.json"
+                status.parent.mkdir(parents=True)
+                status.write_text(json.dumps({
+                    "state": "complete", "job": job, "protocol": method, "bundle": bundle,
+                    "install_context": {"instance": instance, "source": bundle},
+                }))
+                if method == "awg":
+                    (gateway.OWNER / "protocol.json").write_text(json.dumps({
+                        "address": address, "method": method, "job": job, "instance": instance, "bundle": bundle,
+                    }))
+            report = gateway.inspect(address)
+            self.assertEqual(report["method"], "awg")
+            self.assertEqual(report["installedMethods"], ["awg", "xray"])
+            self.assertEqual(gateway.protocol_status(address, "xray")["port"], 443)
+            (gateway.SINGLE_STATE / "jobs" / ("c" * 32) / "status.json").unlink()
+            self.assertEqual(gateway.protocol_status(address)["installedMethods"], ["awg"])
+            with self.assertRaises(gateway.Conflict):
+                gateway.protocol_status(address, "xray")
+
+
 class ProtocolMaintenance(unittest.TestCase):
     def setUp(self):
         self.filters = {
@@ -1002,6 +1329,54 @@ class ProtocolMaintenance(unittest.TestCase):
             gateway.protocol_filter(self.single, "xray", {"enabled": True})
         self.single.action.assert_not_called()
 
+    def test_xhttp_dns_repair_dry_runs_and_restores_the_config_on_a_failed_probe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "runtime" / "server.json"
+            path.parent.mkdir()
+            original = '{"route": "legacy", "users": ["admin", "guest"]}\n'
+            path.write_text(original)
+            state = {"protocol": "xhttp", "filtering": "same-filter", "port": 443}
+            updated = {**state, "dns_transport": "direct-v1"}
+            self.single.model = SimpleNamespace(DIRECT_DNS="direct-v1", xray_server=Mock(
+                side_effect=lambda config, _: {**json.loads(original),
+                    "route": "direct" if "dns_transport" in config else "legacy"}))
+            self.single.ensure_idle = Mock()
+            self.filtering.ready = Mock(return_value=True)
+            runtime = self.single.runtime
+            runtime.load.return_value = state
+            runtime.directory = Mock(return_value=root)
+            runtime.ROOT = root
+            runtime.atomic = lambda target, value: target.write_text(value)
+            runtime.user_updates = SimpleNamespace(ensure_no_runtime_update=Mock())
+            runtime.save = Mock()
+            runtime.reality_session_ready = Mock(side_effect=[False, True])
+
+            def command(args, timeout):
+                if "-test" in args:
+                    self.assertEqual(path.read_text(), original)
+                    self.assertEqual(json.loads(Path(args[-1]).read_text())["route"], "direct")
+
+            runtime.command = Mock(side_effect=command)
+            with patch.object(gateway, "read_owned", side_effect=lambda target, _: target.read_bytes()):
+                self.assertTrue(gateway.protocol_filter(self.single, "xhttp", {}, browser_xhttp=True)["dnsRepairNeeded"])
+                with self.assertRaises(gateway.GuardError):
+                    gateway.protocol_filter(self.single, "xhttp", {"repairDns": True})
+                with self.assertRaisesRegex(ValueError, "connection check failed"):
+                    gateway.protocol_filter(self.single, "xhttp", {"repairDns": True}, browser_xhttp=True)
+                self.assertEqual(path.read_text(), original)
+                runtime.save.assert_not_called()
+                restart = ["systemctl", "restart", "rookstride-single-xhttp"]
+                self.assertEqual([call.args[0] for call in runtime.command.call_args_list].count(restart), 2)
+                result = gateway.protocol_filter(self.single, "xhttp", {"repairDns": True}, browser_xhttp=True)
+                self.assertFalse(result["dnsRepairNeeded"])
+                runtime.save.assert_called_once_with(updated)
+                self.assertEqual(json.loads(path.read_text()), {"route": "direct", "users": ["admin", "guest"]})
+                runtime.load.return_value = updated
+                runtime.command.reset_mock()
+                self.assertFalse(gateway.protocol_filter(self.single, "xhttp", {"repairDns": True}, browser_xhttp=True)["dnsRepairNeeded"])
+                runtime.command.assert_not_called()
+
     def test_protocol_usage_scopes_and_withholds_private_rows(self):
         for method, kind, scope, profiles in (
             ("awg", "handshake", "interface", 1),
@@ -1039,6 +1414,21 @@ class ProtocolMaintenance(unittest.TestCase):
                 self.assertEqual(gateway.protocol_usage(self.single, "awg"), {"available": False})
         self.single.action.return_value = None
         self.assertEqual(gateway.protocol_usage(self.single, "awg"), {"available": False})
+
+    def test_account_counters_merge_connections_and_exclude_unknown_and_revoked_logins(self):
+        self.single.action.return_value = {
+            "protocol": "openvpn", "statistics_kind": "sessions", "monitoring_available": True,
+            "running": True, "recent_peers": 3,
+            "connections": [
+                {"user": "admin", "upload": 3, "download": 6, "generation": "private"},
+                {"user": "admin", "upload": 2, "download": 4, "vpn_addresses": ["192.0.2.1"]},
+                {"user": "revoked", "upload": 7, "download": 5},
+            ],
+        }
+        with patch.object(gateway, "protocol_roster", return_value={"users": ["admin", "unseen"]}):
+            report = gateway.protocol_usage(self.single, "openvpn", by_account=True)
+        self.assertEqual(report["upload"], 12)
+        self.assertEqual(report["accounts"], [{"login": "admin", "upload": 5, "download": 10}])
 
     def test_maintenance_refuses_unverified_gateway_before_native_helper(self):
         for action in ("protocolFilter", "protocolUsage"):

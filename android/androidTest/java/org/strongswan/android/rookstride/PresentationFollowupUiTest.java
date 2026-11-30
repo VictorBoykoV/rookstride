@@ -176,15 +176,15 @@ public final class PresentationFollowupUiTest {
         Button control=(Button)tagged(activity,"quick-connection-control");int[] location=new int[2];control.getLocationOnScreen(location);assertEquals("The quick action moved between states",baseline[0],location[1]);assertEquals("The quick pager changed height",baseline[1],pager(activity).getHeight());wholeText(control);assertEquals(1,control.getLineCount());assertTrue("Action text is hidden behind its spinner or padding",control.getLayout().getLineWidth(0)<=control.getWidth()-control.getCompoundPaddingLeft()-control.getCompoundPaddingRight()+1);assertTrue("The accessible action lost the full VPN state",control.getContentDescription().toString().contains(fullStatus));
     }
 
-    @Test public void startingAndStoppingKeepOneLineAndTheSameCardHeight()throws Exception{
+    @Test public void connectionStatusAndActionAgreeAndKeepTheSameCardHeight()throws Exception{
         try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
             final int[] height={0};screen.onActivity(activity->height[0]=pager(activity).getHeight());
             screen.onActivity(activity->call(activity,"beginConnectionTap",new Class<?>[]{Gateway.class,boolean.class},awg,false));idle();
-            onView(allOf(withTagValue(is((Object)"quick-connection-control")),isDisplayed())).check(matches(withText("Starting"))).check((view,error)->{if(error!=null)throw error;assertEquals(1,((Button)view).getLineCount());});
+            onView(allOf(withTagValue(is((Object)"quick-connection-control")),isDisplayed())).check(matches(withText("Connecting…"))).check((view,error)->{if(error!=null)throw error;assertEquals(1,((Button)view).getLineCount());});
             screen.onActivity(activity->assertEquals(height[0],pager(activity).getHeight()));ScreenshotProof.save(context,"presentation-starting-single-line");
             screen.onActivity(activity->{state(awg,"connected");activity.stateChanged();});idle();
             screen.onActivity(activity->call(activity,"beginConnectionTap",new Class<?>[]{Gateway.class,boolean.class},awg,true));idle();
-            onView(allOf(withTagValue(is((Object)"quick-connection-control")),isDisplayed())).check(matches(withText("Stopping"))).check((view,error)->{if(error!=null)throw error;assertEquals(1,((Button)view).getLineCount());});
+            onView(allOf(withTagValue(is((Object)"quick-connection-control")),isDisplayed())).check(matches(withText("Disconnecting…"))).check((view,error)->{if(error!=null)throw error;assertEquals(1,((Button)view).getLineCount());});
             screen.onActivity(activity->assertEquals(height[0],pager(activity).getHeight()));ScreenshotProof.save(context,"presentation-stopping-single-line");
         }
     }

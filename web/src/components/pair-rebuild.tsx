@@ -17,6 +17,7 @@ import {
   isRecoveryFile,
 } from "./pair-management";
 import styles from "./server-setup.module.css";
+import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
 
 export const rebuildOperation = /^[a-f0-9]{32}$/;
 const rebuildConfirmation = "REBUILD BOTH SERVERS AND RESTORE DOUBLE VPN";
@@ -346,8 +347,8 @@ export function PairRebuild({
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !installed || !hasSession || status.state !== "idle") return;
-    const data = new FormData(event.currentTarget);
-    event.currentTarget.reset();
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const password = data.get("rebuildPassword");
     const entryUbuntu = data.get("entryUbuntu");
     const exitUbuntu = data.get("exitUbuntu");
@@ -392,6 +393,7 @@ export function PairRebuild({
       )
         throw new Error("rebuild review");
       if (signal.aborted) return;
+      form.reset();
       setStartable(true);
       record({
         state: "reviewed",
@@ -416,8 +418,8 @@ export function PairRebuild({
         : !(status.state === "reviewed" && startable))
     )
       return;
-    const data = new FormData(event.currentTarget);
-    event.currentTarget.reset();
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const confirmation = data.get("rebuildConfirmation");
     const password = data.get("rebuildPassword");
     if (confirmation !== rebuildConfirmation) return;
@@ -431,7 +433,6 @@ export function PairRebuild({
       setNote(text.archiveRequired);
       return;
     }
-    setStartable(false);
     setNote("");
     run(async (signal) => {
       const body: RebuildRequest = {
@@ -448,9 +449,16 @@ export function PairRebuild({
         const result = await statusFrom(await post(body, signal));
         if (result.operation !== currentOperation)
           throw new Error("rebuild operation");
-        if (!signal.aborted) record(result);
-      } catch {
+        if (!signal.aborted) {
+          form.reset();
+          setStartable(false);
+          record(result);
+        }
+      } catch (error) {
+        if (error instanceof WorkerQueueCancelled) throw error;
         if (signal.aborted) return;
+        form.reset();
+        setStartable(false);
         setStatusIssue(true);
         setNote(text.dispatchUnconfirmed);
         const result = await statusFrom(
@@ -586,6 +594,7 @@ export function PairRebuild({
               <button className="button primary" type="submit" disabled={busy}>
                 {resuming ? text.resume : text.start}
               </button>
+              <WorkerQueueStatus actions={["pairRebuildStart", "pairRebuildResume"]} />
             </form>
           )}
           {status.state === "restored" && (
@@ -633,6 +642,7 @@ export function PairRebuild({
           <button className="button secondary" type="submit" disabled={busy}>
             {text.review}
           </button>
+          <WorkerQueueStatus actions={["pairRebuildReview"]} />
         </form>
       )}
       {note && (

@@ -34,6 +34,7 @@ SERVICES=('rookstride-ike-cert-renew.timer','rookstride-ike-cert-renew.service',
           'single-vps-vpn-firewall','single-vps-vpn-dns-address')
 CHAINS=(('iptables','filter','INPUT','SINGLEVPN_INPUT'),
         ('iptables','nat','PREROUTING','SINGLEVPN_ALT'),
+        ('iptables','nat','PREROUTING','SINGLEVPN_DNS'),
         ('iptables','filter','FORWARD','SINGLEVPN_FWD'),
         ('iptables','nat','POSTROUTING','SINGLEVPN_NAT'),
         ('ip6tables','filter','FORWARD','SINGLEVPN_V6_SINK'))

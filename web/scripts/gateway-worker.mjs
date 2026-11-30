@@ -5,16 +5,25 @@ import {
   recipeFiles,
   verifiedRouteArchive,
 } from "./gateway-ssh.mjs";
-import { readScopedAdministration } from "./gateway-access.mjs";
+import {
+  changeAdministrationCredential,
+  readAdministrationInventory,
+  readScopedAdministration,
+} from "./gateway-access.mjs";
+import { singleProtocolCatalog } from "../src/lib/gateway-input.mjs";
 import {
   hostedServerMatches,
   matchesUbuntuJob,
 } from "../src/lib/hosted-ubuntu.mjs";
+import {
+  validAdministrationRevision, validAdministrationRole, validAdministrationSubject,
+} from "../src/lib/scoped-administration.mjs";
 
 let client;
 let address;
 let rootPassword;
 let routePlan;
+let verifiedNativeMethod;
 const pilot = process.env.ROOKSTRIDE_WORKER_ENROLLMENT
   ? JSON.parse(process.env.ROOKSTRIDE_WORKER_ENROLLMENT)
   : null;
@@ -22,6 +31,7 @@ const pairRebuild = process.env.ROOKSTRIDE_WORKER_PAIR_REBUILD
   ? JSON.parse(process.env.ROOKSTRIDE_WORKER_PAIR_REBUILD)
   : null;
 const reinstall = process.env.ROOKSTRIDE_GATEWAY_OS_REINSTALL === "1";
+const scopedAdministration = process.env.ROOKSTRIDE_GATEWAY_SCOPED_ADMINISTRATION === "1";
 const pairedReinstallActions = ["pairUbuntuReview", "pairUbuntuPlan", "pairUbuntuApply"];
 
 function allowsPairRebuild(input) {
@@ -124,9 +134,25 @@ process.on("message", async (input) => {
       process.send({ ok: true, result });
       return;
     }
-    if (input.action === "administrationStatus") {
-      if (pilot || !client || !address) throw new Error("connection");
-      const result = await readScopedAdministration(client, address, input.method);
+    if (["administrationStatus", "administrationInventory", "administrationRevoke", "administrationRole"].includes(input.action)) {
+      const roleChange = input.action === "administrationRole";
+      const mutation = roleChange || input.action === "administrationRevoke";
+      if (
+        !scopedAdministration || !client || !address ||
+        (pilot && (pilot.pending || pilot.current?.address !== address)) ||
+        Object.keys(input).length !== (roleChange ? 6 : mutation ? 5 : 2) || !verifiedNativeMethod ||
+        (mutation && (!validAdministrationSubject(input.kind, input.id) ||
+          !validAdministrationRevision(input.revision))) ||
+        (roleChange && (input.kind !== "device" || !validAdministrationRole(input.role))) ||
+        input.method !== verifiedNativeMethod
+      ) throw new Error("connection");
+      const result = mutation
+        ? await changeAdministrationCredential(
+          client, address, input.method, input.kind, input.id, input.revision, roleChange ? input.role : undefined,
+        )
+        : await (input.action === "administrationStatus" ? readScopedAdministration : readAdministrationInventory)(
+          client, address, input.method,
+        );
       process.send({ ok: true, result });
       return;
     }
@@ -139,11 +165,16 @@ process.on("message", async (input) => {
         throw new Error("connection");
       client = await openSsh(input);
       address = input.address;
-      if (reinstall && input.action === "inspect" && !/[\u0000\r\n]/.test(input.password))
+      if (reinstall && input.action === "inspect" && (input.sshUser ?? "root") === "root" &&
+          !/[\u0000\r\n]/.test(input.password))
         rootPassword = input.password;
       client.once("close", () => process.exit(0));
     }
+    if (["inspect", "protocolRemoveApply", "removeApply", "ubuntuApply"].includes(input.action))
+      verifiedNativeMethod = undefined;
     const request = { action: input.action, address };
+    if (input.action === "inspect" && input.detectPair === true) request.detectPair = true;
+    if (input.action === "protocolStatus" && input.method !== undefined) request.method = input.method;
     if (pairedReinstall) {
       Object.assign(request, {
         pair: input.pair,
@@ -162,6 +193,7 @@ process.on("message", async (input) => {
       Object.assign(request, {
         login: input.login,
         vpnPassword: input.vpnPassword,
+        ...(input.additional === true && { additional: true }),
         files: await recipeFiles(),
       });
     }
@@ -176,6 +208,7 @@ process.on("message", async (input) => {
       if (input.action === "grant" || input.action === "rotate")
         request.vpnPassword = input.vpnPassword;
       if (input.level !== undefined) request.level = input.level;
+      if (input.action === "usage" && input.byAccount === true) request.byAccount = true;
     }
     if (["removeReview", "removeApply", "ubuntuCheck", "ubuntuReview", "pairUbuntuReview", "pairUbuntuPlan"].includes(input.action)) {
       request.files = await recipeFiles("lifecycle");
@@ -219,9 +252,12 @@ process.on("message", async (input) => {
       if (input.revision !== undefined) request.revision = input.revision;
       if (input.action === "protocolApply") request.port = input.port;
       if (input.method !== undefined) request.method = input.method;
+      if (input.additional === true) request.additional = true;
+      if (input.action === "protocolUsage" && input.byAccount === true) request.byAccount = true;
       if (input.action === "protocolFilter") {
         if (input.level !== undefined) request.level = input.level;
         if (input.enabled !== undefined) request.enabled = input.enabled;
+        if (input.repairDns === true) request.repairDns = true;
       }
       if (input.action === "protocolRemoveApply") {
         request.token = input.token;
@@ -243,6 +279,10 @@ process.on("message", async (input) => {
       request.runtimeArchitecture = architecture;
     }
     const result = await executeGateway(client, request, archive);
+    if (["inspect", "install", "protocolApply", "protocolStatus", "protocolRemoveApply", "removeApply"].includes(input.action))
+      verifiedNativeMethod = result.state === "protocolInstalled" &&
+        typeof result.method === "string" && Object.hasOwn(singleProtocolCatalog, result.method)
+        ? result.method : undefined;
     if (input.action === "protocolReview" && result.runtimeArchitecture) {
       const architecture = result.runtimeArchitecture;
       if (!(await verifiedRouteArchive(architecture))) {
@@ -261,7 +301,8 @@ process.on("message", async (input) => {
   } catch (error) {
     process.send?.({
       ok: false,
-      error: error.message === "pin" ? "pin" : "connection",
+      error: error.message === "pin" ? "pin"
+        : error.authenticationRejected === true ? "authentication" : error.message === "sudo" ? "sudo" : "connection",
     });
   }
 });

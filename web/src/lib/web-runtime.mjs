@@ -6,13 +6,13 @@ export const indexableSitePaths = [
   "/comics",
   "/connect",
   "/downloads",
+  "/how-it-works",
   "/journal",
   "/providers",
-  "/self-hosted-vpn",
   "/start",
 ];
 const discoveryPaths = new Set(["/robots.txt", "/sitemap.xml", "/llms.txt"]);
-const publicPages = new Set([...indexableSitePaths, "/manage"]);
+const publicPages = new Set([...indexableSitePaths, "/manage", "/self-hosted-vpn", "/status"]);
 const loopbackHosts = new Set(["127.0.0.1:3100", "localhost:3100"]);
 const safeMethods = new Set(["GET", "HEAD"]);
 
@@ -37,8 +37,8 @@ export function personalGatewayEnabled() {
   );
 }
 
-export function configuredPublicOrigin() {
-  const value = process.env.ROOKSTRIDE_PUBLIC_ORIGIN;
+/** @param {string | undefined} value */
+function configuredHttpsOrigin(value) {
   if (!value) return;
   try {
     const url = new URL(value);
@@ -46,6 +46,10 @@ export function configuredPublicOrigin() {
   } catch {
     return;
   }
+}
+
+export function configuredPublicOrigin() {
+  return configuredHttpsOrigin(process.env.ROOKSTRIDE_PUBLIC_ORIGIN);
 }
 
 export function publicSiteOrigin() {
@@ -56,6 +60,12 @@ export function hostedPilotVisible() {
   return Boolean(
     publicSiteOrigin() && process.env.ROOKSTRIDE_HOSTED_VPN_PILOT === "1",
   );
+}
+
+export function hostedBetaOrigin() {
+  const reader = publicSiteOrigin();
+  const beta = configuredHttpsOrigin(process.env.ROOKSTRIDE_BETA_WORKSPACE_ORIGIN);
+  return reader && beta && reader.hostname !== beta.hostname ? beta : undefined;
 }
 
 /** @param {Request} request */
@@ -115,7 +125,7 @@ export function publicReaderRoute(encodedPath, method) {
   if (publicPages.has(path)) return true;
   if (encodedPath === androidRelease.arm64.sitePath) return true;
   if (discoveryPaths.has(path)) return Boolean(publicSiteOrigin());
-  if (path === "/vpn") return hostedPilotVisible();
+  if (path === "/vpn") return hostedPilotVisible() || Boolean(hostedBetaOrigin());
   const publication = path.match(/^\/(?:comics|journal)\/([^/]+)$/);
   if (publication) return isSafePathSegment(publication[1]);
   if (

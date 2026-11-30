@@ -5,13 +5,16 @@ import test from "node:test";
 import { androidRelease } from "../src/lib/android-release.mjs";
 import {
   configuredPilotMethods,
+  configuredUserTargetPolicy,
   createEnrolledPairService,
+  createHostedTargetReservations,
   handleHostedGateway,
   isolatedPairRebuild,
+  matchesUserTargetEgress,
   parsePilotEnrollments,
   pilotRequestStatus,
 } from "../src/lib/pilot-access.mjs";
-import { createGatewayService } from "../src/lib/gateway-service.mjs";
+import { createGatewayService, publicDestination } from "../src/lib/gateway-service.mjs";
 import { createWorkbenchPair } from "../src/lib/workbench-pair.mjs";
 import { pairRebuildConfirmation } from "../src/lib/pair-rebuild.mjs";
 import {
@@ -88,9 +91,11 @@ test("public reading only permits named pages and single-file asset routes", () 
     "/agents",
     "/comics/story-1",
     "/connect",
+    "/how-it-works",
     "/journal/caf%C3%A9",
     "/manage",
     "/self-hosted-vpn",
+    "/status",
     androidRelease.arm64.sitePath,
     "/brand/rook-bridge-team.webp",
     "/brand/assistants/cursor-cube.svg",
@@ -105,6 +110,7 @@ test("public reading only permits named pages and single-file asset routes", () 
   for (const path of [
     "/admin",
     "/admin/create-first-user",
+    "/admin/operations",
     "/api/users/first-register",
     "/api/articles",
     "/api/chapters",
@@ -203,6 +209,227 @@ test("hosted protocol admission is additive, explicit, and requires a runtime di
   );
 });
 
+test("operator-selected destinations require explicit flexible invitation admission", async () => {
+  const origin = new URL("https://pilot.example");
+  const invitation = randomBytes(32).toString("base64url");
+  const record = {
+    inviteHash: createHash("sha256").update(invitation).digest("hex"),
+    allowNewTargets: true,
+  };
+  assert.throws(() => parsePilotEnrollments([record], () => true));
+  const enrollments = parsePilotEnrollments([record], () => true, true);
+  const reply = handleHostedGateway(new Request(origin, {
+    headers: { host: origin.host, "x-rookstride-invite": invitation },
+  }), origin, enrollments);
+  assert.equal(reply.status, 204);
+  assert.equal(reply.headers.get("x-rookstride-flexible-targets"), "1");
+  assert.equal(reply.headers.get("x-rookstride-host-key-discovery"), "1");
+  assert.equal(reply.headers.get("x-rookstride-pair"), null);
+});
+
+test("flexible sessions can use either setup and reserve overlapping addresses across invitations", async () => {
+  const reserveTargets = createHostedTargetReservations();
+  const first = createGatewayService(() => ({
+    async request() { return { state: "ready", os: "Ubuntu 24.04" }; },
+    stop() {},
+  }), undefined, { reserveTargets });
+  let reviews = 0;
+  const second = createGatewayService(undefined, undefined, {
+    reserveTargets,
+    pairFactory: (options) => createWorkbenchPair({
+      ...options,
+      allowMixedExits: true,
+      allowAllPairMethods: true,
+      async review(input) {
+        reviews++;
+        return { ...input, pairId: "a".repeat(32) };
+      },
+    }),
+  });
+  const node = (address, pin) => ({
+    address, sshPort: 22, fingerprint: "SHA256:" + pin.repeat(43), password: "fixture",
+  });
+  const entry = node("8.8.8.8", "A");
+  const exit = node("8.8.4.4", "B");
+  const plan = { action: "pairReview", login: "owner", entry, exit, entryProtocol: "ikev2", exitProtocol: "naive" };
+  const single = await first.post({ action: "inspect", ...exit });
+  await assert.rejects(second.post(plan), { status: 409 });
+  assert.equal(reviews, 0);
+  await first.post({ action: "close" }, single.session);
+  const pair = await second.post(plan);
+  assert.equal(pair.pair.entryProtocol, "ikev2");
+  assert.equal(pair.pair.exitProtocol, "naive");
+  assert.equal(reviews, 1);
+  await assert.rejects(first.post({ action: "inspect", ...entry }), { status: 409 });
+  await assert.rejects(first.post({ action: "close" }, pair.session), { status: 401 });
+  await second.post({ action: "pairClose" }, pair.session);
+  const reopened = await first.post({ action: "inspect", ...entry });
+  await first.post({ action: "close" }, reopened.session);
+});
+
+test("delegated sign-in stays behind exact origin, fixed admission and the browser grant", async () => {
+  const origin = new URL("https://site.example");
+  const invite = randomBytes(32).toString("base64url");
+  const digest = createHash("sha256").update(invite).digest();
+  const server = { version: 1, address: "203.0.113.8", sshPort: 22, fingerprint: "SHA256:" + "a".repeat(43) };
+  let delegatedCalls = 0;
+  const delegated = { async request(request, target) {
+    assert.deepEqual(target, server);
+    assert.deepEqual(await request.json(), { action: "open" });
+    delegatedCalls++;
+    return Response.json({ role: "viewer" });
+  } };
+  const checkBrowser = async (request) => request.headers.get("x-rookstride-browser-grant") === "approved"
+    ? undefined : new Response(null, { status: 428 });
+  const send = ({ method = "POST", fixed = true, browser = checkBrowser, headers = {} } = {}) => handleHostedGateway(
+    new Request(new URL("/vpn/api", origin), {
+      method, headers: {
+        host: origin.host, origin: origin.origin, "x-rookstride-invite": invite,
+        "x-rookstride-browser-grant": "approved", "x-rookstride-delegated-access": "1", ...headers,
+      }, ...(method === "POST" && { body: '{"action":"open"}' }),
+    }), origin, [{ invitationDigest: digest, ...(fixed && { server }) }], browser, undefined, delegated,
+  );
+  assert.equal((await send({ headers: { origin: "https://foreign.example" } })).status, 403);
+  assert.equal((await send({ headers: { "x-rookstride-invite": randomBytes(32).toString("base64url") } })).status, 401);
+  assert.equal((await send({ headers: { "x-rookstride-browser-grant": "missing" } })).status, 428);
+  assert.equal((await send({ fixed: false })).status, 404);
+  assert.equal((await send({ browser: null })).status, 404);
+  const admitted = await send({ method: "GET" });
+  assert.equal(admitted.headers.get("x-rookstride-delegated-access"), "1");
+  assert.equal(delegatedCalls, 0);
+  assert.equal((await send()).status, 200);
+  assert.equal(delegatedCalls, 1);
+});
+
+test("hosted discovery validates the destination, accepts no credentials and releases its reservation", async () => {
+  const fingerprint = "SHA256:" + randomBytes(32).toString("base64url").replace(/[-_]/g, "A");
+  const reserveTargets = createHostedTargetReservations(2);
+  const address = "8.8.8.8";
+  const requests = [];
+  const service = createGatewayService(undefined, undefined, {
+    reserveTargets,
+    async discoverHostKey(target) {
+      requests.push(target);
+      assert.equal(reserveTargets([address]), undefined);
+      return { fingerprint, keyType: "ssh-ed25519" };
+    },
+  });
+  const input = { action: "discoverHostKey", address, sshPort: 22 };
+  await assert.rejects(service.post({ ...input, password: "fixture" }), { status: 400 });
+  await assert.rejects(service.post({ ...input, address: "169.254.169.254" }), { status: 400 });
+  const conflict = reserveTargets([address, "8.8.4.4"]);
+  await assert.rejects(service.post(input), { status: 409 });
+  conflict();
+  assert.deepEqual(await service.post(input), { fingerprint, keyType: "ssh-ed25519" });
+  assert.deepEqual(requests, [{ address, sshPort: 22 }]);
+  const release = reserveTargets([address]);
+  assert.equal(typeof release, "function");
+  conflict();
+  assert.equal(reserveTargets([address]), undefined);
+  release();
+});
+
+test("flexible discovery and both deployment modes enforce the same SSH endpoint policy", async () => {
+  const excluded = ["8.8.8.8"];
+  for (const ports of ["", "2222", "22,22", "22,0", "22,022", "22,65536", "22, 2222"])
+    assert.equal(configuredUserTargetPolicy(excluded, ports, publicDestination), undefined);
+  assert.equal(configuredUserTargetPolicy([], undefined, publicDestination), undefined);
+  assert.equal(configuredUserTargetPolicy(["host.example"], undefined, publicDestination), undefined);
+  const eligible = configuredUserTargetPolicy(excluded, undefined, publicDestination);
+  const custom = configuredUserTargetPolicy(excluded, "22,2222", publicDestination);
+  assert.equal(custom("8.8.4.4", { sshPort: 2222 }), true);
+  const node = {
+    address: "8.8.4.4", sshPort: 22, fingerprint: "SHA256:" + "A".repeat(43), password: "fixture",
+  };
+  const other = { ...node, address: "1.1.1.1", fingerprint: "SHA256:" + "B".repeat(43) };
+  const calls = [];
+  const service = createGatewayService(() => ({
+    async request(input) { calls.push(input.action); return { state: "ready", os: "Ubuntu 24.04" }; },
+    stop() {},
+  }), eligible, {
+    async discoverHostKey() {
+      calls.push("discover");
+      return { fingerprint: node.fingerprint, keyType: "ssh-ed25519" };
+    },
+    pairFactory: (options) => createWorkbenchPair({
+      ...options,
+      async review(input) { calls.push("pair"); return { ...input, pairId: "a".repeat(32) }; },
+    }),
+  });
+  const discover = ({ address, sshPort }) => service.post({ action: "discoverHostKey", address, sshPort });
+  const single = (server) => service.post({ action: "inspect", ...server });
+  const pair = (entry, exit) => service.post({ action: "pairReview", login: "owner", entry, exit });
+  for (const denied of [{ ...node, sshPort: 443 }, { ...node, address: excluded[0] },
+    { ...node, address: "169.254.169.254" }]) {
+    await assert.rejects(discover(denied), { status: 400 });
+    await assert.rejects(single(denied), { status: 400 });
+    await assert.rejects(pair(denied, other), { status: 400 });
+    await assert.rejects(pair(other, denied), { status: 400 });
+  }
+  assert.deepEqual(calls, []);
+  await discover(node);
+  const inspected = await single(node);
+  await service.post({ action: "close" }, inspected.session);
+  const reviewed = await pair(node, other);
+  await service.post({ action: "pairClose" }, reviewed.session);
+  assert.deepEqual(calls, ["discover", "inspect", "pair"]);
+});
+
+test("a flexible listener requires the exact kernel startup receipt", () => {
+  const invocation = "a".repeat(32);
+  const excluded = ["203.0.113.10", "192.0.2.1", "203.0.113.10"];
+  const receipt = { version: 1, invocation, uid: 3900, apiPort: 3184,
+    excluded: ["192.0.2.1", "203.0.113.10"], sshPorts: [22, 2222] };
+  const accepts = (candidate, start = invocation) =>
+    matchesUserTargetEgress(candidate, start, 3900, 3184, excluded, "2222,22");
+  assert.equal(accepts(receipt), true);
+  assert.equal(accepts(receipt, "b".repeat(32)), false);
+  for (const update of [{ version: 2 }, { uid: 3901 }, { apiPort: 3185 },
+    { excluded: ["192.0.2.1"] }, { sshPorts: [22] }, { sshPorts: [22, 443] }, { extra: true }]) {
+    assert.equal(accepts({ ...receipt, ...update }), false);
+  }
+  assert.equal(accepts(undefined), false);
+});
+
+test("hosted administrator counts are limited to the flexible invitation's verified session", async () => {
+  const origin = new URL("https://pilot.example");
+  const invitations = Array.from({ length: 2 }, () => randomBytes(32).toString("base64url"));
+  const [first, other] = invitations;
+  const enrollments = invitations.map((invite, index) => ({
+    flexible: true,
+    invitationDigest: createHash("sha256").update(invite).digest(),
+    service: createGatewayService(() => ({
+      async request(input) {
+        if (input.action === "inspect") {
+          return { state: "protocolInstalled", method: "openvpn", port: 1194 };
+        }
+        assert.equal(index, 0);
+        assert.deepEqual(input, { action: "administrationStatus", method: "openvpn" });
+        return { state: "notRegistered" };
+      },
+      stop() {},
+    }), () => true, { scopedAdministration: true }),
+  }));
+  const post = (invite, input, session) => handleHostedGateway(new Request(origin, {
+    method: "POST",
+    headers: {
+      Host: origin.host, Origin: origin.origin, "Content-Type": "application/json",
+      "X-Rookstride-Invite": invite, ...(session && { Authorization: "Bearer " + session }),
+    },
+    body: JSON.stringify(input),
+  }), origin, enrollments);
+  const { session, scopedAdministration } = await (await post(first, {
+    action: "inspect", address: "192.0.2.10", sshPort: 22,
+    fingerprint: "SHA256:" + "A".repeat(43), password: "fixture",
+  })).json();
+  assert.equal(scopedAdministration, true);
+  const request = { action: "administrationStatus" };
+  assert.equal((await post(other, request, session)).status, 401);
+  assert.equal((await post(first, { ...request, method: "xray" }, session)).status, 400);
+  assert.deepEqual(await (await post(first, request, session)).json(), { state: "notRegistered" });
+  await post(first, { action: "close" }, session);
+});
+
 test("hosted VPN requests require an invitation and the real HTTPS origin", () => {
   const origin = new URL("https://pilot.example");
   const invite = randomBytes(32).toString("base64url");
@@ -251,15 +478,21 @@ test("hosted invitations isolate real gateway session capabilities and target se
   assert.throws(() => parsePilotEnrollments([records[0], records[0]], () => true));
   assert.throws(() => parsePilotEnrollments([{ ...records[0], invite: invitations[0] }], () => true));
   const requests = [];
+  const installStates = ["protocolFailed", "protocolInstalled", "protocolRunning"];
   const services = accepted.map((entry, index) => ({
     ...entry,
     service: createGatewayService(() => ({
       async request(input) {
         requests.push([index, input.action]);
+        if (input.action === "protocolReview") return { port: 443 };
+        if (input.action === "protocolApply") return { state: "protocolRunning", method: "xray" };
+        if (input.action === "protocolStatus") return { state: installStates[index], method: "xray", port: 443 };
         return { state: "ready", os: "Ubuntu 24.04" };
       },
       stop() {},
-    }), (target) => target === entry.server.address, { allowEcdsa: Boolean(entry.server.keyType) }),
+    }), (target) => target === entry.server.address, {
+      allowEcdsa: Boolean(entry.server.keyType), availableMethods: ["xray"],
+    }),
   }));
   async function call(invitation, payload, token, requestOrigin = origin.origin) {
     return handleHostedGateway(new Request(new URL("/vpn/api", origin), {
@@ -295,6 +528,22 @@ test("hosted invitations isolate real gateway session capabilities and target se
   }
   assert.equal((await call(invitations[0], inspect(0))).status, 409);
   assert.equal(requests.length, 4);
+  const active = opened.slice(0, 3);
+  const install = (index, input) => call(invitations[index], input, active[index].session).then((reply) => {
+    assert.equal(reply.status, 200);
+    return reply.json();
+  });
+  const reviewed = await Promise.all(active.map((_, index) => install(index, {
+    action: "protocolReview", method: "xray", login: "fixture-owner",
+  })));
+  const started = await Promise.all(reviewed.map(({ review }, index) => install(index, {
+    action: "protocolApply", review, confirmed: true,
+  })));
+  assert(started.every(({ state }) => state === "protocolRunning"));
+  const observed = await Promise.all(active.map((_, index) => install(index, { action: "protocolStatus" })));
+  assert.deepEqual(observed.map(({ state }) => state), installStates);
+  installStates[2] = "protocolInstalled";
+  assert.equal((await install(2, { action: "protocolStatus" })).state, "protocolInstalled");
   await Promise.all(opened.map(({ session }, i) => call(invitations[i], { action: "close" }, session)));
 });
 
@@ -350,6 +599,92 @@ test("hosted pair invitations reserve both roles exclusively and refuse standalo
   assert.equal((await request({ action: "pairStatus" }, session, "x".repeat(43))).status, 401);
   assert.equal((await request({ action: "pairProfile" }, "x".repeat(43))).status, 401);
   assert.equal((await request({ action: "pairClose" }, session)).status, 200);
+});
+
+test("a mixed fixed enrollment can choose either setup without crossing its three target roles", async () => {
+  const origin = new URL("https://pilot.example");
+  const invitation = randomBytes(32).toString("base64url");
+  const inviteHash = createHash("sha256").update(invitation).digest("hex");
+  const server = (address, pin) => ({
+    version: 1, address, sshPort: 22, fingerprint: "SHA256:" + pin.repeat(43),
+  });
+  const entry = server("192.0.2.11", "A");
+  const exit = server("192.0.2.12", "B");
+  const single = server("192.0.2.13", "C");
+  const [enrollment] = parsePilotEnrollments([{ entry, exit, server: single, inviteHash }], () => true);
+  assert.throws(() => parsePilotEnrollments([{ entry, exit, server: entry, inviteHash }], () => true));
+  const before = [];
+  const service = createEnrolledPairService(enrollment.pair, (options) => createWorkbenchPair({
+    ...options,
+    async review(input) {
+      before.push("pair");
+      return { entry, exit, login: input.login, entryProtocol: input.entryProtocol, exitProtocol: input.exitProtocol };
+    },
+  }), {
+    allowMixedExits: true, allowAllPairMethods: true,
+    standalone: { server: single, open: () => ({
+      async request() { before.push("single"); return { state: "ready", os: "Ubuntu 26.04" }; },
+      stop() {},
+    }) },
+  });
+  const admission = handleHostedGateway(new Request(origin, {
+    headers: { host: origin.host, "X-Rookstride-Invite": invitation },
+  }), origin, [{ ...enrollment, allPairMethods: true, service }]);
+  assert.equal(admission.headers.get("X-Rookstride-Setup-Choices"), "1");
+  assert.equal(admission.headers.get("X-Rookstride-All-Pair-Methods"), "1");
+  const node = ({ version, ...record }) => ({ ...record, password: "fixture" });
+  await assert.rejects(service.post({ action: "inspect", ...node(entry) }), { status: 400 });
+  const plan = { action: "pairReview", login: "owner", entry: node(entry), exit: node(exit),
+    entryProtocol: "hysteria2", exitProtocol: "naive" };
+  await assert.rejects(service.post({ ...plan, exit: node(single) }), { status: 400 });
+  assert.deepEqual(before, []);
+  const own = await service.post({ action: "inspect", ...node(single) });
+  await service.post({ action: "close" }, own.session);
+  const pair = await service.post(plan);
+  assert.equal(pair.pair.exitProtocol, "naive");
+  await service.post({ action: "pairClose" }, pair.session);
+  assert.deepEqual(before, ["single", "pair"]);
+});
+
+test("an opted-in fixed invitation reviews and reopens replacements only on its pinned hosts", async () => {
+  const server = (last, pin) => ({
+    version: 1, address: `192.0.2.${last}`, sshPort: 22, fingerprint: "SHA256:" + pin.repeat(43),
+  });
+  const [entry, exit, spare, foreign] = [server(30, "A"), server(31, "B"), server(32, "C"), server(33, "D")];
+  const node = ({ version, ...target }) => ({ ...target, password: "fixture" });
+  const seen = [];
+  const service = createEnrolledPairService({ entry, exit }, (options) => createWorkbenchPair({
+    ...options,
+    async adopt(input) {
+      seen.push(input.exit.address);
+      return { entry: { ...input.entry, ubuntu: "24.04" }, exit: { ...input.exit, ubuntu: "24.04" }, login: "owner", exitProtocol: "xray" };
+    },
+    async memberReview({ candidate, review, role }) {
+      assert.equal(role, "exit");
+      seen.push(candidate.address);
+      return { state: "candidateReady", entry: review.entry, currentExit: review.exit,
+        candidate: { address: candidate.address, os: "Ubuntu 24.04" }, topologyRevision: 1,
+        candidateReview: { ...review, exit: candidate }, roster: "1".repeat(64), bridge: "2".repeat(64) };
+    },
+  }), { allowMemberReplacement: true, standalone: { server: spare } });
+
+  const adopt = { action: "pairAdopt", entry: node(entry), exit: node(exit) };
+  await assert.rejects(service.post({ ...adopt, exit: node(foreign) }), { status: 400 });
+  await assert.rejects(service.post({ action: "pairInspect", entry: node(entry), exit: node(spare) }), { status: 400 });
+  await assert.rejects(service.post({ action: "inspect", ...node(entry) }), { status: 400 });
+  assert.deepEqual(seen, []);
+  const { session, pair } = await service.post(adopt);
+  assert.equal(pair.memberReplacement, true);
+  const review = { action: "pairExitReplacementReview", role: "exit", candidate: node(spare) };
+  await assert.rejects(service.post({ ...review, candidate: node(foreign) }, session), { status: 400 });
+  await assert.rejects(service.post({ ...review, candidate: { ...node(spare), fingerprint: foreign.fingerprint } }, session), { status: 400 });
+  assert.equal((await service.post(review, session)).state, "candidateReady");
+  await service.post({ action: "pairClose" }, session);
+  const reopened = await service.post({ ...adopt, exit: node(spare) });
+  assert.equal(reopened.pair.exit.address, spare.address);
+  await service.post({ action: "pairClose" }, reopened.session);
+  assert.deepEqual(seen, [exit.address, spare.address, spare.address]);
+  assert.throws(() => createEnrolledPairService({ entry, exit }, undefined, { allowMemberReplacement: true }));
 });
 
 test("hosted rebuild reattaches the same operation after restart and admits only verified replacement pins", async () => {

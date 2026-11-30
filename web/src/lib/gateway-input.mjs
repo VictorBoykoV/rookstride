@@ -19,6 +19,18 @@ export function validVpnPassword(value) {
 
 export const filterPresets = ["standard", "strong", "strict"];
 
+/** @param {string[]} logins @param {unknown} value */
+export function accountCreationFields(logins, value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const createdAt = Object.fromEntries(logins.flatMap((login) => {
+    if (!Object.hasOwn(value, login)) return [];
+    const timestamp = value[login];
+    return Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= 253402300799
+      ? [[login, timestamp]] : [];
+  }));
+  return Object.keys(createdAt).length ? { createdAt } : {};
+}
+
 // Method IDs and client formats match the Android single-server recipes.
 export const singleProtocolCatalog = {
   awg: { name: "AmneziaWG 3.1", transport: "udp", extension: "conf" },
@@ -52,6 +64,11 @@ export const singleProtocolCatalog = {
   },
 };
 
+export const singleVpnCatalog = {
+  ikev2: { name: "IKEv2", transport: "udp", extension: "sswan" },
+  ...singleProtocolCatalog,
+};
+
 export const pairExitPorts = Object.freeze({
   awg: 443, openvpn: 1194, ikev2: 500, xray: 443, xhttp: 443,
   hysteria2: 443, outline: 443, shadowsocks: 443, trusttunnel: 443, naive: 443,
@@ -73,17 +90,55 @@ export function pairProfileExtension(method = "awg") {
   return method === "ikev2" ? "sswan" : singleProtocolCatalog[method]?.extension;
 }
 
+const downloadMethods = {
+  awg: "amneziawg", ikev2: "ikev2", xray: "vless-reality", xhttp: "vless-xhttp",
+  openvpn: "openvpn", hysteria2: "hysteria2", outline: "outline",
+  shadowsocks: "shadowsocks", trusttunnel: "trusttunnel", naive: "naiveproxy",
+};
+
+/** @param {string} [label] */
+function downloadLabel(label = "") {
+  const slug = label.normalize("NFKD").replace(/\p{Mark}/gu, "").toLowerCase()
+    .replace(/[^\p{Letter}\p{Number}]+/gu, "-").replace(/^-|-$/g, "");
+  return [...slug].slice(0, 28).join("").replace(/-$/, "");
+}
+
+/** @param {{ address: string; sshPort?: number; label?: string; role?: "entry" | "exit" }} server */
+function downloadServerParts({ address, sshPort, label, role }) {
+  const endpoint = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(address) ? address : "server";
+  return [downloadLabel(label), role, endpoint, sshPort && sshPort !== 22 ? `ssh-${sshPort}` : ""].filter(Boolean);
+}
+
+/** @param {{ address: string; sshPort?: number; label?: string; role?: "entry" | "exit"; encrypted?: boolean }} server */
+export function serverDownloadFilename(server) {
+  const identity = server.encrypted ? [downloadLabel(server.label), server.role].filter(Boolean) : downloadServerParts(server);
+  return ["rookstride", ...identity, "server", ...(server.encrypted ? ["encrypted"] : [])].join("-") + ".json";
+}
+
+/** @param {{ address: string; label?: string; method: keyof typeof singleVpnCatalog; exitMethod?: keyof typeof singleVpnCatalog; login?: string }} profile */
+export function profileDownloadFilename(profile) {
+  const { address, label, method, exitMethod, login } = profile;
+  return ["rookstride", ...downloadServerParts({ address, label }), ...(exitMethod ? ["double"] : []),
+    downloadMethods[method], ...(exitMethod ? ["via", downloadMethods[exitMethod]] : []), validLogin(login) ? login : "profile",
+  ].join("-") + "." + singleVpnCatalog[method].extension;
+}
+
+export function validSshUser(value) {
+  return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(value);
+}
+
 export function readServerRecord(value) {
   if (
     !value ||
     typeof value !== "object" ||
     Array.isArray(value) ||
     !(
-      (value.version === 1 && Object.keys(value).length === 4) ||
+      (value.version === 1 && Object.keys(value).length === 4 + Number(Object.hasOwn(value, "sshUser"))) ||
       (value.version === 2 &&
         value.keyType === "ecdsa-sha2-nistp256" &&
-        Object.keys(value).length === 5)
+        Object.keys(value).length === 5 + Number(Object.hasOwn(value, "sshUser")))
     ) ||
+    (Object.hasOwn(value, "sshUser") && !validSshUser(value.sshUser)) ||
     typeof value.address !== "string" ||
     !/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/.test(
       value.address,
@@ -96,8 +151,8 @@ export function readServerRecord(value) {
     !/^SHA256:[A-Za-z0-9+/]{43}$/.test(value.fingerprint)
   )
     return null;
-  const { version, address, sshPort, fingerprint, keyType } = value;
-  return { version, address, sshPort, fingerprint, ...(version === 2 && { keyType }) };
+  const { version, address, sshPort, fingerprint, keyType, sshUser } = value;
+  return { version, address, sshPort, fingerprint, ...(version === 2 && { keyType }), ...(sshUser && { sshUser }) };
 }
 
 export const ubuntuVersions = ["22.04", "24.04", "26.04"];
@@ -117,6 +172,6 @@ export function readUbuntuRecovery(value) {
   )
     return null;
   const server = readServerRecord(value.server);
-  if (!server || server.fingerprint === value.fingerprint) return null;
+  if (!server || (server.sshUser ?? "root") !== "root" || server.fingerprint === value.fingerprint) return null;
   return { job: value.job, ubuntu: value.ubuntu, fingerprint: value.fingerprint, server };
 }

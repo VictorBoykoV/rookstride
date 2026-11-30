@@ -1,0 +1,96 @@
+.layout {
+  max-width: 900px;
+}
+
+.services,
+.metrics {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.services ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.services li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 20px;
+  align-items: baseline;
+  padding: 15px clamp(16px, 4vw, 25px);
+}
+
+.services li + li {
+  border-top: 1px solid var(--border);
+}
+
+.services a {
+  font-weight: 550;
+}
+
+.services a:hover {
+  text-decoration: underline;
+}
+
+.availability {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.availability::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+
+.availability[data-state="up"] {
+  color: #256a46;
+}
+.availability[data-state="down"] {
+  color: var(--action);
+}
+.availability[data-state="up"]::before,
+.availability[data-state="down"]::before {
+  background: currentColor;
+}
+
+.metrics {
+  margin-top: 24px;
+  padding: clamp(16px, 4vw, 25px);
+}
+
+.metrics h2 {
+  font-size: 1.25rem;
+}
+
+.metrics dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 16px 26px;
+  margin: 20px 0 0;
+}
+
+.metrics dt {
+  color: var(--muted);
+}
+.metrics dd {
+  margin: 3px 0 0;
+  font-weight: 550;
+}
+.metrics .footnote {
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 400;
+}
+.metrics p.footnote {
+  margin: 20px 0 0;
+}

@@ -286,6 +286,7 @@ async function run() {
       approval,
       undefined,
       {
+        allowAdoptionRelay: true,
         rebuildStatus: rebuild?.journalStatus,
         ...(allowPairRebuild && {
           rebuild,
@@ -328,7 +329,11 @@ async function run() {
   const service = createGatewayService(
     () => startWorker({ dir, reinstall: allowReinstall }),
     undefined,
-    { ubuntuReinstall: allowReinstall, allowEcdsa: Boolean(target.keyType) },
+    {
+      ubuntuReinstall: allowReinstall,
+      allowEcdsa: Boolean(target.keyType),
+      scopedAdministration: true,
+    },
   );
   const ubuntu = allowReinstall
     ? {

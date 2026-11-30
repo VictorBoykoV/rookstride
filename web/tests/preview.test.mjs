@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { inspectExample, previewAddress } from "../src/lib/preview.mjs";
 import {
   createPracticeGateway,
+  createPracticePair,
+  practicePairServers,
   practiceProfile,
   practiceProgressStages,
 } from "../src/lib/practice-gateway.ts";
@@ -11,6 +13,31 @@ import {
   ubuntuEraseConfirmation,
   readUbuntuRecovery,
 } from "../src/lib/gateway-input.mjs";
+
+test("the shared workspace can reopen an example and the pair demo stays on its fixtures", async () => {
+  const { request: sample } = createPracticeGateway(Date.now, true);
+  const opened = await sample({ action: "inspect", scenario: "fresh" }).json();
+  assert.equal(opened.state, "protocolInstalled");
+  assert.equal(opened.method, "awg");
+
+  let now = 0;
+  const { request } = createPracticePair(() => now);
+  assert.equal(request({ action: "pairInspect", entry: { address: "127.0.0.1" }, exit: practicePairServers.exit }).ok, false);
+  const { session } = await request({ action: "pairInspect", ...practicePairServers }).json();
+  const reviewed = await request({ action: "pairReview", login: "demo-owner" }, session).json();
+  assert.equal(reviewed.state, "reviewed");
+  assert.equal(request({ action: "pairApply", confirmed: false, review: reviewed.approval }, session).ok, false);
+  const installing = await request({ action: "pairApply", confirmed: true, review: reviewed.approval }, session).json();
+  assert.equal(installing.state, "installing");
+  now = 10_000;
+  assert.equal((await request({ action: "pairStatus" }, session).json()).state, "installed");
+  const roster = await request({ action: "pairManage" }, session).json();
+  assert.equal(roster.dnsHealthy, true);
+  const added = await request({ action: "pairAccount", operation: "grant", login: "family", revision: roster.revision, confirmed: true }, session).json();
+  assert.deepEqual(added.users, ["demo-owner", "family"]);
+  assert.match(await request({ action: "pairProfile", login: "family" }, session).text(), /no connection credentials/);
+  assert.equal(request({ action: "discoverHostKey", address: "203.0.113.1" }, session).ok, false);
+});
 
 test("the complete sample is explicitly non-executing", () => {
   const result = inspectExample({ address: previewAddress, scenario: "fresh" });

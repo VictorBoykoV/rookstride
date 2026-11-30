@@ -6,6 +6,62 @@
   grid-auto-rows: 1fr;
   margin-block-start: 0.65rem;
 }
+.setupMap .node {
+  gap: 0.2rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block: 0.25rem;
+  padding: 0.3rem 0.37rem;
+  font-size: 0.72rem;
+  line-height: 1.12;
+}
+.setupMap .node svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  color: var(--action);
+}
+.setupMap {
+  block-size: 9rem;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+.setupMap .node[data-row="lower"] {
+  min-block-size: 4rem;
+  padding-inline: 0.25rem;
+}
+.setupServers {
+  grid-area: 1 / 1 / 2 / -1;
+  /* The links start and end at the centers of the outer quarter tracks. */
+  margin-inline: 12.5%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+}
+.pairNodes {
+  grid-template-columns: minmax(0, 1fr) 3.875rem minmax(0, 1fr) 3.875rem minmax(0, 0.4fr);
+}
+.setupMap .setupServers .node {
+  grid-area: auto;
+  white-space: nowrap;
+}
+.setupMap .pairNodes .node {
+  inline-size: 100%;
+  padding-inline: 0.25rem;
+}
+.setupServers > i {
+  position: static;
+  justify-self: center;
+  z-index: auto;
+  transform: rotate(45deg);
+}
+.managementMap {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.managementMap .node {
+  max-inline-size: calc(100% - 0.5rem);
+}
+.managementRoot {
+  grid-area: 1 / 1 / 2 / -1;
+}
 .wideLines,
 .compactLines {
   position: absolute;
@@ -229,48 +285,6 @@
   font-weight: 600;
   cursor: pointer;
 }
-.devicePicker {
-  border: 0;
-  padding: 0;
-  margin: 1.3rem 0 0;
-  min-inline-size: 0;
-}
-.devicePicker legend {
-  padding: 0;
-  margin-block-end: 0.55rem;
-  font-weight: 600;
-}
-.devicePicker > div {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.4rem;
-}
-.devicePicker label {
-  position: relative;
-  display: grid;
-  gap: 0.45rem;
-  justify-items: center;
-  min-block-size: 48px;
-  padding: 0.75rem 0.25rem;
-  border-radius: 7px;
-  border: 1px solid var(--control-border);
-  overflow-wrap: anywhere;
-  font-size: 0.875rem;
-  cursor: pointer;
-}
-.devicePicker input {
-  position: absolute;
-  inset-inline-start: 0.3rem;
-  inset-block-start: 0.3rem;
-  margin: 0;
-  accent-color: var(--action);
-}
-.devicePicker label:has(input:checked) {
-  border-color: var(--action);
-  box-shadow: inset 0 0 0 1px var(--action);
-  font-weight: 650;
-}
-.devicePicker label:has(input:focus-visible),
 .close:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;

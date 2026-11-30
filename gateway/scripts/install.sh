@@ -20,7 +20,9 @@ CLIENT_POOL="${CLIENT_POOL:-10.252.0.0/24}"
 IPV6_SINK_POOL="${IPV6_SINK_POOL:-fd42:252::/64}"
 DNS_IP="${DNS_IP:-10.254.0.1}"
 PAIR_ENTRY="${ROOKSTRIDE_PAIR_ENTRY:-NO}"
+PAIR_EXIT="${ROOKSTRIDE_PAIR_EXIT:-NO}"
 [[ $PAIR_ENTRY == YES || $PAIR_ENTRY == NO ]] || exit 2
+[[ $PAIR_EXIT == NO || ( $PAIR_EXIT == YES && $PAIR_ENTRY == NO ) ]] || exit 2
 VPN_PORT="${VPN_PORT:-500}"
 [[ $VPN_PORT =~ ^[1-9][0-9]{0,4}$ ]] && (( VPN_PORT <= 65535 )) || exit 2
 VPN_PASSWORD_FILE="${VPN_PASSWORD_FILE:-}"
@@ -157,6 +159,9 @@ DNS_IP=$DNS_IP
 PAIR_ENTRY=$PAIR_ENTRY
 VPN_PORT=$VPN_PORT
 EOF
+if [[ $PAIR_EXIT == YES ]]; then
+  printf 'PAIR_EXIT=YES\n' >> /etc/single-vps-vpn/network.env
+fi
 chmod 600 /etc/single-vps-vpn/network.env
 if [[ -n ${IKE_OWNER_HASH_FILE:-} ]]; then
   [[ $IKE_OWNER_HASH_FILE == /etc/rookstride-pair/ike-files.sha256 ]] || exit 2
@@ -249,9 +254,9 @@ systemctl enable --now single-vps-vpn-dns-address.service
 systemctl enable --now unbound.service
 systemctl restart unbound.service
 systemctl enable --now adguardhome.service
+systemctl enable --now single-vps-vpn-firewall.service
 systemctl enable --now strongswan-starter.service
 systemctl restart strongswan-starter.service
-systemctl enable --now single-vps-vpn-firewall.service
 if [[ ${ROOKSTRIDE_VERIFY_SEPARATELY:-NO} != YES ]]; then
   "$ROOT_DIR/scripts/verify.sh"
 fi

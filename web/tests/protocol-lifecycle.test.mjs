@@ -6,6 +6,22 @@ import test from "node:test";
 import { handleGateway } from "../src/lib/gateway-http.mjs";
 import { singleProtocolCatalog } from "../src/lib/gateway-input.mjs";
 import { createGatewayService } from "../src/lib/gateway-service.mjs";
+import { remainingInstallMinutes } from "../src/lib/install-estimate.mjs";
+
+test("installation planning ranges narrow as the worker advances checkpoints", () => {
+  for (const [kind, length] of [["ikev2", 3], ["native", 8], ["pair", 9]]) {
+    let previous = remainingInstallMinutes(kind, 0);
+    for (let checkpoint = 1; checkpoint < length; checkpoint++) {
+      const range = remainingInstallMinutes(kind, checkpoint);
+      assert.ok(range.low >= 1 && range.high >= range.low);
+      assert.ok(range.low <= previous.low && range.high < previous.high);
+      assert.deepEqual(remainingInstallMinutes(kind, checkpoint), range);
+      previous = range;
+    }
+  }
+  assert.deepEqual(remainingInstallMinutes("native", 1), { low: 2, high: 31 });
+  assert.deepEqual(remainingInstallMinutes("native", 6), { low: 1, high: 3 });
+});
 
 const formats = {
   ikev2: "sswan",

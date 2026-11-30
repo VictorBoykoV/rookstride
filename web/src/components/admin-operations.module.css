@@ -1,0 +1,83 @@
+.page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: clamp(16px, 4vw, 48px);
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.heading h1 {
+  margin: 0 0 8px;
+}
+.heading a {
+  text-decoration: underline;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.heading .export {
+  padding: 7px 12px;
+  border: 1px solid var(--theme-elevation-400);
+  border-radius: 5px;
+  text-decoration: none;
+}
+
+.export:hover {
+  background: var(--theme-elevation-50);
+}
+.muted {
+  color: var(--theme-elevation-650);
+}
+
+.section {
+  margin-block: 24px;
+  padding: clamp(16px, 3vw, 24px);
+  border: 1px solid var(--theme-elevation-150);
+  border-radius: 8px;
+}
+
+.section h2 {
+  margin: 0 0 16px;
+  font-size: 1.2rem;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(138px, 100%), 1fr));
+  gap: 16px 20px;
+  margin: 0;
+}
+
+.stats dt {
+  color: var(--theme-elevation-650);
+}
+.stats dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
+.tableWrapper {
+  overflow-x: auto;
+}
+.tableWrapper table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+.tableWrapper th,
+.tableWrapper td {
+  border-block-start: 1px solid var(--theme-elevation-150);
+  padding: 8px;
+  white-space: nowrap;
+  text-align: start;
+}

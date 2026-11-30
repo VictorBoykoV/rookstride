@@ -21,6 +21,10 @@ The two-hop server adapter bundles MIT-licensed Two-Hop VPN Gateway scripts. Ori
 
 Shared interface catalogs and translated beginner guides are original Rookstride work under GPL-3.0-or-later. Initial translations were generated and reviewed with model assistance; native-speaking community review is a separate recorded gate. Existing upstream translations retain upstream notices.
 
+The optional web browser verification uses ALTCHA Lib 2.10.0, Copyright
+2023–2026 Daniel Regeci, under the MIT License. The web dependency lock pins
+the package. See `licenses/ALTCHA-LICENSE.txt`.
+
 ## Embedded single-server connection engines (private alpha2 edition)
 
 AmneziaWG Android tunnel/configuration sources retain their Apache-2.0 notices;

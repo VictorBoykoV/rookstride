@@ -25,16 +25,16 @@ export const route = {
     destination: "Your gateway sends your traffic on to its destination.",
     explore: "Select a point on the map to explore it.",
     close: "Close",
-    devices: { phone: "Phone", laptop: "Laptop", desktop: "Desktop" },
-    deviceChoice: "Show a device on the map",
+    deviceKinds: "Phone or computer",
     activities: {
       message: "Send a message",
       call: "Make a call",
       book: "Read the news",
+      video: "Watch videos",
     },
     details: {
       device:
-        "Your connection starts here. You can use a phone, laptop or desktop with a compatible VPN client.",
+        "Your connection starts here. Use a phone, laptop or desktop with a compatible VPN client. Give friends and family their own profiles so they can connect from their devices.",
       filter:
         "A network may limit access to a destination. The dotted line shows where the direct request was headed. The red line shows the route through your VPN.",
       single:
@@ -49,7 +49,10 @@ export const route = {
   guide: {
     title: "Rook’s guide to your connection",
     pickRoute: "Choose your route",
-    modes: { single: "One rented server", two: "Two rented servers" },
+    modes: {
+      single: { name: "Single VPN", servers: "One rented server" },
+      two: { name: "Double VPN", servers: "Two rented servers" },
+    },
     intro: {
       single: "Your device connects to the internet through a server you rent.",
       two: "Here, a server in your country passes your connection to a second server abroad.",

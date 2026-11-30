@@ -2,6 +2,7 @@ import Link from "next/link";
 import { getMessages } from "@/i18n/messages";
 import {
   hostedPilotVisible,
+  hostedBetaOrigin,
   personalGatewayEnabled,
 } from "@/lib/web-runtime.mjs";
 import { Icon } from "./icons";
@@ -15,8 +16,9 @@ export function SetupOptions({
   showTelegram?: boolean;
 }) {
   const hosted = hostedPilotVisible();
+  const beta = hostedBetaOrigin();
   const personal = personalGatewayEnabled();
-  const browser = hosted
+  const browser = beta ? copy.browserBeta : hosted
     ? copy.browserHosted
     : personal
       ? copy.browser
@@ -24,7 +26,7 @@ export function SetupOptions({
   const clients = [
     {
       icon: "browser",
-      link: hosted ? "/vpn" : personal ? "/manage" : "/manage#practice",
+      link: beta?.href ?? (hosted ? "/vpn" : personal ? "/manage" : "/manage#practice"),
       ...browser,
     },
     { icon: "phone", link: "/downloads", ...copy.android },

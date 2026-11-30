@@ -23,16 +23,12 @@ export default async function Agents({
 }) {
   const { client } = await searchParams;
   const root = process.env.ROOKSTRIDE_WEB_ROOT;
-  const localConnector = webRuntimeRole() === "workstation" && root;
+  const localRoot = webRuntimeRole() === "workstation" ? root : undefined;
   const remoteOrigin = publicSiteOrigin();
-  const connector = remoteOrigin
-    ? { url: new URL("/mcp", remoteOrigin).href }
-    : localConnector
-      ? {
-          nodePath: process.execPath,
-          runnerPath: resolve(localConnector, "scripts/mcp-preview.mjs"),
-        }
-      : undefined;
+  const operator = localRoot
+    ? { nodePath: process.execPath, runnerPath: resolve(localRoot, "scripts/mcp-gateway.mjs") }
+    : { nodePath: "/path/to/node24", runnerPath: "/path/to/rookstride/web/scripts/mcp-gateway.mjs" };
+  const previewUrl = remoteOrigin ? new URL("/mcp", remoteOrigin).href : undefined;
   const initialHost =
     hostNames.get(typeof client === "string" ? client : "") || "Codex";
   return (
@@ -44,39 +40,22 @@ export default async function Agents({
         <h1>{copy.title}</h1>
         <p>{copy.lead}</p>
       </div>
-      {connector ? (
-        <AgentSetup connector={connector} initialHost={initialHost} />
-      ) : (
-        <section>
-          <p>{copy.hostedConnector}</p>
-          <Link className="button secondary" href="/manage?mode=practice">
-            {copy.openPractice}
-          </Link>
-        </section>
-      )}
+      <AgentSetup operator={operator} previewUrl={previewUrl} initialHost={initialHost} />
       <div className="agent-notes">
-        {connector && (
-          <section>
-            <h2>{copy.how}</h2>
-            <p>{copy.tools}</p>
-          </section>
-        )}
         <section>
           <h2>{copy.operatorTitle}</h2>
           <p>{copy.operatorBody}</p>
+          <details>
+            <summary>{copy.details}</summary>
+            <p>{copy.compatible}</p>
+          </details>
         </section>
         <section>
           <h2>{copy.own}</h2>
-          <p>{localConnector ? copy.chooseBody : copy.hostedChooseBody}</p>
+          <p>{copy.chooseBody}</p>
           <Link className="text-link" href="/start">
             {copy.choose}
           </Link>
-          {connector && (
-            <details>
-              <summary>{copy.details}</summary>
-              <p>{remoteOrigin ? copy.remoteCompatible : copy.compatible}</p>
-            </details>
-          )}
         </section>
       </div>
     </main>

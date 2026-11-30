@@ -66,7 +66,7 @@ export default async function Home() {
             <Link className="text-link" href="/connect">
               {connect.navLabel}
             </Link>
-            <Link className="text-link" href="/self-hosted-vpn">
+            <Link className="text-link" href="/how-it-works">
               {copy.technology}
             </Link>
           </div>

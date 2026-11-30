@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="title desc">
-<title id="title">Rookstride — Your gateway. Keep moving.</title><desc id="desc">An original red bird mascot beside the Rookstride wordmark, with Deploy, Connect and Manage labels.</desc>
+<title id="title">Rookstride – Run a VPN you control.</title><desc id="desc">An original red bird mascot beside the Rookstride wordmark, with Deploy, Connect and Manage labels.</desc>
 <rect width="1200" height="340" rx="28" fill="#141418"/>
 <path d="M960 0V85Q960 140 1015 140H1200M1080 340V240Q1080 210 1110 210H1200" fill="none" stroke="#29292f" stroke-width="2"/>
 <circle cx="960" cy="84" r="7" fill="#ee3038"/>
@@ -10,7 +10,7 @@
 <g font-family="Arial, Helvetica, sans-serif">
 <text x="345" y="71" fill="#f27077" font-size="13" font-weight="700" letter-spacing="3">YOUR VPS. YOUR WAY.</text>
 <text x="339" y="161" fill="#fff" font-size="84" font-weight="700" letter-spacing="-4">rookstride</text>
-<text x="345" y="211" fill="#c5c5cf" font-size="27">Your gateway. Keep moving.</text>
+<text x="345" y="211" fill="#c5c5cf" font-size="27">Run a VPN you control.</text>
 <g fill="#22222a" stroke="#41414c"><rect x="345" y="247" width="136" height="42" rx="21"/><rect x="495" y="247" width="149" height="42" rx="21"/><rect x="658" y="247" width="149" height="42" rx="21"/></g>
 <g fill="#fff" font-size="12" font-weight="700" letter-spacing="2" text-anchor="middle"><text x="413" y="273">DEPLOY</text><text x="570" y="273">CONNECT</text><text x="733" y="273">MANAGE</text></g>
 </g></svg>

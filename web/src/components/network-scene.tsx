@@ -6,9 +6,7 @@ import styles from "./route-guide.module.css";
 
 export type RouteMode = "single" | "two";
 
-const devices = ["phone", "laptop", "desktop"] as const;
-const activities = ["message", "call", "book"] as const;
-type Device = (typeof devices)[number];
+const activities = ["message", "call", "book", "video"] as const;
 type MapPoint = "device" | "entry" | "exit" | "filter" | "internet";
 type MapSlot = MapPoint | "single";
 
@@ -46,12 +44,50 @@ function RouteLines({ compact }: { compact: boolean }) {
   );
 }
 
+export function CompactNetworkScene({ mode }: { mode: RouteMode }) {
+  const { diagram } = useMessages("route");
+  const two = mode === "two";
+  return (
+    <span className={`${styles.map} ${styles.setupMap}`} dir="ltr" aria-hidden="true" data-mode={mode}>
+      <RouteLines compact={false} />
+      <i className={styles.lastArrow} />
+      <span className={styles.node} data-slot="device" data-row="lower"><Icon name="phone" />{diagram.device}</span>
+      <span className={`${styles.setupServers} ${two ? styles.pairNodes : ""}`}>
+        <i className={styles.firstArrow} />
+        {two ? (
+          <>
+            <span className={styles.node} data-slot="entry"><Icon name="server" />{diagram.entry}</span>
+            <i className={styles.bridgeArrow} />
+            <span className={styles.node} data-slot="exit"><Icon name="server" />{diagram.exit}</span>
+          </>
+        ) : <span className={styles.node} data-slot="single"><Icon name="server" />{diagram.server}</span>}
+      </span>
+      <span className={styles.node} data-slot="filter" data-row="lower"><Icon name="stop" />{diagram.provider}</span>
+      <span className={styles.node} data-slot="internet" data-row="lower"><Icon name="globe" />{diagram.internet}</span>
+    </span>
+  );
+}
+
+export function CompactManagementScene() {
+  const { hosted: { manageDiagram: copy } } = useMessages("manage");
+  return (
+    <span className={`${styles.map} ${styles.setupMap} ${styles.managementMap}`} aria-hidden="true">
+      <svg className={styles.wideLines} viewBox="0 0 100 100" preserveAspectRatio="none" focusable="false">
+        <path className={styles.vpn} data-leg="vpn" d="M50 25V75 M16.667 75V54Q16.667 50 19.667 50H80.333Q83.333 50 83.333 54V75" />
+      </svg>
+      <span className={`${styles.node} ${styles.managementRoot}`}><Icon name="server" />{copy.vpn}</span>
+      <span className={styles.node} data-row="lower"><Icon name="shield" />{copy.protocols}</span>
+      <span className={styles.node} data-row="lower"><Icon name="guests" />{copy.users}</span>
+      <span className={styles.node} data-row="lower"><Icon name="download" />{copy.profiles}</span>
+    </span>
+  );
+}
+
 export function NetworkScene({ mode }: { mode: RouteMode }) {
   const { diagram } = useMessages("route");
   const { tag, dir } = useLanguage("route");
   const two = mode === "two";
 
-  const [deviceType, setDeviceType] = useState<Device>("phone");
   const [selected, setSelected] = useState<MapPoint | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const popup = useRef<HTMLDialogElement>(null);
@@ -91,11 +127,7 @@ export function NetworkScene({ mode }: { mode: RouteMode }) {
     const noteId = dialogId + "-" + slot;
     const content = (
       <>
-        <Icon
-          name={icon}
-          className={styles.glyph}
-          data-device={id === "device" ? deviceType : undefined}
-        />
+        <Icon name={icon} className={styles.glyph} />
         <span className={styles.name}>{titles[slot]}</span>
         {subtitle && (
           <span className={styles.note} id={visible ? noteId : undefined}>
@@ -153,7 +185,7 @@ export function NetworkScene({ mode }: { mode: RouteMode }) {
         <i className={styles.firstArrow} aria-hidden="true" />
         {two && <i className={styles.bridgeArrow} aria-hidden="true" />}
         <i className={styles.lastArrow} aria-hidden="true" />
-        {node("device", deviceType, diagram.devices[deviceType])}
+        {node("device", "phone", diagram.deviceKinds)}
         {node("single", "server", diagram.gateway, !two)}
         {node("entry", "server", diagram.domestic, two)}
         {node("exit", "server", diagram.abroad, two)}
@@ -196,26 +228,6 @@ export function NetworkScene({ mode }: { mode: RouteMode }) {
             </button>
           </div>
           <p id={descriptionId}>{diagram.details[detail]}</p>
-          {selected === "device" && (
-            <fieldset className={styles.devicePicker}>
-              <legend>{diagram.deviceChoice}</legend>
-              <div>
-                {devices.map((type) => (
-                  <label key={type}>
-                    <input
-                      type="radio"
-                      name={dialogId + "-device"}
-                      value={type}
-                      checked={deviceType === type}
-                      onChange={() => setDeviceType(type)}
-                    />
-                    <Icon name={type} width="24" height="24" />
-                    <span>{diagram.devices[type]}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          )}
           {selected === "internet" && (
             <ul className={styles.activities}>
               {activities.map((activity) => (

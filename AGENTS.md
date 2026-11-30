@@ -11,3 +11,6 @@ The Android app embeds strongSwan and must preserve source availability and upst
 Use en dashes in website prose and title separators. Prefix the home title with
 Rookstride and use a descriptive page title followed by “– Rookstride” elsewhere.
 Use the canonical Rook head for the browser tab icon.
+Use the [canonical product tagline](brand/DESIGN.md) on surfaces that
+display it. Coordinate updates to that wording across active clients,
+project information, and relevant locales.

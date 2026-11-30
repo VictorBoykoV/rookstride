@@ -163,7 +163,7 @@ def bootstrap(p,job,log):
             pair.job_state(job,state='running',phase='Installing the IKEv2 exit and private DNS')
             password=job/'vpn-password';pair.atomic(password,user['password']+'\n')
             try:
-                pair.run(['bash',str(pair.RELEASE/'gateway/scripts/install.sh')],env=dict(os.environ,SERVER_ID=p['exit_host'],VPN_USER=user['login'],VPN_PASSWORD_FILE=str(password),IKE_OWNER_HASH_FILE=str(pair.OWN/'ike-files.sha256')),stdout=log,stderr=log)
+                pair.run(['bash',str(pair.RELEASE/'gateway/scripts/install.sh')],env=dict(os.environ,SERVER_ID=p['exit_host'],VPN_USER=user['login'],VPN_PASSWORD_FILE=str(password),ROOKSTRIDE_PAIR_EXIT='YES',IKE_OWNER_HASH_FILE=str(pair.OWN/'ike-files.sha256')),stdout=log,stderr=log)
             finally:password.unlink(missing_ok=True)
         else:
             if not (pair.OWN/'ike-files.sha256').is_file():raise ValueError('Incomplete IKEv2 ownership record. Review this node’s managed removal before installing again.')

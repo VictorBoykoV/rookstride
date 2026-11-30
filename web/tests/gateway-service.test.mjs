@@ -4,9 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { gatewayMessage } from "../src/lib/gateway-messages.ts";
+import { encryptOwnerWorkspace, encryptPairRecord, encryptServerRecord, isEncryptedPairRecord, isEncryptedServerRecord, mergeOwnerWorkspace,
+  unlockOwnerWorkspace, unlockPairRecord, unlockServerRecord } from "../src/lib/browser-record-file.ts";
+import { bundleProfileKey, packConnectionBundle } from "../src/lib/connection-bundle.ts";
 import {
+  profileDownloadFilename,
   readServerRecord,
   readUbuntuRecovery,
+  serverDownloadFilename,
   singleProtocolCatalog,
   ubuntuEraseConfirmation,
 } from "../src/lib/gateway-input.mjs";
@@ -18,6 +23,55 @@ import {
 import { createHostedUbuntu, hostedServerMatches } from "../src/lib/hosted-ubuntu.mjs";
 
 const target = "192.0.2.10"; // Transport replaced; this address is refused by the real API.
+
+test("portable owner workspace carries independent Single and Double VPNs", async () => {
+  const server = (address) => ({ version: 1, address, sshPort: 22, fingerprint: "SHA256:" + "A".repeat(43) });
+  const passphrase = "fixture workspace 🔐";
+  const single = { label: "Home", entry: { server: server("192.0.2.2") } };
+  const pair = { label: "Office", entry: { server: server("192.0.2.3"), password: "fixture ssh login" },
+    exit: { server: { ...server("198.51.100.2"), sshPort: 2222, sshUser: "operator" } } };
+  const sealed = JSON.parse(await encryptOwnerWorkspace([single, pair], passphrase));
+  assert.equal(sealed.format, "rookstride.owner-access.v1");
+  assert.deepEqual(await unlockOwnerWorkspace(sealed, passphrase), [single, pair]);
+  assert.deepEqual(mergeOwnerWorkspace([single], [pair]), [single, pair]);
+  assert.deepEqual(mergeOwnerWorkspace([pair], [{ ...pair, entry: { server: { ...pair.entry.server, sshUser: "root" } } }]), [pair]);
+  assert.equal(mergeOwnerWorkspace([single], [{ ...single, entry: { server: { ...single.entry.server, fingerprint: "SHA256:" + "B".repeat(43) } } }]), undefined);
+  assert.equal(mergeOwnerWorkspace([pair], [{ ...single, entry: pair.exit }]), undefined);
+  await assert.rejects(unlockOwnerWorkspace(sealed, "fixture wrong passphrase"));
+  await assert.rejects(encryptOwnerWorkspace([single, { ...pair, exit: single.entry }], passphrase), /duplicate/);
+  await assert.rejects(encryptOwnerWorkspace([pair], pair.entry.password), /separate/);
+});
+
+test("a browser bundle combines ordinary users from independent servers", () => {
+  const address = "192.0.2.20";
+  const ike = { address, login: "alex", format: "ikev2", name: "rookstride-alex.sswan",
+    content: JSON.stringify({ type: "ikev2-eap", remote: { addr: address }, local: { eap_id: "alex" } }) };
+  const other = { ...ike, address: "198.51.100.18", format: "awg", name: "rookstride-alex.conf", content: "fixture profile" };
+  assert.throws(() => packConnectionBundle([ike, other], new Map()), /existing VPN password/);
+  const password = "fixture vpn password";
+  const file = JSON.parse(packConnectionBundle([ike, other], new Map([[bundleProfileKey(ike), password]])));
+  assert.equal(file.kind, "rookstride-connections");
+  assert.equal(file.connections.length, 2);
+  assert.equal(JSON.parse(file.connections[0].content).local.shared_secret, password);
+  assert.equal(file.connections[1].content, other.content);
+  assert.equal(Object.hasOwn(file.connections[0], "login"), false);
+});
+
+test("browser download names distinguish servers, profiles and protected records", () => {
+  const address = "192.0.2.10";
+  const login = "team_member";
+  assert.equal(profileDownloadFilename({ address, login, method: "xray" }),
+    "rookstride-192.0.2.10-vless-reality-team_member.txt");
+  assert.equal(profileDownloadFilename({ address, login, method: "xhttp" }),
+    "rookstride-192.0.2.10-vless-xhttp-team_member.txt");
+  assert.equal(profileDownloadFilename({ address, login, method: "awg", exitMethod: "openvpn", label: "../ Team\u0000 West!" }),
+    "rookstride-team-west-192.0.2.10-double-amneziawg-via-openvpn-team_member.conf");
+  assert.equal(serverDownloadFilename({ address, sshPort: 2222, role: "entry", label: "Команда" }),
+    "rookstride-команда-entry-192.0.2.10-ssh-2222-server.json");
+  assert.equal(serverDownloadFilename({ address, sshPort: 2222, role: "entry", encrypted: true }),
+    "rookstride-entry-server-encrypted.json");
+});
+
 const pin = "SHA256:" + Buffer.alloc(32).toString("base64").replace(/=+$/, "");
 const inspect = {
   action: "inspect",
@@ -33,6 +87,84 @@ const install = {
   confirmed: true,
 };
 const wait = () => new Promise((resolve) => setImmediate(resolve));
+
+test("encrypted browser records preserve the SSH password and pin without exposing either in the file", async () => {
+  const server = { version: 2, address: target, sshPort: 2222, fingerprint: pin, keyType: "ecdsa-sha2-nistp256" };
+  const password = "fixture-only+root 🔒";
+  const passphrase = "sample record passphrase for fixture";
+  const encrypted = await encryptServerRecord(server, password, passphrase);
+  assert(!encrypted.includes(password));
+  assert(!encrypted.includes(server.address));
+  assert(!encrypted.includes(server.fingerprint));
+  assert(!encrypted.includes(passphrase));
+  const file = JSON.parse(encrypted);
+  assert(isEncryptedServerRecord(file));
+  assert.equal(readServerRecord(file), null);
+  assert.deepEqual(await unlockServerRecord(file, passphrase), { server, password });
+  await assert.rejects(unlockServerRecord(file, "invalid record passphrase"));
+  await assert.rejects(unlockServerRecord({ ...file, data: `${file.data[0] === "A" ? "B" : "A"}${file.data.slice(1)}` }, passphrase));
+  await assert.rejects(encryptServerRecord(server, password, password));
+  await assert.rejects(encryptServerRecord(server, "a".repeat(513), passphrase));
+  assert.deepEqual(readServerRecord({ version: 1, address: target, sshPort: 22, fingerprint: pin }),
+    { version: 1, address: target, sshPort: 22, fingerprint: pin });
+});
+
+test("one encrypted Double VPN owner file retains both exact SSH records", async () => {
+  const entry = { server: { version: 1, address: target, sshPort: 22, fingerprint: pin }, password: "sample entry" };
+  const exit = { server: { version: 2, address: "198.51.100.10", sshPort: 2222, fingerprint: pin,
+    keyType: "ecdsa-sha2-nistp256", sshUser: "example-admin" }, password: "sample exit 🔒" };
+  const passphrase = "sample private record 🔐";
+  const encrypted = await encryptPairRecord({ entry, exit }, passphrase);
+  for (const member of [entry, exit]) {
+    assert(!encrypted.includes(member.password));
+    assert(!encrypted.includes(member.server.address));
+  }
+  const file = JSON.parse(encrypted);
+  assert(isEncryptedPairRecord(file));
+  assert(!isEncryptedServerRecord(file));
+  assert.deepEqual(await unlockPairRecord(file, passphrase), { entry, exit });
+  await assert.rejects(unlockPairRecord(file, "wrong sample passphrase"));
+  await assert.rejects(unlockServerRecord(file, passphrase));
+  await assert.rejects(encryptPairRecord({ entry, exit: entry }, passphrase));
+  await assert.rejects(encryptPairRecord({ entry, exit: { ...exit, password: passphrase } }, passphrase));
+});
+
+test("existing VPN discovery releases its first SSH reservation and sends only an eligible peer and pinned record", async () => {
+  const peerAddress = "198.51.100.10";
+  let active = 0;
+  let reply;
+  const app = createGatewayService(() => ({
+    async request(input) {
+      assert.equal(input.detectPair, true);
+      return reply;
+    },
+    stop() {},
+  }), (ip) => [target, peerAddress].includes(ip), {
+    betaSession: true,
+    reserveTargets() {
+      active++;
+      return () => active--;
+    },
+    pairFactory: () => ({ handles: (action) => action === "pairAdopt", active: () => false }),
+  });
+  const request = { ...inspect, detectPair: true };
+  for (const role of ["entry", "exit"]) {
+    reply = { state: "pairDetected", role, peerAddress };
+    assert.deepEqual(await app.post(request), { ...reply, connection: { version: 1, address: target, sshPort: 22, fingerprint: pin } });
+    assert.equal(active, 0);
+  }
+  for (const invalid of [{ peerAddress: "127.0.0.1" }, { peerAddress: target }, { role: "unknown" }, { password: "fixture" }]) {
+    reply = { state: "pairDetected", role: "entry", peerAddress, ...invalid };
+    await assert.rejects(app.post(request), { messageKey: "inspectionUnavailable" });
+    assert.equal(active, 0);
+  }
+  reply = { state: "protocolInstalled", method: "awg", port: 51820, installedMethods: ["awg", "xhttp"], os: "Ubuntu 24.04" };
+  const standalone = await app.post(request);
+  assert.deepEqual(standalone.installedMethods, ["awg", "xhttp"]);
+  assert.equal(typeof standalone.session, "string");
+  await app.post({ action: "close" }, standalone.session);
+  assert.equal(active, 0);
+});
 
 test("route preserves a safe gateway error from a long-lived service after code reload", async () => {
   const { GatewayError } =
@@ -66,6 +198,170 @@ function harness(answer, options) {
   );
   return { app, calls, stopped: () => stopped };
 }
+
+test("beta install runs past idle time and starts a fresh access window at completion", async (t) => {
+  const minute = 60_000;
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const running = Promise.withResolvers();
+  const { app, calls, stopped } = harness(({ action }) => {
+    if (action === "inspect") return { state: "ready", os: "Ubuntu 24.04" };
+    if (action === "install") return running.promise;
+    if (action === "guests") return { owner: "owner", guests: [], revision: "a".repeat(64) };
+    assert.fail(`Unexpected fixture action: ${action}`);
+  }, { betaSession: true });
+  const { session } = await app.post(inspect);
+  assert.equal(app.hasSession("foreign"), false);
+  assert.deepEqual(app.operationTargets("foreign", "install"), []);
+  assert.deepEqual(app.operationTargets(session, "install"), [target]);
+  assert.equal((await app.post(install, session)).state, "running");
+  const completion = app.operation("install", session);
+  assert.ok(completion);
+  assert.equal(app.operation("install", "foreign"), undefined);
+  t.mock.timers.tick(31 * minute);
+  assert.equal(app.get(session).state, "running");
+  assert.equal(stopped(), 0);
+  await app.post(install, session);
+  assert.equal(calls.filter((action) => action === "install").length, 1);
+  running.resolve({ state: "installed" });
+  assert.equal((await completion).state, "installed");
+  t.mock.timers.tick(20 * minute);
+  assert.deepEqual((await app.post({ action: "guests" }, session)).guests, []);
+  t.mock.timers.tick(29 * minute);
+  assert.equal(app.get(session).state, "installed");
+  t.mock.timers.tick(minute);
+  assert.equal(app.hasSession(session), false);
+  assert.equal(app.active(), false);
+  assert.throws(() => app.get(session), { messageKey: "sessionEnded" });
+});
+
+test("a queued beta IKEv2 approval expires independently of the gateway session", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { app, calls } = harness(() => ({ state: "ready", os: "Ubuntu 24.04" }), { betaSession: true });
+  const { session } = await app.post(inspect);
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(app.hasSession(session), true);
+  await assert.rejects(app.post(install, session), { messageKey: "setupReviewExpired" });
+  assert.deepEqual(calls, ["inspect"]);
+  await app.post({ action: "close" }, session);
+});
+
+test("beta native install verifies the detached job without browser polling", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const job = "a".repeat(32);
+  const events = [];
+  const phases = [];
+  let polls = 0;
+  const { app, calls } = harness(({ action }) => {
+    if (action === "inspect") return { state: "ready", os: "Ubuntu 24.04" };
+    if (action === "protocolReview") return { port: 443 };
+    if (action === "protocolApply") return { state: "protocolRunning", method: "xray", job };
+    if (action === "protocolStatus") {
+      if (++polls === 1) return { state: "protocolRunning", method: "xray", job, installStage: 4 };
+      return { state: "protocolInstalled", method: "xray", port: 443, job };
+    }
+    assert.fail(`Unexpected fixture action: ${action}`);
+  }, {
+    betaSession: true, onDeploymentVerified: (event) => events.push(event),
+    recordOperationPhase: (...sample) => phases.push(sample),
+  });
+  const { session } = await app.post(inspect);
+  const { review } = await app.post({ action: "protocolReview", login: "owner" }, session);
+  const apply = { action: "protocolApply", review, confirmed: true };
+  assert.equal((await app.post(apply, session)).state, "protocolRunning");
+  const completion = app.operation("protocolApply", session);
+  assert.equal((await app.post({ action: "protocolStatus" }, session)).state, "protocolRunning");
+  assert.ok(!calls.includes("protocolStatus"));
+  t.mock.timers.tick(10_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await app.post({ action: "protocolStatus" }, session)).installStage, 4);
+  t.mock.timers.tick(10_000);
+  assert.equal((await completion).state, "protocolInstalled");
+  assert.equal((await app.post(apply, session)).installStage, undefined);
+  assert.deepEqual(calls, ["inspect", "protocolReview", "protocolApply", "protocolStatus", "protocolStatus"]);
+  assert.equal(events.length, 1);
+  assert.deepEqual(phases, [["verification", 0, "completed", "single"]]);
+  await app.post({ action: "close" }, session);
+});
+
+test("beta restart inspection reattaches to an owned native job without repeating or recounting it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const job = "c".repeat(32);
+  const events = [];
+  const { app, calls } = harness(({ action }) => {
+    if (action === "inspect") return { state: "protocolRunning", os: "Ubuntu 24.04", method: "xray", job };
+    if (action === "protocolStatus") return { state: "protocolInstalled", method: "xray", port: 443, job };
+    assert.fail(`Unexpected fixture action: ${action}`);
+  }, { betaSession: true, onDeploymentVerified: (event) => events.push(event) });
+  const { session, state } = await app.post(inspect);
+  assert.equal(state, "protocolRunning");
+  const completion = app.operation("inspect", session);
+  assert.ok(completion);
+  t.mock.timers.tick(10_000);
+  assert.equal((await completion).state, "protocolInstalled");
+  assert.deepEqual(calls, ["inspect", "protocolStatus"]);
+  assert.equal(events.length, 0);
+  await app.post({ action: "close" }, session);
+});
+
+test("a BIOS-only Ubuntu rollout checks EFI before creating an erase review", async () => {
+  const { app, calls } = harness(({ action }) => {
+    if (action === "inspect") return { state: "ready", os: "Ubuntu 24.04" };
+    if (action === "ubuntuCheck") return { eligible: true, boot: "EFI", diskBytes: 8 * 1024 ** 3 };
+    assert.fail(`Unexpected fixture action: ${action}`);
+  }, { betaSession: true, ubuntuReinstall: true, ubuntuBootMode: "BIOS" });
+  const { session } = await app.post(inspect);
+  await assert.rejects(app.post({ action: "ubuntuReview", ubuntu: "24.04" }, session),
+    { messageKey: "ubuntuBootNotEnabled" });
+  assert.deepEqual(calls, ["inspect", "ubuntuCheck"]);
+  await app.post({ action: "close" }, session);
+});
+
+test("beta Ubuntu apply reconciles against the planned pin after a lost reply", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const future = "SHA256:" + Buffer.alloc(32, 2).toString("base64").replace(/=+$/, "");
+  const job = "f".repeat(32);
+  let recovery;
+  const { app, calls } = harness((input) => {
+    if (input.action === "inspect") return { state: "ready", os: "Ubuntu 24.04" };
+    if (input.action === "ubuntuReview")
+      return { ubuntu: "26.04", job, fingerprint: future, token: "c".repeat(64), boot: "EFI", diskBytes: 8 * 1024 ** 3 };
+    if (input.action === "ubuntuApply") throw new Error("lost before SSH reply");
+    assert.deepEqual(input, { ...recovery, action: "ubuntuResume", password: inspect.password });
+    return { state: "complete" };
+  }, { betaSession: true, ubuntuReinstall: true });
+  const { session } = await app.post(inspect);
+  const reviewed = await app.post({ action: "ubuntuReview", ubuntu: "26.04" }, session);
+  recovery = reviewed.recovery;
+  const apply = { action: "ubuntuApply", review: reviewed.review, confirmation: ubuntuEraseConfirmation };
+  assert.equal((await app.post(apply, session)).state, "ubuntuReinstalling");
+  const completion = app.operation("ubuntuApply", session);
+  assert.ok(completion);
+  await wait();
+  t.mock.timers.tick(15_000);
+  const result = await completion;
+  assert.equal(result.state, "complete");
+  assert.equal(result.server.fingerprint, future);
+  t.mock.timers.tick(20 * 60_000);
+  const owned = await app.post({ action: "ubuntuRecovery" }, session);
+  assert.deepEqual(owned, { recovery: null, server: result.server, result });
+  assert.deepEqual(await app.post({ action: "ubuntuRecovery" }), { recovery: null, server: null });
+  assert.deepEqual(calls, ["inspect", "ubuntuReview", "ubuntuApply", "ubuntuResume"]);
+  await app.post({ action: "close" }, session);
+});
+
+test("only a rejected pinned sign-in is classified as a beta authentication failure", async () => {
+  for (const [error, messageKey] of [
+    ["authentication", "sshAuthenticationRejected"],
+    ["pin", "identityMismatch"],
+    ["connection", "inspectionUnavailable"],
+  ]) {
+    const { app, stopped } = harness(() => { throw new Error(error); }, { betaSession: true });
+    await assert.rejects(app.post(inspect), { messageKey });
+    assert.equal(app.active(), false);
+    assert.equal(stopped(), 1);
+  }
+});
+
 test("VPN removal binds the current review to its session and applies it at most once", async () => {
   const remoteToken = "a".repeat(64);
   let finish;
@@ -356,6 +652,351 @@ test("native gateway DNS, usage and administration use the verified protocol ses
   await assert.rejects(hosted.app.post({ action: "administrationStatus" }, opened.session), { messageKey: "unknownAction" });
   assert.deepEqual(hosted.calls, ["inspect"]);
   await hosted.app.post({ action: "close" }, opened.session);
+});
+
+test("XHTTP DNS repair requires explicit confirmation on the selected XHTTP gateway", async () => {
+  const dns = { presets: ["standard"], queries: 12, blocked: 3, protectionEnabled: true };
+  const { app } = harness((request) => {
+    if (request.action === "inspect")
+      return { state: "protocolInstalled", method: "xhttp", installedMethods: ["xhttp", "awg"], port: 443, os: "Ubuntu 24.04" };
+    if (request.action === "protocolStatus")
+      return { state: "protocolInstalled", method: "awg", installedMethods: ["xhttp", "awg"], port: 51820 };
+    assert.equal(request.action, "protocolFilter");
+    assert.equal(request.method, "xhttp");
+    return { ...dns, dnsRepairNeeded: request.repairDns !== true };
+  });
+  const { session } = await app.post(inspect);
+  const repair = { action: "protocolFilter", repairDns: true, confirmed: true };
+  assert.deepEqual(await app.post({ action: "protocolFilter" }, session), { filtering: { ...dns, dnsRepairNeeded: true } });
+  await assert.rejects(app.post({ ...repair, confirmed: false }, session), { messageKey: "invalidMaintenanceDetails" });
+  await assert.rejects(app.post({ ...repair, enabled: false }, session), { messageKey: "invalidMaintenanceDetails" });
+  assert.deepEqual(await app.post(repair, session, "xhttp"), { filtering: { ...dns, dnsRepairNeeded: false } });
+  await app.post({ action: "protocolSelect", method: "awg" }, session, "xhttp");
+  await assert.rejects(app.post(repair, session, "awg"), { messageKey: "invalidMaintenanceDetails" });
+  await app.post({ action: "close" }, session);
+});
+
+test("native additions retain the existing method and scope management to the selected method", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const job = "f".repeat(32);
+  let installedMethods = ["awg"];
+  let result = "protocolFailed";
+  const report = (method) => ({
+    state: "protocolInstalled", method, port: method === "awg" ? 51820 : 444,
+    installedMethods,
+  });
+  const { app } = harness((input) => {
+    if (input.action === "inspect") return report("awg");
+    if (input.action === "protocolReview") {
+      assert.deepEqual(input, { action: "protocolReview", method: "xray", login: "admin", additional: true });
+      return { port: 444 };
+    }
+    if (input.action === "protocolApply") {
+      assert.deepEqual(input, { action: "protocolApply", method: "xray", login: "admin", additional: true, port: 444 });
+      return { state: "protocolRunning", method: "xray", job };
+    }
+    if (input.action === "protocolStatus") {
+      if (input.method === "xray" && !installedMethods.includes("xray")) {
+        if (result === "protocolFailed") return { state: result, method: "xray", job, installedMethods };
+        installedMethods = ["awg", "xray"];
+        return { ...report("xray"), job };
+      }
+      return report(input.method);
+    }
+    if (input.action === "protocolUsers") {
+      assert.equal(input.method, "awg");
+      return { owner: "admin", users: ["admin", "legacy"], revision: "a".repeat(64),
+        createdAt: { admin: 1795737600, legacy: 0, unrelated: 1795737600 } };
+    }
+    if (input.action === "protocolRemoveReview") {
+      assert.equal(input.method, "awg");
+      return { token: "b".repeat(64) };
+    }
+    assert.equal(input.action, "protocolRemoveApply");
+    assert.equal(input.method, "awg");
+    installedMethods = ["xray"];
+    return report("xray");
+  }, { betaSession: true, availableMethods: ["awg", "xray"] });
+  const { session } = await app.post(inspect);
+  async function addition() {
+    const { review } = await app.post({ action: "protocolReview", method: "xray", login: "admin", additional: true }, session);
+    assert.equal((await app.post({ action: "protocolApply", review, confirmed: true }, session)).state, "protocolRunning");
+    const completed = app.operation("protocolApply", session);
+    t.mock.timers.tick(10000);
+    return completed;
+  }
+  const failed = await addition();
+  assert.equal(failed.method, "awg");
+  assert.equal(failed.messageKey, "additionalProtocolFailed");
+  result = "protocolInstalled";
+  assert.equal((await addition()).method, "xray");
+  assert.deepEqual(app.get(session).installedMethods, ["awg", "xray"]);
+  const select = await app.post({ action: "protocolSelect", method: "awg" }, session, "xray");
+  assert.equal(select.method, "awg");
+  await assert.rejects(app.post({ action: "protocolUsers" }, session, "xray"), { messageKey: "verifiedSessionRequired" });
+  assert.deepEqual(await app.post({ action: "protocolUsers" }, session, "awg"), {
+    owner: "admin", users: ["admin", "legacy"], revision: "a".repeat(64), createdAt: { admin: 1795737600 },
+  });
+  const { review } = await app.post({ action: "removeReview" }, session);
+  await app.post({ action: "removeApply", review, confirmation: "DELETE VPN" }, session);
+  await app.operation("removeApply", session);
+  assert.deepEqual(app.get(session).installedMethods, ["xray"]);
+  assert.equal(app.get(session).method, "xray");
+  await app.post({ action: "close" }, session);
+});
+
+test("browser IKEv2 addition rechecks ownership, selects separate management, and removes only the selected method", async () => {
+  let eligible = false;
+  let installState = "occupied";
+  const native = { state: "protocolInstalled", method: "awg", port: 51820, installedMethods: ["awg"] };
+  const ike = { state: "installed", method: "ikev2", installedMethods: ["awg", "ikev2"] };
+  const mixedNative = { ...native, installedMethods: ike.installedMethods };
+  const { app, calls } = harness((input) => {
+    if (input.action === "inspect") return native;
+    if (input.action === "ikeCoexistReview") return { eligible };
+    if (input.action === "install") {
+      assert.deepEqual(input, { action: "install", login: install.login, vpnPassword: install.vpnPassword, additional: true });
+      return installState === "installed" ? ike : { state: installState };
+    }
+    if (input.action === "protocolStatus") return input.method === "ikev2" ? ike : mixedNative;
+    if (input.action === "health") return { vpn: true, filter: true, resolver: true, firewall: true };
+    if (input.action === "removeReview") return { token: "b".repeat(64) };
+    assert.deepEqual(input, { action: "removeApply", token: "b".repeat(64), confirmation: "DELETE VPN" });
+    return native;
+  }, { betaSession: true });
+  const { session, sideBySideIke } = await app.post(inspect);
+  assert.equal(sideBySideIke, true);
+  const request = { action: "protocolReview", method: "ikev2", login: install.login, additional: true };
+  await assert.rejects(app.post(request, session, "awg"), { messageKey: "ikeCoexistUnavailable" });
+  eligible = true;
+  const first = await app.post(request, session, "awg");
+  await assert.rejects(app.post({ ...install, review: first.review, login: "different" }, session, "awg"),
+    { messageKey: "protocolReviewRequired" });
+  assert.equal((await app.post({ ...install, review: first.review }, session, "awg")).state, "running");
+  await app.operation("install", session);
+  assert.equal(app.get(session).messageKey, "additionalProtocolFailed");
+  assert.equal(app.get(session).method, "awg");
+  installState = "installed";
+  const retry = await app.post(request, session, "awg");
+  await app.post({ ...install, review: retry.review }, session, "awg");
+  await app.operation("install", session);
+  assert.deepEqual(app.get(session).installedMethods, ["awg", "ikev2"]);
+  assert.equal(app.get(session).method, "ikev2");
+  assert.equal((await app.post({ action: "health" }, session, "ikev2")).services.filter, true);
+  assert.equal((await app.post({ action: "protocolSelect", method: "awg" }, session, "ikev2")).state, "protocolInstalled");
+  await assert.rejects(app.post({ action: "health" }, session, "ikev2"), { messageKey: "verifiedSessionRequired" });
+  assert.equal((await app.post({ action: "protocolSelect", method: "ikev2" }, session, "awg")).state, "installed");
+  const { review } = await app.post({ action: "removeReview" }, session, "ikev2");
+  await app.post({ action: "removeApply", review, confirmation: "DELETE VPN" }, session, "ikev2");
+  await app.operation("removeApply", session);
+  assert.equal(app.get(session).method, "awg");
+  assert.deepEqual(app.get(session).installedMethods, ["awg"]);
+  assert.equal(calls.filter((action) => action === "install").length, 2);
+  await app.post({ action: "close" }, session);
+});
+
+test("native install and removal beside IKEv2 keep the original protocol as an available selection", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ike = { state: "installed", method: "ikev2", installedMethods: ["ikev2"] };
+  const job = "d".repeat(32);
+  const { app } = harness((input) => {
+    if (input.action === "inspect") return { state: "installed" };
+    if (input.action === "protocolReview") {
+      assert.equal(input.additional, true);
+      return { port: 443 };
+    }
+    if (input.action === "protocolApply") {
+      assert.equal(input.additional, true);
+      return { state: "protocolRunning", method: "xray", job };
+    }
+    if (input.action === "protocolStatus") {
+      assert.equal(input.method, "xray");
+      return { state: "protocolInstalled", method: "xray", job, port: 443, installedMethods: ["xray", "ikev2"] };
+    }
+    if (input.action === "protocolRemoveReview") return { token: "e".repeat(64) };
+    assert.equal(input.action, "protocolRemoveApply");
+    assert.equal(input.method, "xray");
+    return ike;
+  }, { betaSession: true });
+  const { session } = await app.post(inspect);
+  const { review } = await app.post({ action: "protocolReview", method: "xray", login: "owner", additional: true }, session, "ikev2");
+  assert.equal((await app.post({ action: "protocolApply", review, confirmed: true }, session, "ikev2")).state, "protocolRunning");
+  const installed = app.operation("protocolApply", session);
+  t.mock.timers.tick(10000);
+  await installed;
+  assert.deepEqual(app.get(session).installedMethods, ["xray", "ikev2"]);
+  const removal = await app.post({ action: "removeReview" }, session, "xray");
+  await app.post({ action: "removeApply", review: removal.review, confirmation: "DELETE VPN" }, session, "xray");
+  await app.operation("removeApply", session);
+  assert.equal(app.get(session).method, "ikev2");
+  assert.equal(app.get(session).state, "installed");
+  await app.post({ action: "close" }, session);
+});
+
+test("account usage requires the browser VPS session and leaves aggregate responses unchanged", async () => {
+  const totals = { available: true, kind: "traffic", scope: "daemon", profiles: null, upload: 10, download: 20 };
+  const accounts = [{ login: "admin", upload: 10, download: 20 }];
+  let bad = false;
+  const { app } = harness(({ action, byAccount }) => {
+    if (action === "inspect") return { state: "protocolInstalled", method: "xray", port: 443 };
+    if (!byAccount) return totals;
+    return { ...totals, accounts: bad ? [{ ...accounts[0], endpoint: "secret" }] : accounts };
+  }, { betaSession: true });
+  await assert.rejects(app.post({ action: "protocolUsage", byAccount: true }), { messageKey: "sessionEnded" });
+  const { session } = await app.post(inspect);
+  assert.deepEqual(await app.post({ action: "protocolUsage" }, session), { usage: totals });
+  assert.deepEqual(await app.post({ action: "protocolUsage", byAccount: true }, session), { usage: { ...totals, accounts } });
+  bad = true;
+  await assert.rejects(app.post({ action: "protocolUsage", byAccount: true }, session), { messageKey: "maintenanceResultUnknown" });
+  await app.post({ action: "close" }, session);
+});
+
+test("administrator revocation binds the visible credential, exact protocol, revision and session", async () => {
+  const id = "inv-" + "a".repeat(32);
+  const inventory = {
+    state: "enabled", revision: 3, truncated: false,
+    entries: [{ kind: "invitation", id, name: "Demo administrator", role: "viewer", expires: 2000000000 }],
+  };
+  let result = { state: "conflict" };
+  const { app, calls } = harness((input) => {
+    if (input.action === "inspect")
+      return { state: "protocolInstalled", method: "openvpn", port: 1194, os: "Ubuntu 24.04" };
+    if (input.action === "administrationInventory") {
+      assert.deepEqual(input, { action: "administrationInventory", method: "openvpn" });
+      return inventory;
+    }
+    assert.deepEqual(input, { action: "administrationRevoke", method: "openvpn",
+      kind: "invitation", id, revision: 3 });
+    return result;
+  }, { scopedAdministration: true });
+  const { session } = await app.post(inspect);
+  const fetchInventory = { action: "administrationInventory" };
+  assert.deepEqual(await app.post(fetchInventory, session), inventory);
+  const reviewInput = { action: "administrationRevokeReview", kind: "invitation", id, revision: 3 };
+  for (const change of [{ id: "inv-" + "b".repeat(32) }, { revision: 4 }])
+    await assert.rejects(app.post({ ...reviewInput, ...change }, session),
+      { messageKey: "administratorReviewRequired" });
+  const { review } = await app.post(reviewInput, session);
+  const apply = { action: "administrationRevokeApply", review, confirmed: true };
+  await assert.rejects(app.post({ ...apply, method: "xray" }, session),
+    { messageKey: "invalidMaintenanceDetails" });
+  await assert.rejects(app.post(apply, "b".repeat(43)), { status: 401 });
+  assert.deepEqual(calls, ["inspect", "administrationInventory"]);
+  await assert.rejects(app.post(apply, session), { messageKey: "administratorReviewRequired" });
+  await assert.rejects(app.post(apply, session), { messageKey: "administratorReviewRequired" });
+  assert.deepEqual(calls, ["inspect", "administrationInventory", "administrationRevoke"]);
+  await app.post(fetchInventory, session);
+  const retry = await app.post(reviewInput, session);
+  result = { state: "revoked" };
+  assert.deepEqual(await app.post({ ...apply, review: retry.review }, session), result);
+  await app.post({ action: "close" }, session);
+});
+
+test("administrator role changes are reviewed once for a visible device and exact new role", async () => {
+  const id = "dev-" + "a".repeat(32);
+  const inventory = {
+    state: "enabled", revision: 3, truncated: false,
+    entries: [{ kind: "device", id, name: "Demo administrator", role: "user_manager" }],
+  };
+  const { app, calls } = harness((input) => {
+    if (input.action === "inspect")
+      return { state: "protocolInstalled", method: "openvpn", port: 1194, os: "Ubuntu 24.04" };
+    if (input.action === "administrationInventory") return inventory;
+    assert.deepEqual(input, {
+      action: "administrationRole", method: "openvpn", kind: "device", id, revision: 3, role: "viewer",
+    });
+    return { state: "updated" };
+  }, { scopedAdministration: true });
+  const { session } = await app.post(inspect);
+  const reviewInput = { action: "administrationRoleReview", kind: "device", id, revision: 3, role: "viewer" };
+  await assert.rejects(app.post(reviewInput, session), { messageKey: "administratorReviewRequired" });
+  await app.post({ action: "administrationInventory" }, session);
+  for (const change of [
+    { role: "owner" }, { scope: { kind: "server" } }, { kind: "invitation", id: "inv-" + "a".repeat(32) },
+  ]) {
+    await assert.rejects(app.post({ ...reviewInput, ...change }, session), { messageKey: "invalidMaintenanceDetails" });
+  }
+  await assert.rejects(app.post({ ...reviewInput, role: "user_manager" }, session),
+    { messageKey: "administratorReviewRequired" });
+  const { review } = await app.post(reviewInput, session);
+  const apply = { action: "administrationRoleApply", review, confirmed: true };
+  await assert.rejects(app.post({ ...apply, role: "infrastructure" }, session),
+    { messageKey: "invalidMaintenanceDetails" });
+  await assert.rejects(app.post({ ...apply, action: "administrationRevokeApply" }, session),
+    { messageKey: "administratorReviewRequired" });
+  await assert.rejects(app.post(apply, "b".repeat(43)), { status: 401 });
+  assert.deepEqual(calls, ["inspect", "administrationInventory"]);
+  assert.deepEqual(await app.post(apply, session), { state: "updated" });
+  await assert.rejects(app.post(apply, session), { messageKey: "administratorReviewRequired" });
+  assert.deepEqual(calls, ["inspect", "administrationInventory", "administrationRole"]);
+  await app.post({ action: "close" }, session);
+});
+
+test("guided replacement carries only the admitted destination after verified removal", async () => {
+  const { app, calls } = harness((input) => {
+    if (input.action === "inspect")
+      return { state: "protocolInstalled", method: "xray", port: 443, os: "Ubuntu 24.04" };
+    if (input.action === "protocolRemoveReview") {
+      assert.deepEqual(input, { action: "protocolRemoveReview" });
+      return { token: "a".repeat(64) };
+    }
+    if (input.action === "protocolRemoveApply") {
+      assert.deepEqual(input, {
+        action: "protocolRemoveApply", token: "a".repeat(64), confirmation: "DELETE VPN",
+      });
+      return { state: "removed" };
+    }
+    assert.deepEqual(input, { action: "protocolReview", method: "awg", login: "owner" });
+    return { port: 51820 };
+  }, { availableMethods: ["xray", "awg"] });
+  const { session } = await app.post(inspect);
+  for (const replacementMethod of ["openvpn", "unrecognized"]) {
+    await assert.rejects(app.post({ action: "removeReview", replacementMethod }, session),
+      { messageKey: "invalidMaintenanceDetails" });
+  }
+  assert.equal(typeof (await app.post({ action: "removeReview", replacementMethod: "xray" }, session)).review, "string");
+  const { review: stale } = await app.post({ action: "removeReview" }, session);
+  const { review } = await app.post({ action: "removeReview", replacementMethod: "awg" }, session);
+  const remove = { action: "removeApply", confirmation: "DELETE VPN", review };
+  assert.equal(app.get(session).replacementMethod, undefined);
+  await assert.rejects(app.post({ ...remove, review: stale }, session),
+    { messageKey: "removalReviewRequired" });
+  assert.equal((await app.post(remove, session)).state, "removing");
+  await wait();
+  assert.equal(app.get(session).replacementMethod, "awg");
+  assert.equal(app.get(session).state, "removed");
+  assert.deepEqual(calls, ["inspect", "protocolRemoveReview", "protocolRemoveReview", "protocolRemoveReview", "protocolRemoveApply"]);
+  const installReview = await app.post({ action: "protocolReview", method: "awg", login: "owner" }, session);
+  assert.equal(installReview.port, 51820);
+  await app.post({ action: "close" }, session);
+});
+
+test("a removed native VPN can switch to IKEv2 with a new owner-bound review", async () => {
+  const { app, calls } = harness((input) => {
+    if (input.action === "inspect")
+      return { state: "protocolInstalled", method: "awg", port: 51820 };
+    if (input.action === "protocolRemoveReview") return { token: "a".repeat(64) };
+    if (input.action === "protocolRemoveApply") return { state: "removed" };
+    assert.deepEqual(input, { action: "install", login: install.login, vpnPassword: install.vpnPassword });
+    return { state: "installed" };
+  }, { betaSession: true });
+  const { session } = await app.post(inspect);
+  const reviewIke = { action: "protocolReview", login: install.login, method: "ikev2" };
+  await assert.rejects(app.post(reviewIke, session), { messageKey: "verifiedSessionRequired" });
+  const removal = await app.post({ action: "removeReview", replacementMethod: "ikev2" }, session);
+  await app.post({ action: "removeApply", review: removal.review, confirmation: "DELETE VPN" }, session);
+  await wait();
+  assert.equal(app.get(session).replacementMethod, "ikev2");
+  await assert.rejects(app.post(install, session), { messageKey: "protocolReviewRequired" });
+  const stale = await app.post(reviewIke, session);
+  const { review } = await app.post(reviewIke, session);
+  await assert.rejects(app.post({ ...install, review: stale.review }, session), { messageKey: "protocolReviewRequired" });
+  await assert.rejects(app.post({ ...install, login: "different", review }, session), { messageKey: "protocolReviewRequired" });
+  assert.equal((await app.post({ ...install, review }, session)).state, "running");
+  await wait();
+  assert.equal((await app.post({ ...install, review }, session)).state, "installed");
+  assert.deepEqual(calls, ["inspect", "protocolRemoveReview", "protocolRemoveApply", "install"]);
+  await app.post({ action: "close" }, session);
 });
 
 test("VLESS setup keeps its reviewed port and owner and protects profile exports", async () => {
@@ -770,6 +1411,23 @@ test("live IKEv2 usage accepts only aggregate counters from the pinned session",
   await assert.rejects(app.post({ action: "usage" }, session), {
     messageKey: "maintenanceResultUnknown",
   });
+});
+
+test("only an authenticated browser owner can receive bounded IKEv2 monthly accounts", async () => {
+  const aggregate = { available: true, sessions: 0, upload: 0, download: 0 };
+  const monthly = { month: "2026-11", accounts: [{ login: "offline", upload: 2, download: 3 }] };
+  let usage = { available: false, monthly };
+  const { app } = harness(request => request.action === "inspect" ? { state: "installed" }
+    : request.byAccount ? usage : aggregate, { betaSession: true });
+  const { session } = await app.post(inspect);
+  await assert.rejects(app.post({ action: "usage", byAccount: true }, "other"), { messageKey: "sessionEnded" });
+  assert.deepEqual(await app.post({ action: "usage" }, session), { usage: aggregate });
+  assert.deepEqual(await app.post({ action: "usage", byAccount: true }, session), { usage });
+  usage = { ...aggregate, accounts: [], monthly: { ...monthly, month: "2026-13" } };
+  await assert.rejects(app.post({ action: "usage", byAccount: true }, session), { messageKey: "maintenanceResultUnknown" });
+  usage = { ...aggregate, accounts: [], monthly: { ...monthly, accounts: [{ ...monthly.accounts[0], endpoint: target }] } };
+  await assert.rejects(app.post({ action: "usage", byAccount: true }, session), { messageKey: "maintenanceResultUnknown" });
+  await app.post({ action: "close" }, session);
 });
 
 test("health snapshots, DNS presets and password changes are scoped to verified sessions", async () => {

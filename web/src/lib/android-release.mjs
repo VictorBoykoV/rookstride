@@ -1,5 +1,5 @@
 const repository = "https://github.com/VictorBoykoV/rookstride";
-const version = "0.4.0-alpha6";
+const version = "0.4.0-alpha7";
 const assets = `${repository}/releases/download/v${version}`;
 const arm64Filename = `rookstride-${version}-arm64.apk`;
 
@@ -10,8 +10,8 @@ export const androidRelease = {
     filename: arm64Filename,
     sitePath: `/downloads/${arm64Filename}`,
     github: `${assets}/${arm64Filename}`,
-    bytes: 69578834,
-    sha256: "fb75fcde8b6ba21f54ced592f9fd039939836c6669a8c9456280db9c35b32bce",
+    bytes: 69592810,
+    sha256: "72f5431cf025d9089d3ff4dd02bff23f93dce7c74270c4b2c32d41cfac968579",
   },
   universal: `${assets}/rookstride-${version}-universal.apk`,
 };

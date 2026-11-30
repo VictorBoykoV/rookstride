@@ -285,14 +285,19 @@ def managed_node(manifest, request, expected):
     import native_pair
     import pair
     plan = exact_plan(request)
-    if manifest['plan'] != plan:
-        raise PairRejected('ownership-mismatch')
     info = lifecycle.inspect()
-    if (info.get('read_only') is not False or info['bundle'] != expected or info['plan'] != plan
-            or lifecycle.route_override(manifest) is not None
+    if (info.get('read_only') is not False or info['bundle'] != expected
             or any(op['state'] not in ('accepted', 'rolled-back', 'cancelled')
                    for op in lifecycle.records())):
         raise PairRejected('inactive-pair')
+    active = lifecycle.route_override(manifest)
+    if active or info['plan'] != manifest['plan']:
+        import recovery
+        effective, selected_transport = recovery.effective_topology(manifest)
+    else:
+        effective, selected_transport = manifest['plan'], None
+    if effective != plan:
+        raise PairRejected('ownership-mismatch')
     for action in ('bootstrap', 'configure'):
         job = pair.ident(manifest['jobs'][action])
         if lifecycle.read(pair.STATE / job / 'status.json')['state'] != 'complete':
@@ -309,15 +314,39 @@ def managed_node(manifest, request, expected):
             or state.get('pair') != (plan['pair'] if entry else None)):
         raise PairRejected('ownership-mismatch')
     if entry:
-        transport = json.loads(read(protected(pair.OWN / 'transport.json'), MAX_REQUEST))
+        transport = selected_transport or json.loads(read(protected(pair.OWN / 'transport.json'), MAX_REQUEST))
         native_pair.validate_material(plan, transport)
         if native_pair.filtering.exists() or state.get('pair_dns') != transport['dns']:
             raise PairRejected('ownership-mismatch')
     else:
-        transport = native_pair.material(plan)
+        inventory = lifecycle.read(lifecycle.ROOT / 'inventory.json') if info.get('revision', 1) > 1 else None
+        operation = (inventory or {}).get('browser_bridge_operation')
+        if operation:
+            transport = replacement_bridge(plan, state, operation)
+        else:
+            transport = native_pair.material(plan)
         if protocol != 'awg':
             native_pair.validate_material(dict(plan, role='entry'), transport)
     return info, plan, state, lifecycle.digest(transport)
+
+
+def replacement_bridge(plan, state, operation):
+    import lifecycle
+    import native_pair
+    import pair
+    operation = pair.ident(operation)
+    bridge = lifecycle.read(lifecycle.ROOT / 'entry-bridges' / (operation + '.json'))
+    login = 'migration-' + operation[:16]
+    if (node_protocol(plan) not in ('awg', 'xray') or not bridge
+            or bridge != {'operation': operation, 'instance': state['instance'], 'state': 'ready'}
+            or not any(user['login'] == login and user.get('enabled', True) for user in state['users'])):
+        raise PairRejected('ownership-mismatch')
+    dns = native_pair.filtering.load()
+    return {
+        'protocol': node_protocol(plan), 'endpoint': plan['exit_host'],
+        'profile': native_pair.runtime.profile(state, login),
+        'dns': {'address': dns['address'], 'dns_port': 53 if node_protocol(plan) == 'xray' else dns['dns_port']},
+    }
 
 
 def account_view(plan, state):
@@ -333,7 +362,12 @@ def account_view(plan, state):
     if owner not in users or len(set(users)) != len(users):
         raise PairRejected('inactive-pair')
     revision = lifecycle.digest({'pair': plan['pair'], 'instance': state['instance'], 'users': state['users']})
-    return {'owner': owner, 'users': users, 'revision': revision}
+    created_at = {
+        user['login']: user['created'] for user in state['users']
+        if user.get('enabled', True) and type(user.get('created')) is int and 0 < user['created'] <= 253402300799
+    }
+    return {'owner': owner, 'users': users, 'revision': revision,
+            **({'createdAt': created_at} if created_at else {})}
 
 
 def account_action(protocol, action, login, request, single_api):
@@ -394,8 +428,10 @@ def manage(mode, request, expected):
                 'topologyRevision': info['revision'], 'healthy': healthy,
             }
             if entry:
+                bridge_service = ('rookstride-lifecycle-' + info['operation']
+                                  if info.get('operation') else 'rookstride-pair-bridge')
                 bridge_up = subprocess.run(
-                    ['/usr/bin/systemctl', 'is-active', '--quiet', 'rookstride-pair-bridge.service'],
+                    ['/usr/bin/systemctl', 'is-active', '--quiet', bridge_service + '.service'],
                     stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=8,
                 ).returncode == 0
                 result.update(account_view(plan, state))
@@ -429,6 +465,8 @@ def manage(mode, request, expected):
             import native_pair_reset
             import user_updates
             user_updates.ensure_no_runtime_update(destructive=True)
+            address = plan['server' if entry else 'exit_host']
+            plan = manifest['plan']
             if action == 'plan':
                 return pair_reset.plan(plan)
             try:
@@ -443,7 +481,10 @@ def manage(mode, request, expected):
                 raise PairRejected('removal-review-stale')
             if action == 'check':
                 return {'ready': True, 'role': plan['role']}
-            return pair_reset.apply(dict(plan, token=token, confirmation='DELETE PAIR'))
+            outcome = pair_reset.apply(dict(plan, token=token, confirmation='DELETE PAIR'))
+            if outcome.get('reset') is True:
+                remember_pair_removal(address, plan['pair'])
+            return outcome
 
         if mode == 'recovery' and action == 'export':
             return checked_snapshot(recovery.dispatch({'action': 'export'}), plan)
@@ -453,6 +494,135 @@ def manage(mode, request, expected):
                 'plans': dict(entry=plan, exit=dict(plan, role='exit')),
             })
         raise ValueError('request')
+
+
+def remember_pair_removal(address, deployment):
+    import pair
+    directory = Path('/var/lib/rookstride-web-gateway')
+    try:
+        pair.protected(directory)
+        directory.mkdir(mode=0o700, exist_ok=True)
+        destination = pair.protected(directory / 'pair.removed.json')
+        pair.atomic(destination, json.dumps({
+            'version': 1, 'address': address, 'pair': deployment,
+            'machine': hashlib.sha256(read('/etc/machine-id', 64)).hexdigest(),
+        }))
+    except (OSError, ValueError):
+        # The pair removal is already complete. A new installation needs its
+        # original fresh-server review when no reuse record could be persisted.
+        return
+
+
+def replace_member(request, expected):
+    with management_lock():
+        manifest = owned()
+        if (not manifest or manifest.get('version') != 2 or manifest.get('resetting')
+                or manifest['bundle'] != expected):
+            raise PairRejected('ownership-mismatch')
+        installed_digest(expected)
+        sys.path[:0] = [str(RELEASE / 'server'), str(RELEASE / 'single')]
+        import entry_migration
+        import lifecycle
+        import native_pair
+        import native_routing
+        import pair
+        import recovery
+
+        plan = exact_plan(request)
+        info = lifecycle.inspect()
+        operation = pair.ident(request.get('operation'))
+        action = request['action']
+        base = info['plan']
+        journal = lifecycle.read(lifecycle.ROOT / 'operations' / operation / 'journal.json')
+        previous = journal.get('previous') if journal else None
+        previous_plan = dict(base, exit_host=previous['route']['exit_host']) if previous else base
+        if (info['read_only'] is not False or plan['entry_protocol'] != 'awg'
+                or plan['exit_protocol'] not in ('awg', 'xray') or
+                (plan != dict(base, exit_host=info['exit_host'])
+                 and not (journal and journal['deployment'] == plan['pair']
+                          and plan == previous_plan))):
+            raise PairRejected('ownership-mismatch')
+        binding = {'operation': operation, 'deployment': plan['pair']}
+        if plan['role'] == 'exit':
+            if action == 'endpoint':
+                return native_pair.dispatch({'command': 'overview'}, manifest)
+            if action == 'policy':
+                return recovery.filter_policy()
+            if action == 'apply-policy':
+                return recovery.dispatch({'action': 'apply-filter-policy', 'policy': request['policy'],
+                                          'confirmation': 'PRESERVE REVIEWED FILTERING'})
+            if action == 'bridge':
+                return recovery.dispatch({'action': 'entry-bridge', **binding})
+            if action == 'record-revision':
+                replacement_bridge(plan, node_state(plan), operation)
+                result = entry_migration.dispatch({'action': action, **binding, 'revision': request['revision'],
+                                                   'entry_endpoint': request.get('entry_endpoint', plan['server'])})
+                path = lifecycle.ROOT / 'inventory.json'
+                inventory = lifecycle.read(path)
+                inventory['browser_bridge_operation'] = operation
+                lifecycle.write(path, inventory)
+                return result
+            raise ValueError('exit replacement action')
+
+        if action == 'snapshot':
+            if account_view(plan, node_state(plan))['revision'] != request['roster']:
+                raise PairRejected('roster-changed')
+            # Pin a repeatable identity snapshot to the source instance and roster.
+            snapshot = checked_snapshot(recovery.export(), plan)
+            if not journal or journal.get('identity_digest') != lifecycle.digest(snapshot['state']):
+                raise PairRejected('roster-changed')
+            snapshot['created'] = journal['created']
+            return snapshot
+        if action == 'prepare-exit':
+            view = account_view(plan, node_state(plan))
+            if view['revision'] != request['roster']:
+                raise PairRejected('roster-changed')
+            return lifecycle.dispatch({
+                'action': action, **binding, 'expected_revision': request['revision'],
+                'exit_host': request['candidate'], 'transport': request['transport'],
+                'filter_policy': request['policy'], 'expected_exit_ip': request['expected_exit_ip'],
+                'confirmation': 'REPLACE EXIT AND KEEP ENTRY USERS',
+            })
+        if action in ('stage', 'cutover', 'accept', 'rollback', 'status') and journal:
+            if action == 'cutover' and account_view(plan, node_state(plan))['revision'] != request['roster']:
+                raise PairRejected('roster-changed')
+            fields = ({'previous_exit_ip': request['previous_exit_ip']} if action == 'rollback' else
+                      {'confirmation': 'CLIENT TRAFFIC VERIFIED'} if action == 'accept' else {})
+            return lifecycle.dispatch({'action': action, **binding, **fields})
+        if action == 'prepare-entry':
+            return entry_migration.dispatch({
+                'action': 'prepare', **binding, 'expected_revision': request['revision'],
+                'candidate': request['candidate'], 'candidate_fingerprint': request['candidate_fingerprint'],
+                'new_address': True, 'confirmation': 'REPLACE ENTRY AND PRESERVE VPN IDENTITY',
+            })
+        if action == 'restore-entry':
+            return recovery.dispatch({
+                'action': 'restore', 'snapshot': request['snapshot'], 'new_endpoint': plan['server'],
+                'endpoint_confirmation': 'ISSUE UPDATED CLIENT CONNECTIONS',
+                'confirmation': 'RESTORE REVIEWED VPN IDENTITY',
+            })
+        if action == 'profile':
+            login = request.get('login')
+            state = node_state(plan)
+            if not info['active'] or login not in account_view(plan, state)['users']:
+                raise PairRejected('account-unavailable')
+            import run as single_api
+            return account_action('awg', 'profile', login, request, single_api)
+        if action in ('verify-candidate', 'candidate-ready', 'commit', 'record-revision', 'rollback-entry'):
+            fields = {key: request[key] for key in ('revision', 'expected_exit_ip', 'filtering_enabled') if key in request}
+            if action == 'commit':
+                fields['confirmation'] = 'NEW ENDPOINT CLIENT VERIFIED'
+            if action == 'rollback-entry':
+                action = 'rollback'
+                fields['confirmation'] = 'ORIGINAL ENDPOINT RESTORED'
+            return entry_migration.dispatch({'action': action, **binding, **fields})
+        if action == 'pause-candidate':
+            receipt = lifecycle.read(lifecycle.ROOT / 'restores' / 'entry.json')
+            if not receipt or receipt.get('state') != 'complete':
+                raise PairRejected('ownership-mismatch')
+            native_routing.apply('quiesce')
+            return {'paused': True}
+        raise ValueError('entry replacement action')
 
 
 def restore_binding(request, expected):
@@ -603,7 +773,8 @@ def run(stream):
         raise ValueError('request')
     data = json.loads(raw)
     mode = data['mode']
-    large_actions = {'recovery': ('rehearse-pair',), 'restore': ('validate', 'identity')}
+    large_actions = {'recovery': ('rehearse-pair',), 'restore': ('validate', 'identity'),
+                     'replacement': ('restore-entry',)}
     if len(raw) > MAX_REQUEST and data['request']['action'] not in large_actions.get(mode, ()):
         raise ValueError('request')
     if mode == 'probe':
@@ -615,6 +786,8 @@ def run(stream):
         raise ValueError('request')
     if mode == 'restore':
         return restore_operation(stream, request, expected)
+    if mode == 'replacement':
+        return replace_member(request, expected)
     if mode in ('management', 'reset', 'recovery'):
         return manage(mode, request, expected)
     target_plan = supported_plan(request)

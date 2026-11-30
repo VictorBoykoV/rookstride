@@ -8,12 +8,14 @@ import {
   singlePaths,
 } from "./gateway-files.mjs";
 import {
+  accountCreationFields,
   filterPresets,
   singleProtocolCatalog,
   readUbuntuRecovery,
   ubuntuEraseConfirmation,
   ubuntuVersions,
   validLogin,
+  validSshUser,
   validVpnPassword,
 } from "./gateway-input.mjs";
 import { personalGatewayEnabled } from "./web-runtime.mjs";
@@ -21,7 +23,13 @@ import {
   matchesUbuntuJob,
   replacementServer,
 } from "./hosted-ubuntu.mjs";
-import { cleanScopedAdministration } from "./scoped-administration.mjs";
+import {
+  cleanAdministrationInventory,
+  cleanScopedAdministration,
+  validAdministrationRevision,
+  validAdministrationRole,
+  validAdministrationSubject,
+} from "./scoped-administration.mjs";
 import { fork } from "node:child_process";
 import { randomBytes, X509Certificate } from "node:crypto";
 import { isIPv4 } from "node:net";
@@ -49,6 +57,7 @@ const maxInstallTime = 65 * 60_000;
 const maxRemoveTime = 10 * 60_000;
 const maxReinstallTime = 2 * 60 * 60_000;
 const idleTime = 10 * 60_000;
+const setupReviewTime = 5 * 60_000;
 const serviceHealthKeys = ["vpn", "filter", "resolver", "firewall"];
 const supportedReleases = ["Ubuntu 22.04", "Ubuntu 24.04", "Ubuntu 26.04"];
 const protocolStates = [
@@ -59,10 +68,14 @@ const protocolStates = [
 const validProtocolLogin = (value) =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(value);
 const singleMethods = Object.keys(singleProtocolCatalog);
+const installedMethods = ["ikev2", ...singleMethods];
 const failedStages = new Map([
   ["installation", "installationFailed"],
   ["verification", "verificationFailed"],
 ]);
+const validSshPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535;
+const validFingerprint = (fingerprint) =>
+  typeof fingerprint === "string" && /^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint);
 
 export function publicDestination(address) {
   if (typeof address !== "string" || !isIPv4(address)) return false;
@@ -197,14 +210,13 @@ function singleProfile(report, record, login) {
 function validSshInput(input, eligibleTarget) {
   return (
     eligibleTarget(input.address, input) &&
-    Number.isInteger(input.sshPort) &&
-    input.sshPort >= 1 &&
-    input.sshPort <= 65535 &&
-    typeof input.fingerprint === "string" &&
-    /^SHA256:[A-Za-z0-9+/]{43}$/.test(input.fingerprint) &&
+    validSshPort(input.sshPort) &&
+    validFingerprint(input.fingerprint) &&
     typeof input.password === "string" &&
     input.password.length > 0 &&
-    Buffer.byteLength(input.password) <= 512
+    Buffer.byteLength(input.password) <= 512 &&
+    (!Object.hasOwn(input, "sshUser") ||
+      validSshUser(input.sshUser) && (input.sshUser === "root" || !/[\x00\r\n]/.test(input.password)))
   );
 }
 
@@ -213,6 +225,7 @@ export function startWorker({
   pilot,
   reinstall = false,
   pairRebuild,
+  scopedAdministration = !pilot && !pairRebuild,
 } = {}) {
   if (!dir || (!pilot && !pairRebuild && !personalGatewayEnabled()) || (pairRebuild && (pilot || !reinstall)))
     deny(503, "localUserRequired");
@@ -224,6 +237,7 @@ export function startWorker({
     "scripts/gateway-worker.mjs",
     "scripts/gateway-ssh.mjs",
     "scripts/gateway_remote.py",
+    "scripts/standalone_model.py",
     "scripts/gateway-access.mjs",
     "scripts/gateway_access.py",
     "src/lib/gateway-files.mjs",
@@ -258,6 +272,7 @@ export function startWorker({
       ...(routeAssets && { ROOKSTRIDE_ROUTE_ASSETS: routeAssets }),
       ...(pilot && { ROOKSTRIDE_WORKER_ENROLLMENT: JSON.stringify(pilot) }),
       ...(pairRebuild && { ROOKSTRIDE_WORKER_PAIR_REBUILD: JSON.stringify(pairRebuild) }),
+      ...(scopedAdministration && { ROOKSTRIDE_GATEWAY_SCOPED_ADMINISTRATION: "1" }),
     },
   });
   let pending;
@@ -277,7 +292,7 @@ export function startWorker({
     pending = null;
     clearTimeout(timer);
     if (msg?.ok) finish(msg.result);
-    else reject(new Error(msg?.error === "pin" ? "pin" : "connection"));
+    else reject(new Error(["pin", "authentication", "sudo"].includes(msg?.error) ? msg.error : "connection"));
   });
   return {
     request(input) {
@@ -293,6 +308,8 @@ export function startWorker({
             ? maxInstallTime
             : ["removeApply", "protocolRemoveApply"].includes(input.action)
               ? maxRemoveTime
+              : input.action === "protocolFilter" && input.repairDns === true
+                ? 90000
               : input.action === "protocolApply" ||
                   (["filter", "protocolFilter"].includes(input.action) &&
                     (input.level !== undefined || input.enabled !== undefined))
@@ -354,9 +371,18 @@ function cleanProfile(profile, address, expectedLogin) {
  *   pairOnly?: boolean,
  *   hostedUbuntu?: ReturnType<typeof import("./hosted-ubuntu.mjs").createHostedUbuntu>,
  *   ubuntuReinstall?: boolean,
+ *   ubuntuBootMode?: "BIOS",
+ *   openUbuntuRecovery?: (recovery: object) => ReturnType<typeof startWorker>,
  *   allowEcdsa?: boolean,
  *   scopedAdministration?: boolean,
  *   availableMethods?: readonly string[],
+ *   onDeploymentVerified?: (event: {id: string, startedAt: number}) => void,
+ *   discoverHostKey?: (target: { address: string, sshPort: number }) => Promise<{fingerprint: string, keyType: string}>,
+ *   discoveryTarget?: (address: string, target: { address: string, sshPort: number }) => boolean,
+ *   pairTarget?: (address: string, target: object) => boolean,
+ *   reserveTargets?: (addresses: string[]) => (() => void) | undefined,
+ *   betaSession?: boolean,
+ *   recordOperationPhase?: (phase: string, elapsedMs: number, outcome: string, kind: string) => void,
  * }} [options]
  */
 export function createGatewayService(
@@ -368,12 +394,23 @@ export function createGatewayService(
     pairOnly = false,
     hostedUbuntu,
     ubuntuReinstall = Boolean(hostedUbuntu),
+    ubuntuBootMode,
+    openUbuntuRecovery,
     allowEcdsa = pairPreflight || ubuntuReinstall,
     scopedAdministration = false,
     availableMethods = singleMethods,
+    onDeploymentVerified,
+    discoverHostKey,
+    discoveryTarget = eligibleTarget,
+    pairTarget = eligibleTarget,
+    reserveTargets,
+    betaSession = false,
+    recordOperationPhase,
   } = {},
 ) {
   open ??= () => startWorker({ reinstall: ubuntuReinstall });
+  const idleMs = betaSession ? 30 * 60_000 : idleTime;
+  const attemptLimit = betaSession ? 8 : 5;
   const sessions = new Map();
   let checkingPair = false;
   let checkingHostedUbuntu = false;
@@ -381,22 +418,39 @@ export function createGatewayService(
   function reserveAttempts(count) {
     const now = Date.now();
     attempts = attempts.filter((time) => now - time < 60000);
-    if (attempts.length + count > 5) deny(429, "tooManyAttempts");
+    if (attempts.length + count > attemptLimit) deny(429, "tooManyAttempts");
     for (let i = 0; i < count; i++) attempts.push(now);
   }
   const pair = pairFactory?.({
     canReserve: () => !checkingPair && sessions.size === 0,
-    validateNode: (node) => (!node.keyType || allowEcdsa) && validSshInput(node, eligibleTarget),
+    validateNode: (node) => (!node.keyType || allowEcdsa) && validSshInput(node, pairTarget),
     deny,
     reserveAttempts,
+    onDeploymentVerified,
+    reserveTargets,
+    ...(betaSession && { betaSession, idleMs, recordOperationPhase }),
   });
   function release(record) {
     if (!sessions.delete(record.token)) return;
     clearTimeout(record.timer);
+    clearTimeout(record.deployment?.timer);
+    clearTimeout(record.ubuntuTimer);
+    record.stopUbuntuMonitor?.();
+    delete record.ubuntuPassword;
+    if (betaSession && record.state === "protocolRunning") record.state = "indeterminate";
+    record.deployment?.finish?.();
     record.worker.stop();
+    record.releaseTargets?.();
   }
   function expire(record, duration) {
     clearTimeout(record.timer);
+    if (betaSession && duration === idleMs && record.busy) {
+      record.idlePaused = true;
+      record.expiresAt = Infinity;
+      return;
+    }
+    delete record.idlePaused;
+    if (betaSession) record.expiresAt = Date.now() + duration;
     record.timer = setTimeout(() => release(record), duration);
     record.timer.unref();
   }
@@ -408,14 +462,32 @@ export function createGatewayService(
       os: record.os,
       ...(record.connection && { connection: record.connection }),
       ...(record.method && { method: record.method }),
-      ...(record.connection && { availableMethods }),
+      ...(record.installedMethods && { installedMethods: record.installedMethods }),
+      ...(record.connection && { availableMethods, reviewedIkeReuse: true }),
+      ...(betaSession && record.connection && { sideBySideIke: true }),
+      ...(record.state === "protocolRunning" && record.installStage && { installStage: record.installStage }),
+      ...(record.state === "removed" && record.replacementMethod && {
+        replacementMethod: record.replacementMethod,
+      }),
+      ...(scopedAdministration && record.state === "protocolInstalled" && { scopedAdministration: true }),
       messageKey,
       message: gatewayMessages[messageKey],
     };
   }
+  function acceptedUbuntuPlan(record, input) {
+    if (!exact(input, ["action", "review", "confirmation"]) ||
+        typeof input.review !== "string" || input.confirmation !== ubuntuEraseConfirmation)
+      deny(400, "invalidUbuntuReinstall");
+    const plan = record.ubuntuPlan;
+    if (!plan || plan.review !== input.review || plan.state !== record.state || plan.expires < Date.now())
+      deny(409, "ubuntuReviewExpired");
+    if (record.busy) deny(409, "operationBusy");
+    return plan;
+  }
   function noteProtocol(record, report, expected) {
+    const ike = report.state === "installed";
     if (
-      !availableMethods.includes(report.method) ||
+      (ike ? report.method !== "ikev2" : !singleMethods.includes(report.method)) ||
       (expected && report.method !== expected)
     )
       throw new Error("protocol");
@@ -426,19 +498,147 @@ export function createGatewayService(
         report.port > 65535 ||
         report.port === 22 ||
         report.port === record.connection?.sshPort ||
-        (record.protocolPort && record.protocolPort !== report.port))
+        (record.method === report.method && record.protocolPort && record.protocolPort !== report.port))
     )
       throw new Error("port");
+    if (report.installedMethods !== undefined) {
+      const methods = report.installedMethods;
+      if (!Array.isArray(methods) || methods.length > installedMethods.length ||
+          new Set(methods).size !== methods.length || !methods.every((method) => installedMethods.includes(method)) ||
+          ((ike || report.state === "protocolInstalled") && !methods.includes(report.method)))
+        throw new Error("inventory");
+      record.installedMethods = methods;
+    }
     record.method = report.method;
+    if (report.state === "protocolRunning" && Number.isInteger(report.installStage) &&
+        report.installStage >= 1 && report.installStage <= 6)
+      record.installStage = Math.max(record.installStage ?? 1, report.installStage);
+    else if (report.state !== "protocolRunning") delete record.installStage;
     if (report.state === "protocolInstalled") record.protocolPort = report.port;
+    if (ike) delete record.protocolPort;
   }
+
+  function deploymentEvent() {
+    if (onDeploymentVerified || betaSession)
+      return { id: randomBytes(16).toString("hex"), startedAt: Date.now() };
+  }
+
+  function noteVerifiedDeployment(event) {
+    if (!event) return;
+    try {
+      onDeploymentVerified?.(event);
+    } catch {
+      // A metrics outage does not change the verified VPN result.
+    }
+  }
+
+  function trackOperation(record, action, pending, summarize = () => status(record)) {
+    if (!betaSession) return;
+    const operation = { action, active: true };
+    operation.done = pending.finally(() => { operation.active = false; }).then(summarize);
+    // The work is independent of any particular HTTP response.
+    void operation.done.catch(() => {});
+    record.operation = operation;
+  }
+
+  function finishVerifiedProtocol(record) {
+    const deployment = record.deployment;
+    if (record.state !== "protocolInstalled" && deployment?.previousProtocol) {
+      const knownFailure = record.state === "protocolFailed";
+      Object.assign(record, deployment.previousProtocol);
+      record.failureKey = knownFailure ? "additionalProtocolFailed" : "additionalProtocolUnknown";
+      delete record.installStage;
+    }
+    delete record.deployment;
+    deployment?.finish?.();
+  }
+
+  function noteVerification(started, outcome, kind) {
+    try {
+      recordOperationPhase?.("verification", Math.max(0, Date.now() - started), outcome, kind);
+    } catch {
+      // Verification remains authoritative when diagnostics are unavailable.
+    }
+  }
+
+  function observeVerifiedProtocol(record) {
+    const deployment = record.deployment;
+    if (deployment.currentCheck) return deployment.currentCheck;
+    clearTimeout(deployment.timer);
+    if (Date.now() >= deployment.startedAt + maxInstallTime) {
+      record.state = "indeterminate";
+      finishVerifiedProtocol(record);
+      expire(record, idleMs);
+      return status(record);
+    }
+    deployment.currentCheck = (async () => {
+      const started = Date.now();
+      record.busy = true;
+      try {
+        const report = await Promise.resolve().then(() => record.worker.request({
+          action: "protocolStatus",
+          ...((record.installedMethods || deployment.previousProtocol) && { method: record.method }),
+        }));
+        if (!sessions.has(record.token)) return status(record);
+        if (protocolStates.includes(report.state) && report.job !== deployment.job) {
+          record.state = "indeterminate";
+          finishVerifiedProtocol(record);
+          noteVerification(started, "failed", "single");
+          return status(record);
+        }
+        if (protocolStates.includes(report.state)) {
+          noteProtocol(record, report, record.method);
+          record.state = report.state;
+          if (report.state !== "protocolRunning") {
+            finishVerifiedProtocol(record);
+            noteVerification(started, report.state === "protocolInstalled" ? "completed" : "failed", "single");
+          }
+          if (report.state === "protocolInstalled") noteVerifiedDeployment(deployment.event);
+        }
+      } catch {
+        // Transient status errors leave the original job pending until its deadline.
+      } finally {
+        record.busy = false;
+        deployment.currentCheck = undefined;
+        if (sessions.has(record.token)) {
+          if (record.deployment) scheduleVerifiedProtocolCheck(record);
+          else expire(record, idleMs);
+        }
+      }
+      return status(record);
+    })();
+    return deployment.currentCheck;
+  }
+
+  function scheduleVerifiedProtocolCheck(record) {
+    record.deployment.timer = setTimeout(() => observeVerifiedProtocol(record), 10000);
+    record.deployment.timer.unref();
+  }
+
+  function watchProtocol(record, action, job, event, previousProtocol) {
+    const completion = betaSession ? Promise.withResolvers() : undefined;
+    record.deployment = { startedAt: event?.startedAt ?? Date.now(), event, job, previousProtocol, finish: completion?.resolve };
+    if (completion) trackOperation(record, action, completion.promise);
+    expire(record, maxInstallTime + 60000);
+    scheduleVerifiedProtocolCheck(record);
+  }
+
   function session(token) {
-    const record = sessions.get(token);
+    const record = lookup(token);
     if (!record || record.state === "connecting") deny(401, "sessionEnded");
     return record;
   }
 
-  async function checkUbuntuRecovery(input) {
+  function lookup(token) {
+    const record = sessions.get(token);
+    if (betaSession && record?.expiresAt <= Date.now()) {
+      release(record);
+      return;
+    }
+    return record;
+  }
+
+  async function checkUbuntuRecovery(input, automatic = false) {
     const recovery = readUbuntuRecovery(input.recovery);
     if (
       !exact(input, ["action", "recovery", "password"]) ||
@@ -457,13 +657,14 @@ export function createGatewayService(
           return ubuntuResult(recovery, last.state);
         deny(409, "ubuntuRecoveryChanged");
       }
-      if (checkingHostedUbuntu) deny(409, "operationBusy");
     }
-    reserveAttempts(1);
-    if (hostedUbuntu) checkingHostedUbuntu = true;
+    if ((hostedUbuntu || betaSession) && checkingHostedUbuntu)
+      deny(409, "operationBusy");
+    if (!automatic) reserveAttempts(1);
+    if (hostedUbuntu || betaSession) checkingHostedUbuntu = true;
     let worker;
     try {
-      worker = open();
+      worker = openUbuntuRecovery ? openUbuntuRecovery(recovery) : open();
       const report = await worker.request({
         ...recovery,
         action: "ubuntuResume",
@@ -476,8 +677,14 @@ export function createGatewayService(
         : ["complete", "failed", "cancelled", "expired"].includes(report.state);
       if (closed) {
         for (const active of sessions.values()) {
-          if (active.address === recovery.server.address && active.ubuntuJob === recovery.job)
-            release(active);
+          if (active.address !== recovery.server.address || active.ubuntuJob !== recovery.job)
+            continue;
+          if (!betaSession) release(active);
+          else {
+            active.ubuntuResult = ubuntuResult(recovery, report.state);
+            active.worker.stop();
+            expire(active, idleMs);
+          }
         }
       }
       const state = hostedUbuntu && !closed && report.state === "failed"
@@ -500,6 +707,45 @@ export function createGatewayService(
         ubuntu: recovery.ubuntu,
       }),
     };
+  }
+
+  function monitorUbuntuRecovery(record, recovery, password) {
+    const deadline = Date.now() + maxReinstallTime;
+    return new Promise((resolve) => {
+      const finish = (result) => {
+        clearTimeout(record.ubuntuTimer);
+        delete record.stopUbuntuMonitor;
+        resolve(result);
+      };
+      record.stopUbuntuMonitor = () => finish(ubuntuResult(recovery, "unverified"));
+      const check = async () => {
+        if (record.ubuntuResult) {
+          finish(record.ubuntuResult);
+          return;
+        }
+        if (!sessions.has(record.token) || Date.now() >= deadline) {
+          finish(ubuntuResult(recovery, "unverified"));
+          return;
+        }
+        try {
+          const started = Date.now();
+          const result = await checkUbuntuRecovery({ action: "ubuntuResume", recovery, password }, true);
+          if (record.ubuntuResult || result.state === "keyMismatch") {
+            noteVerification(started, result.state === "complete" ? "completed" : "failed", "management");
+            finish(result);
+            return;
+          }
+        } catch {
+          // Only check the pinned original and planned replacement identities.
+        }
+        if (record.stopUbuntuMonitor) schedule();
+      };
+      const schedule = () => {
+        record.ubuntuTimer = setTimeout(check, 15_000);
+        record.ubuntuTimer.unref();
+      };
+      schedule();
+    });
   }
 
   async function inspectPairNode(node) {
@@ -526,24 +772,59 @@ export function createGatewayService(
       worker?.stop();
     }
   }
-  return {
+  const api = {
     requestLimit(token, action) {
       return pair?.requestLimit(token, action) ?? 2048;
     },
     get(token) {
       return status(session(token));
     },
-    async post(input, token) {
+    async post(input, token, expectedMethod) {
+      if (input?.action === "discoverHostKey" && discoverHostKey) {
+        if (token || !exact(input, ["action", "address", "sshPort"]) ||
+            !validSshPort(input.sshPort) || !discoveryTarget(input.address, input))
+          deny(400, "invalidServerDetails");
+        reserveAttempts(1);
+        const releaseTargets = reserveTargets?.([input.address]);
+        if (reserveTargets && !releaseTargets) deny(409, "targetInUse");
+        try {
+          const result = await discoverHostKey({ address: input.address, sshPort: input.sshPort });
+          if (!validFingerprint(result?.fingerprint) ||
+              !["ssh-ed25519", "ecdsa-sha2-nistp256"].includes(result.keyType))
+            throw new Error("identity");
+          return { fingerprint: result.fingerprint, keyType: result.keyType };
+        } catch {
+          deny(422, "hostKeyUnavailable");
+        } finally {
+          releaseTargets?.();
+        }
+      }
       if (pair?.handles(input?.action))
         return pair.post(input, token);
       if (pairOnly) deny(400, "unknownAction");
-      if (input?.action === "ubuntuRecovery" && hostedUbuntu) {
+      if (input?.action === "ubuntuRecovery" && (hostedUbuntu || betaSession && ubuntuReinstall)) {
         if (!exact(input, ["action"])) deny(400, "invalidUbuntuReinstall");
+        if (betaSession && token) {
+          const record = session(token);
+          if (record.ubuntuResult)
+            return { recovery: null, server: record.ubuntuResult.server ?? null, result: record.ubuntuResult };
+          if (record.ubuntuJob) return { recovery: record.ubuntuRecovery, server: null };
+        }
+        if (!hostedUbuntu) return { recovery: null, server: null };
         const { current, pending } = hostedUbuntu.load();
         return { recovery: pending, server: current.version === 2 ? current : null };
       }
-      if (input?.action === "ubuntuResume" && ubuntuReinstall)
+      if (input?.action === "ubuntuResume" && ubuntuReinstall) {
+        if (betaSession && !hostedUbuntu && (token || !openUbuntuRecovery)) {
+          if (!exact(input, ["action", "recovery", "password"])) deny(400, "invalidUbuntuReinstall");
+          const record = session(token);
+          if (!matchesUbuntuJob(record.ubuntuRecovery, input.recovery))
+            deny(409, "ubuntuRecoveryChanged");
+          if (record.ubuntuResult) return record.ubuntuResult;
+          if (record.operation?.active) return { state: "waiting" };
+        }
         return checkUbuntuRecovery(input);
+      }
       if (input?.action === "inspectPair" && pairPreflight) {
         const fields = ["address", "sshPort", "fingerprint", "password"];
         if (
@@ -552,7 +833,7 @@ export function createGatewayService(
             (node) => {
               const ecdsa = allowEcdsa && node?.keyType === "ecdsa-sha2-nistp256";
               return (
-                exact(node, ecdsa ? [...fields, "keyType"] : fields) &&
+                exact(node, [...fields, ...(ecdsa ? ["keyType"] : []), ...(node?.sshUser !== undefined ? ["sshUser"] : [])]) &&
                 validSshInput(node, eligibleTarget)
               );
             },
@@ -584,8 +865,10 @@ export function createGatewayService(
         if (hostedUbuntu?.load().pending) deny(409, "ubuntuReinstalling");
         const fields = ["action", "address", "sshPort", "fingerprint", "password"];
         const ecdsa = allowEcdsa && input.keyType === "ecdsa-sha2-nistp256";
+        const detectPair = betaSession && pair?.handles("pairAdopt") && input.detectPair === true;
         if (
-          !exact(input, ecdsa ? [...fields, "keyType"] : fields) ||
+          !exact(input, [...fields, ...(ecdsa ? ["keyType"] : []), ...(detectPair ? ["detectPair"] : []),
+            ...(input.sshUser !== undefined ? ["sshUser"] : [])]) ||
           !validSshInput(input, eligibleTarget)
         )
           deny(400, "invalidServerDetails");
@@ -599,18 +882,43 @@ export function createGatewayService(
         if (checkingPair || pair?.active() || sessions.size >= 2)
           deny(409, "sessionLimitReached");
         reserveAttempts(1);
+        const releaseTargets = reserveTargets?.([input.address]);
+        if (reserveTargets && !releaseTargets) deny(409, "targetInUse");
+        let worker;
+        try {
+          worker = open(input);
+        } catch (error) {
+          releaseTargets?.();
+          throw error;
+        }
         const record = {
           token: randomBytes(32).toString("base64url"),
           address: input.address,
           state: "connecting",
           os: undefined,
-          worker: open(),
+          worker,
+          releaseTargets,
           busy: false,
         };
         sessions.set(record.token, record);
         expire(record, 50000);
         try {
           const result = await record.worker.request(input);
+          const connection = {
+            version: ecdsa ? 2 : 1,
+            address: input.address,
+            sshPort: input.sshPort,
+            fingerprint: input.fingerprint,
+            ...(ecdsa && { keyType: input.keyType }),
+            ...(input.sshUser && input.sshUser !== "root" && { sshUser: input.sshUser }),
+          };
+          if (result.state === "pairDetected" && detectPair) {
+            if (!exact(result, ["state", "role", "peerAddress"]) || !["entry", "exit"].includes(result.role) ||
+                input.address === result.peerAddress || !eligibleTarget(result.peerAddress, { address: result.peerAddress, sshPort: input.sshPort }))
+              throw new Error("pair identity");
+            release(record);
+            return { ...result, connection };
+          }
           if (
             ![
               "ready",
@@ -623,7 +931,7 @@ export function createGatewayService(
           )
             throw new Error("inspect");
           record.state = result.state;
-          if (protocolStates.includes(result.state))
+          if (protocolStates.includes(result.state) || result.state === "installed" && result.method !== undefined)
             noteProtocol(record, result);
           if (supportedReleases.includes(result.os)) record.os = result.os;
           if (
@@ -631,14 +939,19 @@ export function createGatewayService(
               result.state,
             ) || (ubuntuReinstall && result.state === "occupied")
           ) {
-            record.connection = {
-              version: ecdsa ? 2 : 1,
-              address: input.address,
-              sshPort: input.sshPort,
-              fingerprint: input.fingerprint,
-              ...(ecdsa && { keyType: input.keyType }),
-            };
-            expire(record, idleTime);
+            record.connection = connection;
+            if (betaSession && ["ready", "removed"].includes(record.state))
+              record.setupReviewUntil = Date.now() + setupReviewTime;
+            if (betaSession && ubuntuReinstall && (input.sshUser ?? "root") === "root" &&
+                !/[\x00\r\n]/.test(input.password))
+              record.ubuntuPassword = input.password;
+            if (betaSession && result.state === "protocolRunning") {
+              if (/^[a-f0-9]{32}$/.test(result.job ?? "")) watchProtocol(record, "inspect", result.job);
+              else {
+                record.state = "indeterminate";
+                expire(record, idleMs);
+              }
+            } else expire(record, idleMs);
             return { ...status(record), session: record.token };
           }
           release(record);
@@ -649,20 +962,32 @@ export function createGatewayService(
             422,
             error.message === "pin"
               ? "identityMismatch"
-              : "inspectionUnavailable",
+              : betaSession && error.message === "authentication"
+                ? "sshAuthenticationRejected"
+                : error.message === "sudo" ? "sshSudoRequired" : "inspectionUnavailable",
           );
         }
       }
       const record = session(token);
+      if (expectedMethod !== undefined &&
+          (!["installed", "protocolInstalled"].includes(record.state) ||
+            (record.method ?? "ikev2") !== expectedMethod))
+        deny(409, "verifiedSessionRequired");
       if (ubuntuReinstall && input?.action === "ubuntuReview") {
+        if (record.connection?.sshUser || betaSession && !record.ubuntuPassword) deny(409, "ubuntuRootLoginRequired");
         if (!exact(input, ["action", "ubuntu"]) || !ubuntuVersions.includes(input.ubuntu))
           deny(400, "invalidUbuntuReinstall");
         if (record.busy || !["ready", "installed", "removed", "protocolInstalled", "occupied"].includes(record.state))
           deny(409, "verifiedSessionRequired");
         delete record.ubuntuPlan;
         record.busy = true;
-        expire(record, idleTime);
+        expire(record, idleMs);
         try {
+          if (ubuntuBootMode) {
+            const target = await record.worker.request({ action: "ubuntuCheck" });
+            if (target?.eligible !== true) deny(422, "ubuntuReviewUnavailable");
+            if (target.boot !== ubuntuBootMode) deny(422, "ubuntuBootNotEnabled");
+          }
           const result = await record.worker.request(input);
           const recovery = readUbuntuRecovery({
             job: result.job,
@@ -674,7 +999,7 @@ export function createGatewayService(
             !recovery || recovery.ubuntu !== input.ubuntu ||
             !/^[a-f0-9]{64}$/.test(result.token ?? "") ||
             !Number.isSafeInteger(result.diskBytes) || result.diskBytes < 6 * 1024 ** 3 ||
-            !["EFI", "BIOS"].includes(result.boot)
+            (ubuntuBootMode ? result.boot !== ubuntuBootMode : !["EFI", "BIOS"].includes(result.boot))
           )
             throw new Error("reinstall");
           const review = randomBytes(24).toString("base64url");
@@ -686,7 +1011,8 @@ export function createGatewayService(
             expires: Date.now() + 5 * 60_000,
           };
           return { review, recovery, diskBytes: result.diskBytes, boot: result.boot };
-        } catch {
+        } catch (error) {
+          if (isGatewayError(error)) throw error;
           deny(422, "ubuntuReviewUnavailable");
         } finally {
           record.busy = false;
@@ -699,32 +1025,111 @@ export function createGatewayService(
         )
           deny(400, "invalidUbuntuReinstall");
         if (record.ubuntuJob) return status(record);
-        const plan = record.ubuntuPlan;
-        if (!plan || plan.review !== input.review || plan.state !== record.state || plan.expires < Date.now())
-          deny(409, "ubuntuReviewExpired");
-        if (record.busy) deny(409, "operationBusy");
+        const plan = acceptedUbuntuPlan(record, input);
         hostedUbuntu?.begin(plan.recovery);
         delete record.ubuntuPlan;
         record.ubuntuJob = plan.recovery.job;
+        if (betaSession) record.ubuntuRecovery = plan.recovery;
         record.state = "ubuntuReinstalling";
         expire(record, maxReinstallTime);
         // Lost replies only trigger read-only recovery from the recorded job.
-        void record.worker.request({
+        const apply = record.worker.request({
           action: "ubuntuApply",
           job: plan.recovery.job,
           fingerprint: plan.recovery.fingerprint,
           token: plan.token,
           confirmation: input.confirmation,
         }).catch(() => {});
+        if (betaSession && record.ubuntuPassword) {
+          const password = record.ubuntuPassword;
+          delete record.ubuntuPassword;
+          const pending = apply.then(() => monitorUbuntuRecovery(record, plan.recovery, password));
+          trackOperation(record, "ubuntuApply", pending, (result) => result);
+        }
         return status(record);
       }
-      if (record.state === "ubuntuReinstalling") deny(409, "ubuntuReinstalling");
+      if (record.state === "ubuntuReinstalling" && !(record.ubuntuResult && exact(input, ["action"]) && input.action === "close"))
+        deny(409, "ubuntuReinstalling");
+      if (scopedAdministration && input?.action === "administrationInventory") {
+        if (!exact(input, ["action"])) deny(400, "invalidMaintenanceDetails");
+        if (record.busy || record.state !== "protocolInstalled")
+          deny(409, "verifiedSessionRequired");
+        delete record.administrationInventory;
+        delete record.administrationReview;
+        record.busy = true;
+        expire(record, idleMs);
+        try {
+          const inventory = cleanAdministrationInventory(await record.worker.request({
+            action: input.action, method: record.method,
+          }));
+          if (inventory.state === "enabled") record.administrationInventory = inventory;
+          return inventory;
+        } catch {
+          return { state: "unavailable" };
+        } finally {
+          record.busy = false;
+        }
+      }
+      if (scopedAdministration && ["administrationRevokeReview", "administrationRoleReview"].includes(input?.action)) {
+        const roleChange = input.action === "administrationRoleReview";
+        const fields = ["action", "kind", "id", "revision", ...(roleChange ? ["role"] : [])];
+        if (!exact(input, fields) ||
+            !validAdministrationSubject(input.kind, input.id) ||
+            !validAdministrationRevision(input.revision) ||
+            (roleChange && (input.kind !== "device" || !validAdministrationRole(input.role))))
+          deny(400, "invalidMaintenanceDetails");
+        if (record.busy || record.state !== "protocolInstalled")
+          deny(409, "verifiedSessionRequired");
+        delete record.administrationReview;
+        const inventory = record.administrationInventory;
+        const subject = inventory?.entries.find((entry) => entry.kind === input.kind && entry.id === input.id);
+        if (!subject || inventory.revision !== input.revision || (roleChange && input.role === subject.role))
+          deny(409, "administratorReviewRequired");
+        const review = randomBytes(24).toString("base64url");
+        record.administrationReview = {
+          review, kind: subject.kind, id: subject.id, revision: inventory.revision,
+          method: record.method, expires: Date.now() + 120_000,
+          ...(roleChange && { role: input.role }),
+        };
+        expire(record, idleMs);
+        return { review };
+      }
+      if (scopedAdministration && ["administrationRevokeApply", "administrationRoleApply"].includes(input?.action)) {
+        const roleChange = input.action === "administrationRoleApply";
+        if (!exact(input, ["action", "review", "confirmed"]) ||
+            typeof input.review !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(input.review) ||
+            input.confirmed !== true) deny(400, "invalidMaintenanceDetails");
+        if (record.busy || record.state !== "protocolInstalled")
+          deny(409, "verifiedSessionRequired");
+        const plan = record.administrationReview;
+        if (!plan || plan.review !== input.review || plan.method !== record.method || Boolean(plan.role) !== roleChange ||
+            Date.now() >= plan.expires) deny(409, "administratorReviewRequired");
+        delete record.administrationReview;
+        delete record.administrationInventory;
+        record.busy = true;
+        expire(record, idleMs);
+        try {
+          const result = await record.worker.request({
+            action: roleChange ? "administrationRole" : "administrationRevoke",
+            method: plan.method, kind: plan.kind, id: plan.id, revision: plan.revision,
+            ...(roleChange && { role: plan.role }),
+          });
+          if (exact(result, ["state"]) && result.state === (roleChange ? "updated" : "revoked")) return result;
+          if (exact(result, ["state"]) && result.state === "conflict")
+            deny(409, "administratorReviewRequired");
+        } catch (error) {
+          if (isGatewayError(error)) throw error;
+        } finally {
+          record.busy = false;
+        }
+        deny(502, "administratorRevocationUnknown");
+      }
       if (input?.action === "administrationStatus" && scopedAdministration) {
         if (!exact(input, ["action"])) deny(400, "invalidMaintenanceDetails");
         if (record.busy || record.state !== "protocolInstalled")
           deny(409, "verifiedSessionRequired");
         record.busy = true;
-        expire(record, idleTime);
+        expire(record, idleMs);
         try {
           return cleanScopedAdministration(await record.worker.request({
             action: input.action,
@@ -736,49 +1141,118 @@ export function createGatewayService(
           record.busy = false;
         }
       }
+      if (input?.action === "protocolReview" && input.method === "ikev2") {
+        const additional = input.additional === true;
+        if (!exact(input, additional ? ["action", "method", "login", "additional"] : ["action", "method", "login"]) || !validLogin(input.login))
+          deny(400, "invalidInstallDetails");
+        if (record.busy || record.state !== (additional ? "protocolInstalled" : "removed") ||
+            (additional && (!betaSession || record.installedMethods?.includes("ikev2"))))
+          deny(409, "verifiedSessionRequired");
+        if (betaSession && !additional && Date.now() >= record.setupReviewUntil)
+          deny(409, "setupReviewExpired");
+        delete record.protocolPlan;
+        delete record.ikeReview;
+        if (additional) {
+          record.busy = true;
+          expire(record, idleMs);
+          try {
+            const result = await record.worker.request({ action: "ikeCoexistReview" });
+            if (result?.eligible !== true) deny(409, "ikeCoexistUnavailable");
+          } finally {
+            record.busy = false;
+          }
+        }
+        const review = randomBytes(24).toString("base64url");
+        record.ikeReview = { review, login: input.login, additional, expires: Date.now() + setupReviewTime };
+        return { review, port: 500 };
+      }
       if (input?.action === "install") {
+        const fields = ["action", "confirmed", "login", "vpnPassword"];
         if (
-          !exact(input, ["action", "confirmed", "login", "vpnPassword"]) ||
+          (!exact(input, fields) && !exact(input, [...fields, "review"])) ||
           input.confirmed !== true ||
           !validLogin(input.login) ||
           !validVpnPassword(input.vpnPassword)
         )
           deny(400, "invalidInstallDetails");
         // A retried approval can only observe this session's original attempt.
-        if (record.state !== "ready") return status(record);
+        const plan = record.ikeReview;
+        const additional = betaSession && record.state === "protocolInstalled" && plan?.additional === true;
+        if (!additional && !["ready", "removed"].includes(record.state)) return status(record);
+        if (betaSession && !additional && Date.now() >= record.setupReviewUntil) deny(409, "setupReviewExpired");
         if (record.busy) deny(409, "operationBusy");
+        if (record.state === "removed" || additional) {
+          if (!plan || plan.review !== input.review || plan.login !== input.login || Date.now() >= plan.expires)
+            deny(409, "protocolReviewRequired");
+        } else if (Object.hasOwn(input, "review")) deny(409, "protocolReviewRequired");
+        delete record.ikeReview;
+        delete record.protocolPlan;
+        delete record.removalPlan;
+        const previous = additional ? {
+          state: record.state, method: record.method, protocolPort: record.protocolPort,
+          installedMethods: record.installedMethods,
+        } : undefined;
+        function reportIkeFailure(known) {
+          if (!previous) {
+            record.state = "indeterminate";
+            return;
+          }
+          Object.assign(record, previous);
+          record.failureKey = known ? "additionalProtocolFailed" : "additionalProtocolUnknown";
+        }
+        delete record.failureKey;
         record.state = "running";
+        const event = deploymentEvent();
         expire(record, maxInstallTime + 60000);
-        record.worker
+        const pending = record.worker
           .request({
             action: "install",
             login: input.login,
             vpnPassword: input.vpnPassword,
+            ...(additional && { additional: true }),
           })
           .then(
             (result) => {
+              if (previous) {
+                if (result?.state !== "installed") {
+                  reportIkeFailure(["occupied", "failed", "unsupported"].includes(result?.state));
+                  return;
+                }
+                try {
+                  const existing = previous.installedMethods ?? [previous.method];
+                  if (!Array.isArray(result.installedMethods) || result.installedMethods.length !== existing.length + 1 ||
+                      !existing.every((method) => result.installedMethods.includes(method))) throw new Error("inventory");
+                  noteProtocol(record, result, "ikev2");
+                } catch {
+                  reportIkeFailure(false);
+                  return;
+                }
+                record.state = "installed";
+                noteVerifiedDeployment(event);
+                return;
+              }
               record.state = [
                 "installed",
                 "occupied",
                 "unsupported",
                 "failed",
-              ].includes(result.state)
+              ].includes(result?.state)
                 ? result.state
                 : "indeterminate";
               if (record.state === "failed")
                 record.failureKey = failedStages.get(result.stage);
+              if (record.state === "installed") noteVerifiedDeployment(event);
             },
-            () => {
-              record.state = "indeterminate";
-            },
+            () => reportIkeFailure(false),
           )
           .finally(() => {
-            if (sessions.has(record.token)) expire(record, idleTime);
+            if (sessions.has(record.token)) expire(record, idleMs);
           });
+        trackOperation(record, "install", pending);
         return status(record);
       }
       if (exact(input, ["action"]) && input.action === "close") {
-        if (record.busy || ["running", "removing"].includes(record.state))
+        if (record.busy || record.deployment || ["running", "removing"].includes(record.state))
           deny(409, "operationBusy");
         release(record);
         return { state: "closed" };
@@ -792,10 +1266,13 @@ export function createGatewayService(
         const review = action === "protocolReview";
         const apply = action === "protocolApply";
         const poll = action === "protocolStatus";
+        const select = action === "protocolSelect";
+        const additional = review ? input.additional === true : apply && record.protocolPlan?.additional;
         const inputFields = {
           protocolReview: ["action", "login", "method"],
           protocolApply: ["action", "review", "confirmed"],
           protocolStatus: ["action"],
+          protocolSelect: ["action", "method"],
           protocolUsers: ["action"],
           protocolProfile: ["action", "login"],
           protocolGrant: ["action", "login", "revision"],
@@ -803,7 +1280,7 @@ export function createGatewayService(
         };
         if (
           !Object.hasOwn(inputFields, action) ||
-          (!exact(input, inputFields[action]) &&
+          (!exact(input, review && additional ? [...inputFields[action], "additional"] : inputFields[action]) &&
             !(review && exact(input, ["action", "login"]))) ||
           (review && !availableMethods.includes(input.method ?? "xray")) ||
           (Object.hasOwn(input, "login") && !validProtocolLogin(input.login)) ||
@@ -816,13 +1293,18 @@ export function createGatewayService(
           deny(400, "invalidMaintenanceDetails");
         if (apply && record.appliedProtocol === input.review)
           return status(record);
+        if (poll && betaSession) return status(record);
+        if (poll && record.deployment) return observeVerifiedProtocol(record);
         const states =
           review || apply
-            ? ["ready", "removed"]
+            ? additional ? betaSession ? ["installed", "protocolInstalled"] : ["protocolInstalled"] : ["ready", "removed"]
             : poll
               ? protocolStates
-              : ["protocolInstalled"];
-        if (record.busy || !states.includes(record.state))
+              : select ? ["protocolInstalled", "installed"] : ["protocolInstalled"];
+        if (record.busy || !states.includes(record.state) ||
+            (select && !record.installedMethods?.includes(input.method)) ||
+            (review && additional && (record.state === "protocolInstalled" && !record.installedMethods?.length ||
+              record.installedMethods?.includes(input.method))))
           deny(409, "verifiedSessionRequired");
         const planned = record.protocolPlan;
         if (
@@ -830,10 +1312,24 @@ export function createGatewayService(
           (planned?.review !== input.review || Date.now() >= planned.expires)
         )
           deny(409, "protocolReviewRequired");
-        if (review || apply) delete record.protocolPlan;
+        if (review || apply || select) {
+          delete record.protocolPlan;
+          delete record.ikeReview;
+        }
+        if (select || apply) delete record.removalPlan;
+        if (select || apply) delete record.failureKey;
+        if (select || apply) {
+          delete record.administrationReview;
+          delete record.administrationInventory;
+        }
+        const previousProtocol = apply && additional ? {
+          state: record.state, method: record.method, protocolPort: record.protocolPort,
+          installedMethods: record.installedMethods,
+        } : undefined;
         if (apply) record.appliedProtocol = input.review;
+        const event = apply ? deploymentEvent() : undefined;
         record.busy = true;
-        expire(record, idleTime);
+        expire(record, idleMs);
         try {
           const report = await record.worker.request(
             apply
@@ -842,12 +1338,16 @@ export function createGatewayService(
                   port: planned.port,
                   login: planned.login,
                   method: planned.method,
+                  ...(additional && { additional: true }),
                 }
               : {
-                  action,
+                  action: select ? "protocolStatus" : action,
                   ...(input.login && { login: input.login }),
                   ...(input.revision && { revision: input.revision }),
                   ...(review && { method: input.method ?? "xray" }),
+                  ...(review && additional && { additional: true }),
+                  ...(select ? { method: input.method } :
+                    !review && record.installedMethods ? { method: record.method } : {}),
                 },
           );
           if (report.state === "conflict") deny(409, "rosterChanged");
@@ -868,9 +1368,15 @@ export function createGatewayService(
               port: report.port,
               login: input.login,
               method: input.method ?? "xray",
+              additional: Boolean(additional),
               expires: Date.now() + 5 * 60_000,
             };
             return { review: code, port: report.port };
+          }
+          if (select && ["installed", "protocolInstalled"].includes(report.state)) {
+            noteProtocol(record, report, input.method);
+            record.state = report.state;
+            return status(record);
           }
           if ((apply || poll) && protocolStates.includes(report.state)) {
             noteProtocol(
@@ -880,6 +1386,19 @@ export function createGatewayService(
             );
             if (apply) record.protocolPort = planned.port;
             record.state = report.state;
+            if (event && /^[a-f0-9]{32}$/.test(report.job ?? "")) {
+              if (report.state === "protocolRunning") {
+                watchProtocol(record, "protocolApply", report.job, event, previousProtocol);
+              } else if (report.state === "protocolInstalled") {
+                noteVerifiedDeployment(event);
+              }
+            }
+            if (betaSession && apply && record.state === "protocolRunning" && !record.deployment)
+              record.state = "indeterminate";
+            if (previousProtocol && record.state !== "protocolRunning" && record.state !== "protocolInstalled") {
+              Object.assign(record, previousProtocol);
+              record.failureKey = report.state === "protocolFailed" ? "additionalProtocolFailed" : "additionalProtocolUnknown";
+            }
             return status(record);
           }
           if (action === "protocolProfile")
@@ -901,6 +1420,7 @@ export function createGatewayService(
               owner: report.owner,
               users: report.users,
               revision: report.revision,
+              ...accountCreationFields(report.users, report.createdAt),
             };
         } catch (error) {
           if (
@@ -913,7 +1433,10 @@ export function createGatewayService(
           record.busy = false;
         }
         if (apply) {
-          record.state = "indeterminate";
+          if (previousProtocol) {
+            Object.assign(record, previousProtocol);
+            record.failureKey = "additionalProtocolUnknown";
+          } else record.state = "indeterminate";
           return status(record);
         }
         deny(502, "maintenanceResultUnknown");
@@ -935,10 +1458,14 @@ export function createGatewayService(
         )
           deny(409, "removalReviewRequired");
         delete record.removalPlan;
+        delete record.ikeReview;
+        delete record.protocolPlan;
+        delete record.administrationReview;
+        delete record.administrationInventory;
         record.appliedRemoval = input.review;
         record.state = "removing";
         expire(record, maxRemoveTime + 60_000);
-        record.worker
+        const pending = record.worker
           .request({
             action:
               plan.state === "protocolInstalled"
@@ -946,43 +1473,59 @@ export function createGatewayService(
                 : "removeApply",
             token: plan.token,
             confirmation: input.confirmation,
+            ...(plan.state === "protocolInstalled" && record.installedMethods && { method: record.method }),
           })
           .then(
             (result) => {
+              if (["protocolInstalled", "installed"].includes(result?.state) && result.method !== (record.method ?? "ikev2") &&
+                  record.installedMethods?.includes(result.method)) {
+                noteProtocol(record, result);
+                record.state = result.state;
+                return;
+              }
               record.state =
-                result.state === "removed" ? "removed" : "indeterminate";
+                result?.state === "removed" ? "removed" : "indeterminate";
               if (record.state === "removed") {
                 delete record.method;
                 delete record.protocolPort;
+                delete record.installedMethods;
+                record.replacementMethod = plan.replacementMethod;
+                if (betaSession) record.setupReviewUntil = Date.now() + setupReviewTime;
               }
             },
-            () => {
-              record.state = "indeterminate";
-            },
           )
+          .catch(() => { record.state = "indeterminate"; })
           .finally(() => {
-            if (sessions.has(record.token)) expire(record, idleTime);
+            if (sessions.has(record.token)) expire(record, idleMs);
           });
+        trackOperation(record, "removeApply", pending);
         return status(record);
       }
       if (input?.action === "removeReview" || input?.action === "ubuntuCheck") {
         const { action } = input;
-        if (!exact(input, ["action"])) deny(400, "invalidMaintenanceDetails");
+        if (action === "ubuntuCheck" && record.connection?.sshUser) deny(409, "ubuntuRootLoginRequired");
+        const replacement = Object.hasOwn(input, "replacementMethod");
+        if (!exact(input, replacement ? ["action", "replacementMethod"] : ["action"]) ||
+            (replacement && (action !== "removeReview" ||
+              (input.replacementMethod !== "ikev2" && !availableMethods.includes(input.replacementMethod)))))
+          deny(400, "invalidMaintenanceDetails");
         const states =
           action === "removeReview"
             ? ["installed", "protocolInstalled"]
             : ["ready", "installed", "removed", "protocolInstalled"];
-        if (record.busy || !states.includes(record.state))
+        if (record.busy || !states.includes(record.state) ||
+            (replacement && record.installedMethods?.length > 1))
           deny(409, "verifiedSessionRequired");
         record.busy = true;
-        expire(record, idleTime);
+        expire(record, idleMs);
         if (action === "removeReview") delete record.removalPlan;
         const expires = Date.now() + 5 * 60_000;
         try {
           const result = await record.worker.request(
-            action === "removeReview" && record.state === "protocolInstalled"
-              ? { action: "protocolRemoveReview" }
-              : input,
+            { action: action === "removeReview" && record.state === "protocolInstalled"
+              ? "protocolRemoveReview" : action,
+              ...(action === "removeReview" && record.state === "protocolInstalled" && record.installedMethods &&
+                { method: record.method }) },
           );
           if (
             action === "removeReview" &&
@@ -994,6 +1537,7 @@ export function createGatewayService(
               token: result.token,
               expires,
               state: record.state,
+              replacementMethod: input.replacementMethod,
             };
             return { review };
           }
@@ -1022,6 +1566,8 @@ export function createGatewayService(
         const { action, level, enabled } = input;
         const native = action.startsWith("protocol");
         const filtering = action === "filter" || action === "protocolFilter";
+        const usageAction = action === "usage" || action === "protocolUsage";
+        const byAccount = betaSession && usageAction && input.byAccount === true && exact(input, ["action", "byAccount"]);
         if (record.state !== (native ? "protocolInstalled" : "installed") || record.busy)
           deny(409, "verifiedSessionRequired");
         const setLevel = filtering && exact(input, ["action", "level", "confirmed"]) &&
@@ -1029,15 +1575,21 @@ export function createGatewayService(
         const setProtection = action === "protocolFilter" &&
           exact(input, ["action", "enabled", "confirmed"]) &&
           typeof enabled === "boolean" && input.confirmed === true;
-        if (!exact(input, ["action"]) && !setLevel && !setProtection)
+        const repairDns = action === "protocolFilter" && record.method === "xhttp" &&
+          exact(input, ["action", "repairDns", "confirmed"]) &&
+          input.repairDns === true && input.confirmed === true;
+        if (!exact(input, ["action"]) && !setLevel && !setProtection && !repairDns && !byAccount)
           deny(400, "invalidMaintenanceDetails");
         record.busy = true;
-        expire(record, idleTime);
+        expire(record, idleMs);
         try {
           const report = await record.worker.request({
             action,
             ...(setLevel && { level }),
             ...(setProtection && { enabled }),
+            ...(repairDns && { repairDns: true }),
+            ...(native && record.installedMethods && { method: record.method }),
+            ...(byAccount && { byAccount: true }),
           });
           if (
             action === "health" &&
@@ -1045,19 +1597,32 @@ export function createGatewayService(
             serviceHealthKeys.every((key) => typeof report[key] === "boolean")
           )
             return { services: report };
-          if (action === "usage" || action === "protocolUsage") {
-            if (exact(report, ["available"]) && report.available === false)
+          if (usageAction) {
+            const counter = (count) => Number.isSafeInteger(count) && count >= 0;
+            const validAccounts = (rows) => Array.isArray(rows) && rows.length <= 257 &&
+              new Set(rows.map((row) => row?.login)).size === rows.length &&
+              rows.every((row) => exact(row, ["login", "upload", "download"]) &&
+                (native ? validProtocolLogin(row.login) : validLogin(row.login)) &&
+                counter(row.upload) && counter(row.download));
+            const monthly = byAccount && !native && report && Object.hasOwn(report, "monthly");
+            const monthlyFields = monthly ? ["monthly"] : [];
+            if (monthly && report.monthly !== null &&
+                (!exact(report.monthly, ["month", "accounts"]) ||
+                  typeof report.monthly.month !== "string" ||
+                  !/^\d{4}-(0[1-9]|1[0-2])$/.test(report.monthly.month) ||
+                  !validAccounts(report.monthly.accounts)))
+              deny(502, "maintenanceResultUnknown");
+            if (exact(report, ["available", ...monthlyFields]) && report.available === false)
               return { usage: report };
+            const usageFields = byAccount ? ["accounts", ...monthlyFields] : [];
+            if (byAccount && !validAccounts(report?.accounts)) deny(502, "maintenanceResultUnknown");
             if (
-              !native && exact(report, ["available", "sessions", "upload", "download"]) &&
-              report.available === true &&
-              [report.sessions, report.upload, report.download].every(
-                (count) => Number.isSafeInteger(count) && count >= 0,
-              )
+              !native && exact(report, ["available", "sessions", "upload", "download", ...usageFields]) &&
+              report.available === true && [report.sessions, report.upload, report.download].every(counter)
             )
               return { usage: report };
             if (
-              native && exact(report, ["available", "kind", "scope", "profiles", "upload", "download"]) &&
+              native && exact(report, ["available", "kind", "scope", "profiles", "upload", "download", ...usageFields]) &&
               report.available === true &&
               ((report.kind === "sessions" && ["active-sessions", "daemon"].includes(report.scope)) ||
                 (report.kind === "handshake" && report.scope === "interface") ||
@@ -1069,9 +1634,11 @@ export function createGatewayService(
             )
               return { usage: report };
           }
+          const dnsRepairField = native && record.method === "xhttp" && typeof report?.dnsRepairNeeded === "boolean"
+            ? ["dnsRepairNeeded"] : [];
           if (
             filtering &&
-            exact(report, native ? ["presets", "queries", "blocked", "protectionEnabled"] : ["presets", "queries", "blocked"]) &&
+            exact(report, native ? ["presets", "queries", "blocked", "protectionEnabled", ...dnsRepairField] : ["presets", "queries", "blocked"]) &&
             (!native || typeof report.protectionEnabled === "boolean") &&
             Array.isArray(report.presets) &&
             report.presets.length <= filterPresets.length &&
@@ -1079,6 +1646,7 @@ export function createGatewayService(
             report.presets.every((preset) => filterPresets.includes(preset)) &&
             (!setLevel || report.presets.includes(level)) &&
             (!setProtection || report.protectionEnabled === enabled) &&
+            (!repairDns || report.dnsRepairNeeded === false) &&
             [report.queries, report.blocked].every(
               (count) => Number.isSafeInteger(count) && count >= 0,
             )
@@ -1119,7 +1687,7 @@ export function createGatewayService(
         )
           deny(400, "invalidGuestDetails");
         record.busy = true;
-        expire(record, idleTime);
+        expire(record, idleMs);
         try {
           const result = await record.worker.request(input);
           if (result.state === "conflict") deny(409, "rosterChanged");
@@ -1158,6 +1726,46 @@ export function createGatewayService(
         }
       }
       deny(400, "unknownAction");
+    },
+  };
+  if (!betaSession) return api;
+  return {
+    ...api,
+    async post(input, token, expectedMethod) {
+      const record = lookup(token);
+      let completed = false;
+      try {
+        const result = await api.post(input, token, expectedMethod);
+        completed = true;
+        return result;
+      } finally {
+        if (record && sessions.has(token) && !record.busy && !record.operation?.active &&
+          !["running", "removing", "protocolRunning", "ubuntuReinstalling"].includes(record.state) &&
+          (record.idlePaused || completed && input?.action !== "protocolStatus"))
+          expire(record, idleMs);
+      }
+    },
+    hasSession(token) {
+      const record = lookup(token);
+      return Boolean(record && record.state !== "connecting" || pair?.hasSession?.(token));
+    },
+    active() {
+      return checkingPair || checkingHostedUbuntu || sessions.size > 0 || Boolean(pair?.active());
+    },
+    operation(action, token) {
+      const operation = sessions.get(token)?.operation;
+      if (operation?.action === action) return operation.done;
+      return pair?.operation?.(action, token);
+    },
+    operationTargets(token, action) {
+      const record = lookup(token);
+      return record?.connection ? [record.address] : pair?.operationTargets?.(token, action) ?? [];
+    },
+    ubuntuApproval(token, input) {
+      const record = lookup(token);
+      if (!betaSession || !ubuntuReinstall || !record?.connection || !record.ubuntuPassword)
+        deny(409, "verifiedSessionRequired");
+      return acceptedUbuntuPlan(record, input).recovery;
     },
   };
 }

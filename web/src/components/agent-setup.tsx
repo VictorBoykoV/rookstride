@@ -16,7 +16,7 @@ const slugs: Record<Host, string> = {
 const clients: Record<Host, { file: string; url: string; icon: string }> = {
   Codex: {
     file: "~/.codex/config.toml",
-    url: "https://learn.chatgpt.com/docs/extend/mcp",
+    url: "https://developers.openai.com/codex/mcp",
     icon: "codex.webp",
   },
   "Claude Code": {
@@ -35,48 +35,73 @@ const clients: Record<Host, { file: string; url: string; icon: string }> = {
     icon: "gemini-cli.svg",
   },
 };
-type Connector = { url: string } | { nodePath: string; runnerPath: string };
+type OperatorMode = "single" | "pair";
+type OperatorPaths = { nodePath: string; runnerPath: string };
+const targetSettings = {
+  single: {
+    name: "rookstride-operator",
+    variable: "ROOKSTRIDE_MCP_TARGET_FILE",
+    path: "/path/to/private/target.json",
+  },
+  pair: {
+    name: "rookstride-pair-operator",
+    variable: "ROOKSTRIDE_MCP_PAIR_TARGET_FILE",
+    path: "/path/to/private/pair-targets.json",
+  },
+};
 
-function connectionSettings(host: Host, connector: Connector) {
+function operatorSettings(host: Host, operator: OperatorPaths, mode: OperatorMode) {
+  const { name, variable, path } = targetSettings[mode];
+  const args = [operator.runnerPath];
+  const env = { [variable]: path };
   if (host === "Codex") {
-    const settings =
-      "url" in connector
-        ? `url = ${JSON.stringify(connector.url)}`
-        : `command = ${JSON.stringify(connector.nodePath)}\nargs = [${JSON.stringify(connector.runnerPath)}]`;
-    return `[mcp_servers.rookstride-preview]\n${settings}`;
+    return [
+      `[mcp_servers.${name}]`,
+      `command = ${JSON.stringify(operator.nodePath)}`,
+      `args = ${JSON.stringify(args)}`,
+      "",
+      `[mcp_servers.${name}.env]`,
+      `${variable} = ${JSON.stringify(path)}`,
+    ].join("\n");
   }
-  let settings;
-  if (!("url" in connector))
-    settings = { command: connector.nodePath, args: [connector.runnerPath] };
-  else if (host === "Claude Code")
-    settings = { type: "http", url: connector.url };
-  else if (host === "Gemini CLI") settings = { httpUrl: connector.url };
-  else settings = { url: connector.url };
-  return JSON.stringify(
-    { mcpServers: { "rookstride-preview": settings } },
-    null,
-    2,
-  );
+  const settings = { ...(host === "Claude Code" && { type: "stdio" }), command: operator.nodePath, args, env };
+  return JSON.stringify({ mcpServers: { [name]: settings } }, null, 2);
+}
+
+function previewSettings(host: Host, url: string) {
+  if (host === "Codex")
+    return `[mcp_servers.rookstride-preview]\nurl = ${JSON.stringify(url)}`;
+  const settings =
+    host === "Claude Code" ? { type: "http", url }
+    : host === "Gemini CLI" ? { httpUrl: url }
+    : { url };
+  return JSON.stringify({ mcpServers: { "rookstride-preview": settings } }, null, 2);
 }
 
 export function AgentSetup({
-  connector,
+  operator,
+  previewUrl,
   initialHost = "Codex",
 }: {
-  connector: Connector;
+  operator: OperatorPaths;
+  previewUrl?: string;
   initialHost?: Host;
 }) {
   const copy = useMessages("site").assistant;
-  const task = copy.task;
-  const [host, setHost] = useState<Host>(initialHost),
-    [feedback, setFeedback] = useState("");
+  const [host, setHost] = useState<Host>(initialHost);
+  const [mode, setMode] = useState<OperatorMode>("single");
+  const [feedback, setFeedback] = useState("");
   const instructions = useRef<HTMLHeadingElement>(null);
   const feedbackVersion = useRef(0);
-  const config = connectionSettings(host, connector);
-  function choose(name: Host) {
+  const task = mode === "single" ? copy.singleTask : copy.pairTask;
+  const config = operatorSettings(host, operator, mode);
+  function clearFeedback() {
     feedbackVersion.current++;
-    setHost(name);
     setFeedback("");
+  }
+  function choose(name: Host) {
+    clearFeedback();
+    setHost(name);
     const url = new URL(location.href);
     url.searchParams.set("client", slugs[name]);
     history.replaceState(null, "", url);
@@ -123,12 +148,43 @@ export function AgentSetup({
         </div>
       </div>
       <div className="agent-instructions">
-        <p className="section-kicker">{copy.tools}</p>
         <h2 ref={instructions} tabIndex={-1}>
           {formatMessage(copy.connect, { host })}
         </h2>
-        <p>{copy.practice}</p>
+        <p>{copy.localScope}</p>
+        <fieldset className="agent-scope">
+          <legend>{copy.selectMode}</legend>
+          {(["single", "pair"] as const).map((choice) => (
+            <label key={choice}>
+              <input
+                type="radio"
+                name="agent-mode"
+                checked={mode === choice}
+                onChange={() => {
+                  clearFeedback();
+                  setMode(choice);
+                }}
+              />
+              {choice === "single" ? copy.single : copy.pair}
+            </label>
+          ))}
+        </fieldset>
         <ol className="connection-steps">
+          <li>
+            <RichMessage
+              text={copy.prepare}
+              values={{
+                guide: (
+                  <a
+                    className="text-link"
+                    href="https://github.com/VictorBoykoV/rookstride/blob/main/web/README.md#operate-one-real-vps-with-a-local-assistant"
+                  >
+                    {copy.operatorGuide}
+                  </a>
+                ),
+              }}
+            />
+          </li>
           <li>
             <RichMessage
               text={copy.open}
@@ -168,10 +224,9 @@ export function AgentSetup({
           </pre>
         </div>
         <p className="config-feedback" role="status" aria-live="polite">
-          {feedback || copy.feedback}
+          {feedback}
         </p>
         <p className="agent-help">
-          {"url" in connector ? copy.remoteHelp : copy.help}{" "}
           <a href={clients[host].url} target="_blank" rel="noreferrer">
             {formatMessage(copy.docs, { host })}
             <Icon name="external" />
@@ -203,6 +258,31 @@ export function AgentSetup({
             </div>
           )}
         </section>
+        {previewUrl && (
+          <details className="agent-preview">
+            <summary>{copy.previewTitle}</summary>
+            <p>
+              {copy.previewDescription}{" "}
+              <a className="text-link" href={previewUrl}>{copy.previewGuide}</a>
+            </p>
+            <div className="code-block">
+              <div className="code-toolbar">
+                <span>{copy.previewSettings}</span>
+                <button
+                  type="button"
+                  className="copy-button"
+                  onClick={() => copyText(previewSettings(host, previewUrl), copy.previewCopied)}
+                >
+                  <Icon name="copy" />
+                  {copy.copyPreview}
+                </button>
+              </div>
+              <pre dir="ltr" tabIndex={0} aria-label={copy.previewSettings}>
+                <code>{previewSettings(host, previewUrl)}</code>
+              </pre>
+            </div>
+          </details>
+        )}
       </div>
     </div>
   );

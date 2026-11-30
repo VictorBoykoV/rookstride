@@ -555,9 +555,9 @@ export function createOperatorMcp(service, target, approvals, ubuntu) {
   );
   register(
     "read_gateway",
-    "Read VPN accounts, service health for IKEv2, scoped traffic estimates, DNS settings, or Ubuntu reinstall eligibility.",
+    "Read VPN accounts, IKEv2 service health, traffic estimates, DNS settings, native VPN administrator counts, or Ubuntu reinstall eligibility.",
     z.strictObject({
-      section: z.enum(["accounts", "health", "usage", "dns", "ubuntu"]),
+      section: z.enum(["accounts", "health", "usage", "dns", "administration", "ubuntu"]),
     }),
     readOnly,
     ({ section }) =>
@@ -565,10 +565,13 @@ export function createOperatorMcp(service, target, approvals, ubuntu) {
         if (!session) return failed("Inspect the gateway first.");
         const protocol = current().state === "protocolInstalled";
         if (section === "accounts") return response(await roster(protocol));
+        if (section === "administration" && !protocol)
+          return failed("Administrator counts require a verified native VPN installation.");
         const actions = {
           health: "health",
           usage: protocol ? "protocolUsage" : "usage",
           dns: protocol ? "protocolFilter" : "filter",
+          administration: "administrationStatus",
           ubuntu: "ubuntuCheck",
         };
         return response(await send(actions[section]));

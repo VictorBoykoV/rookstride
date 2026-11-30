@@ -1,8 +1,8 @@
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { executePairRequest, executePairRuntime, loadPairRecipe, pairRemoteRejections } from "../../scripts/pair-ssh.mjs";
+import { executePairRequest, executePairRuntime, loadPairRecipe, openRelayedPairSsh, pairRemoteRejections } from "../../scripts/pair-ssh.mjs";
 import { openSsh, verifiedRouteArchive } from "../../scripts/gateway-ssh.mjs";
-import { isMixedPairEntry, isMixedPairExit, pairEntryPorts, pairExitPorts, pairProfileExtension, readServerRecord, validVpnPassword } from "./gateway-input.mjs";
+import { accountCreationFields, isMixedPairEntry, isMixedPairExit, pairEntryPorts, pairExitPorts, pairProfileExtension, readServerRecord, ubuntuVersions, validVpnPassword } from "./gateway-input.mjs";
 import { publicDestination } from "./gateway-service.mjs";
 
 const version = 1;
@@ -17,7 +17,7 @@ const maxRecoveryBytes = 2 * 1024 * 1024 - 56;
 const hex32 = /^[a-f0-9]{32}$/;
 const hex64 = /^[a-f0-9]{64}$/;
 const loginPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
-const authFields = ["address", "sshPort", "fingerprint", "keyType"];
+const authFields = ["address", "sshPort", "fingerprint", "keyType", "sshUser"];
 const roles = ["entry", "exit"];
 const workerMethods = new Set(["hysteria2", "outline", "shadowsocks", "trusttunnel", "naive"]);
 const workerArchitectures = ["x86_64", "aarch64"];
@@ -49,19 +49,19 @@ export class PairDeploymentError extends Error {
 }
 
 function target(value, eligibleTarget) {
-  const { address, sshPort, fingerprint, password } = value ?? {};
+  const { address, sshPort, fingerprint, password, sshUser } = value ?? {};
   const keyType = value?.keyType ?? "ssh-ed25519";
   const record = keyType === "ecdsa-sha2-nistp256"
     ? { version: 2, address, sshPort, fingerprint, keyType }
     : { version: 1, address, sshPort, fingerprint };
   if (
-    !readServerRecord(record) ||
+    !readServerRecord({ ...record, ...(sshUser !== undefined && { sshUser }) }) ||
     !eligibleTarget(address) ||
     !["ssh-ed25519", "ecdsa-sha2-nistp256"].includes(keyType) ||
     typeof password !== "string" || !password || Buffer.byteLength(password) > 1024 ||
     /[\x00\r\n]/.test(password)
   ) throw new PairDeploymentError("invalid-node", "preflight");
-  return { address, sshPort, fingerprint, keyType, password };
+  return { address, sshPort, fingerprint, keyType, password, ...(sshUser && sshUser !== "root" && { sshUser }) };
 }
 
 function envelope(review, role) {
@@ -281,10 +281,15 @@ export function createPairRuntime({
   eligibleTarget = publicDestination,
   wait = (signal) => sleep(2000, undefined, { signal }),
 } = {}) {
-  async function withNodes(options, timeout, operation) {
+  async function withNodes(options, timeout, operation, allowRelay = false, includeCandidate = false) {
     const entry = target(options.entry, eligibleTarget);
     const exit = target(options.exit, eligibleTarget);
-    if (entry.address === exit.address || entry.fingerprint === exit.fingerprint)
+    const nodes = {
+      entry, exit, ...(includeCandidate && { candidate: target(options.candidate, eligibleTarget) }),
+    };
+    const nodeRoles = Object.keys(nodes);
+    if (new Set(nodeRoles.map((role) => nodes[role].address)).size !== nodeRoles.length ||
+        new Set(nodeRoles.map((role) => nodes[role].fingerprint)).size !== nodeRoles.length)
       throw new PairDeploymentError("same-node", "preflight");
     if (Object.hasOwn(options, "review")) {
       const { review } = options;
@@ -316,26 +321,38 @@ export function createPairRuntime({
       const recipe = await loadRecipe().catch(() => fail("recipe-unavailable"));
       if (!hex64.test(recipe?.digest ?? "") || !Buffer.isBuffer(recipe.archive))
         fail("recipe-unavailable");
-      const open = async (role, node) => {
-        let client;
-        try {
-          client = await connect(node);
-        } catch (error) {
-          fail(error?.message === "pin" ? "ssh-pin-mismatch" : "ssh-unavailable");
-        }
+      const open = async (role, peer) => {
+        const client = peer ? await openRelayedPairSsh(peer, nodes[role]) : await connect(nodes[role]);
         if (signal.aborted) client.destroy();
         else clients[role] = client;
-        return client;
       };
-      // Open both pinned sessions before issuing a command to either node.
-      await bounded(Promise.allSettled([open("entry", entry), open("exit", exit)]), signal)
-        .then((results) => {
-          for (const result of results) if (result.status === "rejected") throw result.reason;
-        });
+      // Open every pinned session before sending a gateway recipe to any node.
+      const results = await bounded(Promise.allSettled(nodeRoles.map((role) => open(role))), signal);
+      const failed = results.filter((result) => result.status === "rejected");
+      if (failed.some(({ reason }) => reason?.message === "pin")) fail("ssh-pin-mismatch");
+      if (failed.some(({ reason }) => reason?.message === "sudo")) fail("ssh-sudo-required");
+      if (failed.some(({ reason }) => reason?.authenticationRejected === true)) {
+        const error = new PairDeploymentError("ssh-unavailable", stage, uncertain);
+        error.authenticationRejected = true;
+        throw error;
+      }
+      if (failed.length) {
+        if (!allowRelay || includeCandidate || failed.length !== 1 || failed[0].reason?.unreachable !== true)
+          fail("ssh-unavailable");
+        const missing = results[0].status === "rejected" ? "entry" : "exit";
+        const peer = clients[missing === "entry" ? "exit" : "entry"];
+        try {
+          await bounded(open(missing, peer), signal);
+        } catch (error) {
+          if (signal.aborted) fail("interrupted");
+          fail(error?.message === "pin" ? "ssh-pin-mismatch" : error?.message === "sudo" ? "ssh-sudo-required" : "ssh-unavailable");
+        }
+      }
       const send = async (role, args) => {
         const restoreIdentity = args.mode === "restore" && args.request?.action === "identity";
         const applyRemoval = args.mode === "reset" && args.request?.action === "apply";
-        const budget = restoreIdentity ? managementTimeoutMs : applyRemoval ? 105_000 : requestTimeoutMs;
+        const budget = restoreIdentity || args.mode === "replacement"
+          ? managementTimeoutMs : applyRemoval ? 105_000 : requestTimeoutMs;
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
         deadline.throwIfAborted();
         try {
@@ -363,40 +380,47 @@ export function createPairRuntime({
         }
         fail("runtime-transfer-unconfirmed");
       };
-      const [a, b] = await Promise.all([
-        send("entry", { mode: "probe" }),
-        send("exit", { mode: "probe" }),
-      ]);
-      const probes = { entry: a, exit: b };
-      for (const probe of [a, b]) {
+      const probes = Object.fromEntries(await Promise.all(nodeRoles.map(async (role) =>
+        [role, await send(role, { mode: "probe" })])));
+      const nodeProbes = Object.values(probes);
+      for (const probe of nodeProbes) {
         if (!hex64.test(probe.machine ?? "")) fail("invalid-machine");
         if (probe.os !== "ubuntu" || !/^\d{2}\.\d{2}(?:\.\d+)?$/.test(probe.version ?? ""))
           fail("unsupported-ubuntu");
       }
-      if (a.machine === b.machine) fail("same-node");
+      if (new Set(nodeProbes.map((probe) => probe.machine)).size !== nodeRoles.length) fail("same-node");
       return await operation({
         probes, recipe, send, uploadRuntime, fail, setStage, signal,
-        nodes: { entry, exit },
+        nodes,
         beginMutation: () => { uncertain = true; },
       });
     } catch (error) {
       if (error instanceof PairDeploymentError) throw error;
       fail(signal.aborted ? "interrupted" : "step-rejected");
     } finally {
-      for (const client of Object.values(clients)) client.destroy();
+      for (const client of Object.values(clients).reverse()) client.destroy();
     }
+  }
+
+  function withOwnedNodes(options, timeout, operation) {
+    return withNodes(options, timeout, operation, options.allowSshRelay === true);
   }
 
   function reviewNode(probe, node) {
     return {
       address: node.address, sshPort: node.sshPort, fingerprint: node.fingerprint,
       keyType: node.keyType, machine: probe.machine, ubuntu: probe.version,
+      ...(node.sshUser && { sshUser: node.sshUser }),
     };
   }
 
-  function expectedReview(review, context) {
+  function expectedReview(review, context, installed = false) {
     const { recipe, probes, fail } = context;
-    if (review.bundle !== recipe.digest) fail("review-mismatch");
+    // The previous reviewed bundle can still manage an installed pair. Never
+    // use a different recipe to continue its installation or restore.
+    const previousBundle = "445261dd249dade8e65665df9fff4abf3facfa2a41f038ae427244a1b6c62691";
+    if (review.bundle !== recipe.digest && !(installed && review.bundle === previousBundle))
+      fail("review-mismatch");
     for (const role of ["entry", "exit"]) {
       if (
         probes[role].machine !== review[role]?.machine ||
@@ -411,12 +435,12 @@ export function createPairRuntime({
     }
   }
 
-  async function query(context, review, role, command, data = {}) {
-    const archive = !context.probes[role].owner &&
+  async function query(context, review, role, command, data = {}, targetRole = role) {
+    const archive = !context.probes[targetRole].owner &&
       (command === "preflight" || command === "start" && data.action === "bootstrap")
       ? context.recipe.archive
       : undefined;
-    return context.send(role, { request: { ...envelope(review, role), command, ...data }, archive });
+    return context.send(targetRole, { request: { ...envelope(review, role), command, ...data }, archive });
   }
 
   async function preflight(context, review) {
@@ -536,6 +560,18 @@ export function createPairRuntime({
     });
   }
 
+  async function inspectPairServers(options) {
+    return withNodes(options, readTimeoutMs, async ({ probes }) =>
+      Object.fromEntries(roles.map((role) => {
+        const { machine, version: ubuntu, owner, runtimeArchitecture, standaloneDnsPresent } = probes[role];
+        const supported = ubuntuVersions.includes(ubuntu) && workerArchitectures.includes(runtimeArchitecture);
+        const occupied = owner !== null || (role === "entry" && standaloneDnsPresent !== false);
+        const state = !supported ? "unsupported" : occupied ? "occupied" : "ready";
+        return [role, { state, machine, ubuntu }];
+      })),
+    );
+  }
+
   async function deployPair(options) {
     const { review, resume = false, password } = options;
     if (typeof resume !== "boolean")
@@ -589,7 +625,7 @@ export function createPairRuntime({
   async function exportPairProfile(options) {
     const { review, login = review?.login } = options;
     if (!validLogin(login)) throw new PairDeploymentError("invalid-login", "preflight");
-    return withNodes({ ...options, review }, readTimeoutMs, async (context) => {
+    return withOwnedNodes({ ...options, review }, readTimeoutMs, async (context) => {
       const snapshot = await ownedNodes(context, review);
       if (!snapshot.entry.users.includes(login)) context.fail("account-unavailable");
       const profile = await managedRequest(context, review, "entry", "management", "profile", {
@@ -601,12 +637,12 @@ export function createPairRuntime({
   }
 
   function managedRequest(context, review, role, mode, action, fields = {}) {
-    return context.send(role, { mode, request: { ...envelope(review, role), action, ...fields } });
+    return context.send(role, { bundle: review.bundle, mode, request: { ...envelope(review, role), action, ...fields } });
   }
 
   async function ownedNodes(context, review, { adopting = false } = {}) {
     const { probes, fail, setStage } = context;
-    expectedReview(review, context);
+    expectedReview(review, context, true);
     if (!probes.entry.owner || !probes.exit.owner) fail("ownership-mismatch");
     setStage("health");
     const [entry, exit] = await Promise.all(roles.map((role) =>
@@ -629,6 +665,7 @@ export function createPairRuntime({
       owner: entry.owner,
       users: entry.users,
       revision: entry.revision,
+      ...accountCreationFields(entry.users, entry.createdAt),
       entryHealthy: entry.healthy,
       exitHealthy: exit.healthy,
       dnsHealthy: exit.dnsHealthy,
@@ -636,8 +673,8 @@ export function createPairRuntime({
   }
 
   async function adoptPair(options) {
-    return withNodes(options, readTimeoutMs, async (context) => {
-      const { fail, nodes, probes, recipe } = context;
+    return withOwnedNodes(options, readTimeoutMs, async (context) => {
+      const { fail, nodes, probes } = context;
       const pairId = probes.entry.owner?.pairId;
       const entryProtocol = probes.entry.owner?.entryProtocol;
       const exitProtocol = probes.entry.owner?.exitProtocol;
@@ -645,7 +682,7 @@ export function createPairRuntime({
           (exitProtocol !== undefined && !isMixedPairExit(exitProtocol)))
         fail("ownership-mismatch");
       const review = {
-        version, pairId, bundle: recipe.digest,
+        version, pairId, bundle: probes.entry.owner.bundle,
         ...(entryProtocol && { entryProtocol }),
         ...(exitProtocol && { exitProtocol }),
         entry: reviewNode(probes.entry, nodes.entry),
@@ -658,8 +695,201 @@ export function createPairRuntime({
 
   async function readPairManagement(options) {
     const { review } = options;
-    return withNodes({ ...options, review }, readTimeoutMs, async (context) =>
+    return withOwnedNodes({ ...options, review }, readTimeoutMs, async (context) =>
       managementView(await ownedNodes(context, review)));
+  }
+
+  async function reviewPairMemberReplacement(options) {
+    const { review, role = "exit" } = options;
+    if (!roles.includes(role) || !review || review.entryProtocol || ![undefined, "xray"].includes(review.exitProtocol))
+      throw new PairDeploymentError("replacement-unsupported", "preflight");
+    return withNodes(options, readTimeoutMs, async (context) => {
+      const { probes, nodes, fail, recipe } = context;
+      if (review.bundle !== recipe.digest) fail("replacement-unsupported");
+      const candidate = probes.candidate;
+      if (candidate.owner !== null) fail("occupied");
+      if (!ubuntuVersions.includes(candidate.version) || !workerArchitectures.includes(candidate.runtimeArchitecture))
+        fail("unsupported-ubuntu");
+      const before = await ownedNodes(context, review);
+      if (!before.entry.healthy || !before.exit.healthy || !before.exit.dnsHealthy)
+        fail("health-unavailable");
+      const candidateReview = { ...review, [role]: reviewNode(candidate, nodes.candidate) };
+      const preflight = await query(context, candidateReview, role, "preflight", {}, "candidate");
+      if (preflight.ready !== true || preflight.role !== role) fail("preflight-rejected");
+      const [after, checkedCandidate] = await Promise.all([
+        ownedNodes(context, review), context.send("candidate", { mode: "probe" }),
+      ]);
+      if (!after.entry.healthy || !after.exit.healthy || !after.exit.dnsHealthy)
+        fail("health-unavailable");
+      if (checkedCandidate.owner !== null) fail("occupied");
+      if (["machine", "os", "version", "runtimeArchitecture"].some((key) => candidate[key] !== checkedCandidate[key]))
+        fail("revision-changed");
+      if (["bridge", "topologyRevision", "revision"].some((key) => before.entry[key] !== after.entry[key]))
+        fail("revision-changed");
+      return {
+        state: "candidateReady",
+        entry: { address: review.entry.address },
+        currentExit: { address: review.exit.address },
+        candidate: { address: nodes.candidate.address, os: "Ubuntu " + candidate.version },
+        topologyRevision: after.entry.topologyRevision,
+        candidateReview, roster: after.entry.revision, bridge: after.entry.bridge,
+      };
+    }, false, true);
+  }
+
+  async function reviewPairExitReplacement(options) {
+    if (!options.review || options.review.entryProtocol || options.review.exitProtocol)
+      throw new PairDeploymentError("replacement-unsupported", "preflight");
+    const { candidateReview, roster, bridge, ...view } = await reviewPairMemberReplacement({ ...options, role: "exit" });
+    return view;
+  }
+
+  async function replacePairMember(options) {
+    const { review, plan, role, operation, action, receipt, login } = options;
+    if (!review || !plan || !roles.includes(role) || !hex32.test(operation ?? "") ||
+        !["prepare", "accept", "rollback", "profile"].includes(action) ||
+        plan.candidateReview?.pairId !== review.pairId ||
+        plan.candidateReview?.bundle !== review.bundle ||
+        (!receipt && action !== "prepare"))
+      throw new PairDeploymentError("review-mismatch", "preflight");
+    return withNodes({ ...options, review }, restoreTimeoutMs, async (context) => {
+      const { probes, nodes, fail, setStage } = context;
+      const next = plan.candidateReview;
+      if (authFields.some((key) => next[role][key] !== nodes.candidate[key]) ||
+          probes.candidate.machine !== next[role].machine || probes.candidate.version !== next[role].ubuntu ||
+          !roles.every((name) => {
+            const owner = probes[name].owner;
+            return owner?.pairId === review.pairId && owner.bundle === review.bundle && owner.role === name;
+          }))
+        fail("ownership-mismatch");
+      const candidateOwner = probes.candidate.owner;
+      if (candidateOwner && (candidateOwner.pairId !== review.pairId ||
+          candidateOwner.bundle !== review.bundle || candidateOwner.role !== role))
+        fail("ownership-mismatch");
+
+      const command = (target, commandReview, member, step, fields = {}) => context.send(target, {
+        bundle: review.bundle,
+        mode: "replacement",
+        request: { ...envelope(commandReview, member), action: step, operation, ...fields },
+      });
+      const original = (member, step, fields) => command(member, review, member, step, fields);
+      const candidate = (step, fields) => command("candidate", next, role, step, fields);
+      const configureCandidate = async (step, data = {}) => {
+        const targetContext = { ...context, probes: { ...probes, [role]: probes.candidate },
+          send: (_, args) => context.send("candidate", args) };
+        return finishRecipeStep(targetContext, next, role, step, { resume: true, data });
+      };
+      const exitAddress = async (target, selected) => {
+        const report = await command(target, selected, "exit", "endpoint");
+        if (report.configured !== true || !eligibleTarget(report.exit_ip)) fail("exit-route-unavailable");
+        return report.exit_ip;
+      };
+      const nativeStep = async (member, step, state, fields) => {
+        const result = await original(member, step, fields);
+        if (result.operation !== operation || result.deployment !== review.pairId ||
+            !(Array.isArray(state) ? state : [state]).includes(result.state))
+          fail("step-rejected");
+        return result;
+      };
+      if (action === "profile") {
+        if (role !== "entry" || !candidateOwner || !validLogin(login)) fail("account-unavailable");
+        const profile = await candidate("profile", { login });
+        if (!validProfile(profile, next, login)) fail("invalid-profile");
+        return { configuration: profile.content, filename: `rookstride-${login}.conf` };
+      }
+      if (action === "prepare") {
+        if (!options.resume) {
+          const before = await ownedNodes(context, review);
+          if (before.entry.revision !== plan.roster || before.entry.bridge !== plan.bridge ||
+              before.entry.topologyRevision !== plan.topologyRevision) fail("revision-changed");
+          if (!before.entry.healthy || !before.exit.healthy || !before.exit.dnsHealthy) fail("health-unavailable");
+        }
+        const check = await query(context, next, role, "preflight", {}, "candidate");
+        if (check.ready !== true || check.role !== role) fail("preflight-rejected");
+        const previousExitIp = await exitAddress("exit", review);
+        const policy = await original("exit", "policy");
+        if (typeof policy.enabled !== "boolean") fail("exit-dns-unavailable");
+        const binding = { revision: plan.topologyRevision, candidate: nodes.candidate.address };
+
+        if (role === "exit") {
+          setStage("exit-bootstrap");
+          await configureCandidate("bootstrap");
+          setStage("exit-configure");
+          await configureCandidate("configure");
+          await candidate("apply-policy", { policy });
+          const transport = await candidate("bridge");
+          await confirmEntryResolver(context, next, transport);
+          const expectedExitIp = await exitAddress("candidate", next);
+          const traffic = { state: "clientCheck", previousExitIp, expectedExitIp, policy };
+          options.onCheckpoint?.(traffic);
+          await nativeStep("entry", "prepare-exit", ["prepared", "staging", "verified", "cutting-over", "active"], {
+            ...binding, transport, policy, roster: plan.roster, expected_exit_ip: expectedExitIp,
+          });
+          setStage("verify");
+          const current = await original("entry", "status");
+          if (!["cutting-over", "active"].includes(current.state))
+            await nativeStep("entry", "stage", "verified");
+          setStage("activate");
+          await nativeStep("entry", "cutover", "active", { roster: plan.roster });
+          return traffic;
+        }
+        context.beginMutation();
+        await nativeStep("entry", "prepare-entry", ["entry-prepared", "awaiting-endpoint-switch"], {
+          ...binding, candidate_fingerprint: nodes.candidate.fingerprint,
+        });
+        const snapshot = await original("entry", "snapshot", { roster: plan.roster });
+        if (snapshot?.role !== "entry" || snapshot.deployment !== review.pairId ||
+            snapshot.initial_user?.login !== review.login || !validVpnPassword(snapshot.initial_user.password))
+          fail("invalid-recovery");
+        setStage("entry-bootstrap");
+        await configureCandidate("bootstrap", { login: review.login, password: snapshot.initial_user.password, statistics: false });
+        setStage("entry-configure");
+        const transport = await original("exit", "bridge");
+        await configureCandidate("configure", { transport });
+        const restored = await candidate("restore-entry", { snapshot });
+        if (restored.restored !== true || restored.users !== snapshot.state.users.length) fail("invalid-recovery");
+        setStage("verify");
+        await configureCandidate("verify", { expected_exit_ip: previousExitIp, filtering_enabled: policy.enabled, repeat: true });
+        setStage("activate");
+        await configureCandidate("activate", { expected_exit_ip: previousExitIp, filtering_enabled: policy.enabled, repeat: true });
+        const traffic = { state: "clientCheck", previousExitIp, expectedExitIp: previousExitIp, policy };
+        options.onCheckpoint?.(traffic);
+        await nativeStep("entry", "candidate-ready", "awaiting-endpoint-switch");
+        return traffic;
+      }
+
+      if (!candidateOwner || !eligibleTarget(receipt.previousExitIp) || !eligibleTarget(receipt.expectedExitIp))
+        fail("ownership-mismatch");
+      const advance = { revision: plan.topologyRevision + 1 };
+      context.beginMutation();
+      if (action === "rollback") {
+        if (role === "exit") {
+          await nativeStep("entry", "rollback", "rolled-back", { previous_exit_ip: receipt.previousExitIp });
+        } else {
+          await nativeStep("entry", "rollback-entry", "rolled-back", {
+            expected_exit_ip: receipt.previousExitIp, filtering_enabled: receipt.policy.enabled,
+          });
+          if ((await candidate("pause-candidate")).paused !== true) fail("step-rejected");
+        }
+        return { state: "rolledBack" };
+      }
+      if (role === "exit") {
+        await nativeStep("entry", "accept", "accepted");
+        if ((await candidate("record-revision", advance)).revision !== advance.revision) fail("revision-changed");
+      } else {
+        const checked = await candidate("verify-candidate", {
+          expected_exit_ip: receipt.expectedExitIp, filtering_enabled: receipt.policy.enabled,
+        });
+        if (checked.verified !== true || checked.deployment !== review.pairId) fail("health-unavailable");
+        await nativeStep("entry", "commit", "accepted");
+        const records = await Promise.all([
+          candidate("record-revision", advance),
+          original("exit", "record-revision", { ...advance, entry_endpoint: next.entry.address }),
+        ]);
+        if (records.some(({ revision }) => revision !== advance.revision)) fail("revision-changed");
+      }
+      return { state: "accepted", review: next };
+    }, false, true);
   }
 
   async function changePairAccount(options) {
@@ -669,7 +899,7 @@ export function createPairRuntime({
       throw new PairDeploymentError("invalid-account", "preflight");
     if (review?.entryProtocol === "ikev2" && operation === "grant" ? !validVpnPassword(password) : password !== undefined)
       throw new PairDeploymentError("invalid-password", "preflight");
-    return withNodes({ ...options, review }, managementTimeoutMs, async (context) => {
+    return withOwnedNodes({ ...options, review }, managementTimeoutMs, async (context) => {
       const snapshot = await ownedNodes(context, review);
       if (revision !== snapshot.entry.revision) context.fail("roster-changed");
       if (login === snapshot.entry.owner || (operation === "grant") === snapshot.entry.users.includes(login))
@@ -727,7 +957,7 @@ export function createPairRuntime({
 
   async function capturePairRecovery(options) {
     const { review } = options;
-    return withNodes({ ...options, review }, managementTimeoutMs, async (context) => {
+    return withOwnedNodes({ ...options, review }, managementTimeoutMs, async (context) => {
       const { entry } = await ownedNodes(context, review);
       const snapshots = await Promise.all(roles.map((role) =>
         managedRequest(context, review, role, "recovery", "export", { bridge: entry.bridge })));
@@ -745,7 +975,7 @@ export function createPairRuntime({
     const { review, archive } = options;
     if (!review || !archiveMatches(archive, review))
       throw new PairDeploymentError("invalid-recovery", "preflight");
-    return withNodes({ ...options, review }, managementTimeoutMs, async (context) => {
+    return withOwnedNodes({ ...options, review }, managementTimeoutMs, async (context) => {
       const { entry } = await ownedNodes(context, review);
       if (archive.revision !== entry.topologyRevision) context.fail("invalid-recovery");
       const report = await managedRequest(context, review, "entry", "recovery", "rehearse-pair", {
@@ -883,12 +1113,14 @@ export function createPairRuntime({
   }
 
   return {
-    reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement, changePairAccount,
-    reviewPairRemoval, removePair, capturePairRecovery, rehearsePairRecovery, reviewPairRestoreRuntime, restorePair,
+    inspectPairServers, reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement, changePairAccount,
+    reviewPairRemoval, reviewPairExitReplacement, reviewPairMemberReplacement, replacePairMember,
+    removePair, capturePairRecovery, rehearsePairRecovery, reviewPairRestoreRuntime, restorePair,
   };
 }
 
 export const {
-  reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement, changePairAccount,
-  reviewPairRemoval, removePair, capturePairRecovery, rehearsePairRecovery, reviewPairRestoreRuntime, restorePair,
+  inspectPairServers, reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement, changePairAccount,
+  reviewPairRemoval, reviewPairExitReplacement, reviewPairMemberReplacement, replacePairMember,
+  removePair, capturePairRecovery, rehearsePairRecovery, reviewPairRestoreRuntime, restorePair,
 } = createPairRuntime();

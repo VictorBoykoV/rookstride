@@ -83,8 +83,8 @@ secret/destructive mascot decorations. Native Android and story assets are separ
 
 ## Graph and accent contract
 
-The product motto is Your gateway. Keep moving. The expanded tagline is Deploy
-your VPN. Share access. Keep moving. Rook's character line is separate. Every
+The homepage and shared footer use the [product tagline](../brand/DESIGN.md),
+“Run a VPN you control.” Rook's character line is separate. Every
 selected route leg uses the same red role; the proposed route is neutral/dashed.
 Two-server topology is device→entry→exit→internet, without an entry uplink shortcut.
 An entry can be reachable near the user, including their own country; geography

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Inspect one installed standalone authority without dispatching SSH admin actions."""
+"""Inspect and manage credentials for a verified standalone authority."""
 
 from contextlib import closing
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import subprocess
 import sys
 import time
 
@@ -23,7 +25,10 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 SSH_CONFIG = "etc/ssh/sshd_config.d/80-rookstride-access.conf"
 SUDO_CONFIG = "etc/sudoers.d/rookstride-access"
 HELPER = "usr/local/sbin/rookstride-access"
+HELPER_LAUNCHER = b"#!/bin/sh\nexec /usr/bin/python3 -I /opt/rookstride-access/scoped_access.py\n"
 CONFIG_MARKER = b"# Rookstride scoped administration v1\n"
+SUBJECTS = {"device": "dev-", "invitation": "inv-"}
+ENTRY_LIMIT = 40
 
 
 def owned(path, uid, *, directory=False, private=False):
@@ -99,28 +104,83 @@ SCOPE = """AND CASE json_extract(granted.value, '$.scope.kind')
         OR json_extract(granted.value, '$.scope.users') IN ('own', 'all'))
     GROUP BY role"""
 
-DEVICES = """SELECT json_extract(granted.value, '$.role') AS role, count(*)
-FROM records AS device
+DEVICE_CREDENTIALS = """FROM records AS device
 JOIN records AS granted ON granted.kind='grant' AND granted.id=json_extract(device.value, '$.grant_id')
 JOIN records AS credential ON credential.kind='credential' AND credential.id=json_extract(device.value, '$.account')
 WHERE device.kind='device' AND json_extract(credential.value, '$.kind')='device'
     AND json_extract(credential.value, '$.device_id')=device.id
     AND json_type(device.value, '$.revoked')='false'
     AND json_type(granted.value, '$.revoked')='false'
-    AND json_type(credential.value, '$.revoked')='false' """ + SCOPE
+    AND json_type(credential.value, '$.revoked')='false' """
 
-INVITATIONS = """SELECT json_extract(granted.value, '$.role') AS role, count(*)
-FROM records AS granted
+INVITATION_CREDENTIALS = """FROM records AS granted
 JOIN records AS credential ON credential.kind='credential' AND credential.id=json_extract(granted.value, '$.account')
 WHERE granted.kind='invitation' AND json_extract(credential.value, '$.kind')='bootstrap'
     AND json_extract(credential.value, '$.invitation_id')=granted.id
     AND json_type(granted.value, '$.claimed_device')='null'
     AND json_type(granted.value, '$.revoked')='false'
     AND json_type(credential.value, '$.revoked')='false'
-    AND json_type(granted.value, '$.expires')='integer' AND json_extract(granted.value, '$.expires') > ? """ + SCOPE
+    AND json_type(granted.value, '$.expires')='integer' AND json_extract(granted.value, '$.expires') > ? """
+
+ROLE_COUNTS = "SELECT json_extract(granted.value, '$.role') AS role, count(*) "
+DEVICES = ROLE_COUNTS + DEVICE_CREDENTIALS + SCOPE
+INVITATIONS = ROLE_COUNTS + INVITATION_CREDENTIALS + SCOPE
+
+PROTOCOL_SCOPE = """AND json_extract(granted.value, '$.scope.kind')='protocol'
+    AND json_extract(granted.value, '$.scope.id')=?
+    AND json_extract(granted.value, '$.scope.users') IN ('own', 'all')"""
 
 
-def authority_snapshot(root, db, uid, instance, method, now):
+def subject_id(kind, ident):
+    return (isinstance(kind, str) and kind in SUBJECTS and isinstance(ident, str)
+            and re.fullmatch(SUBJECTS[kind] + r"[0-9a-f]{32}", ident))
+
+
+def protocol_subjects(db, object_id, now, subject=None, role_change=False):
+    entries = []
+    for kind, alias, clauses, parameters, account_prefix in (
+        ("device", "device", DEVICE_CREDENTIALS, (), "rsd"),
+        ("invitation", "granted", INVITATION_CREDENTIALS, (now,), "rsb"),
+    ):
+        if (subject and subject[0] != kind) or (role_change and kind != "device"):
+            continue
+        parameters += (object_id,)
+        selector = ""
+        if subject:
+            selector = f" AND {alias}.id=?"
+            parameters += (subject[1],)
+        private_columns = """
+            , granted.id, json_extract(granted.value, '$.id'), json_extract(granted.value, '$.scope.users'),
+            (SELECT count(*) FROM records AS linked WHERE linked.kind='device'
+                AND json_extract(linked.value, '$.grant_id')=granted.id)
+        """ if role_change else ""
+        # SQL segments come only from the two fixed queries and role lookup above.
+        rows = db.execute(
+            f"""SELECT {alias}.id, json_extract({alias}.value, '$.id'),
+                json_extract({alias}.value, '$.name'), json_extract(granted.value, '$.role'),
+                json_extract(granted.value, '$.expires'), credential.id {private_columns}
+                {clauses} {PROTOCOL_SCOPE} {selector} ORDER BY {alias}.id LIMIT {ENTRY_LIMIT + 1}""",
+            parameters,
+        )
+        for ident, stored_id, name, role, expires, account, *grant_details in rows:
+            if (not subject_id(kind, ident) or stored_id != ident or role not in ROLES
+                    or not isinstance(name, str) or not 1 <= len(name.encode()) <= 256
+                    or not re.fullmatch(account_prefix + r"[0-9a-f]{20}", account)):
+                raise ValueError("unsafe administrator credential record")
+            result = {"kind": kind, "id": ident, "name": name, "role": role}
+            if kind == "invitation":
+                result["expires"] = expires
+            if role_change:
+                grant, stored_grant, users, device_count = grant_details
+                if stored_grant != grant or not re.fullmatch(r"grant-[0-9a-f]{32}", grant) or device_count != 1:
+                    continue
+                result["grant_id"] = grant
+                result["scope"] = {"kind": "protocol", "id": object_id, "users": users}
+            entries.append(result)
+    return entries
+
+
+def authority_snapshot(root, db, uid, instance, method, now, inventory=False, subject=None, role_change=False):
     row = db.execute("""SELECT json_extract(value, '$.server_id'),
         json_extract(value, '$.deployment_id'), json_extract(value, '$.revision'),
         json_type(value, '$.disabled') FROM records WHERE kind='meta' AND id='config'""").fetchone()
@@ -153,6 +213,10 @@ def authority_snapshot(root, db, uid, instance, method, now):
         return {"state": "notRegistered"}
     if binding != ("protocol", object_id, server, deployment, method, instance):
         raise ValueError("changed authority object")
+    if inventory:
+        entries = protocol_subjects(db, object_id, now, subject, role_change)
+        return {"state": "enabled", "revision": revision, "entries": entries[:ENTRY_LIMIT],
+                "truncated": len(entries) > ENTRY_LIMIT}
     scope = (server, deployment, object_id)
     devices = matching_counts(db, DEVICES, scope)
     invitations = matching_counts(db, INVITATIONS, scope, now)
@@ -162,8 +226,9 @@ def authority_snapshot(root, db, uid, instance, method, now):
     ]}
 
 
-def inspect(request, root=Path("/"), uid=0, now=None):
-    if not isinstance(request, dict) or set(request) != {"address", "method"}:
+def inspect(request, root=Path("/"), uid=0, now=None, subject=None, role_change=False):
+    if not isinstance(request, dict) or not (set(request) == {"address", "method"} or
+            set(request) == {"action", "address", "method"} and request["action"] == "inventory"):
         raise ValueError("invalid access request")
     address, method = request["address"], request["method"]
     if (not isinstance(address, str) or str(ipaddress.IPv4Address(address)) != address
@@ -186,10 +251,70 @@ def inspect(request, root=Path("/"), uid=0, now=None):
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        result = authority_snapshot(root, db, uid, instance, method, int(time.time()) if now is None else now)
+        result = authority_snapshot(root, db, uid, instance, method,
+                                    int(time.time()) if now is None else now,
+                                    request.get("action") == "inventory", subject, role_change)
     if owned_instance(root, uid, address, method) != instance:
         raise ValueError("concurrent protocol replacement")
     return result
+
+
+def change_credential(request, root=Path("/"), uid=0, dispatch=subprocess.run):
+    role_change = request.get("action") == "role"
+    fields = {"action", "address", "method", "kind", "id", "revision"}
+    if role_change:
+        fields.add("role")
+    if set(request) != fields or request["action"] not in ("revoke", "role"):
+        raise ValueError("invalid administrator change request")
+    kind, ident, revision = request["kind"], request["id"], request["revision"]
+    if (not subject_id(kind, ident) or type(revision) is not int or not 1 <= revision < 2**53
+            or (role_change and (kind != "device" or request["role"] not in ROLES))):
+        raise ValueError("invalid administrator change")
+    lock_path = root / "run/rookstride-management.lock"
+    owned(lock_path.parent, uid, directory=True)
+    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           0o600), "rb+") as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022 or info.st_nlink != 1:
+            raise ValueError("unexpected management lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        selected = inspect({"action": "inventory", "address": request["address"],
+                            "method": request["method"]}, root, uid, subject=(kind, ident),
+                           role_change=role_change)
+        if selected.get("revision") != revision or len(selected["entries"]) != 1:
+            return {"state": "conflict"}
+        entry = selected["entries"][0]
+        if role_change and entry["role"] == request["role"]:
+            return {"state": "conflict"}
+        helper = root / HELPER
+        with os.fdopen(os.open(helper, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if stream.read(len(HELPER_LAUNCHER) + 1) != HELPER_LAUNCHER:
+                raise ValueError("unrecognized native dispatcher")
+        native = root / "opt/rookstride-access/scoped_access.py"
+        owned(native.parent, uid, directory=True)
+        owned(native, uid)
+        payload = {"schema": 1, "expected_revision": revision}
+        if role_change:
+            payload.update(operation="grants.update", grant_id=entry["grant_id"],
+                           role=request["role"], scope=entry["scope"])
+        else:
+            payload["operation"], field = {
+                "device": ("devices.revoke", "device_id"),
+                "invitation": ("invitations.revoke", "invitation_id"),
+            }[kind]
+            payload[field] = ident
+        result = dispatch([str(helper)], input=json.dumps(payload).encode(), capture_output=True,
+                          timeout=16, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"})
+        if result.returncode or len(result.stdout) > 1024:
+            return {"state": "unavailable"}
+        response = json.loads(result.stdout)
+        receipt = response.get("result", {})
+        state = "updated" if role_change else "revoked"
+        if (response.get("ok") is not True or receipt.get("schema") != 1
+                or receipt.get(state) is not True or type(receipt.get("revision")) is not int
+                or receipt["revision"] <= revision):
+            return {"state": "unavailable"}
+        return {"state": state}
 
 
 def main():
@@ -197,13 +322,16 @@ def main():
     try:
         if os.geteuid() != 0:
             raise ValueError("owner session required")
-        data = sys.stdin.buffer.read(513)
-        if len(data) > 512:
+        data = sys.stdin.buffer.read(1537)
+        if len(data) > 1536:
             raise ValueError("oversized status request")
-        result = inspect(json.loads(data))
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError, sqlite3.Error):
+        request = json.loads(data)
+        result = (change_credential(request) if isinstance(request, dict) and
+                  request.get("action") in ("revoke", "role") else inspect(request))
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, sqlite3.Error,
+            subprocess.SubprocessError):
         result = {"state": "unavailable"}
-    print(json.dumps(result))
+    print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":

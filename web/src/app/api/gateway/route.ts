@@ -2,6 +2,7 @@ import { gatewayHeaders, handleGateway } from "@/lib/gateway-http.mjs";
 import { gatewayMessages } from "@/i18n/en/management-status.mjs";
 import { createGatewayService } from "@/lib/gateway-service.mjs";
 import { createWorkbenchPair } from "@/lib/workbench-pair.mjs";
+import { discoverSshHostKey } from "../../../../scripts/gateway-ssh.mjs";
 import {
   isLoopbackRequest,
   personalGatewayEnabled,
@@ -27,7 +28,12 @@ async function handle(request: Request) {
     request,
     (server.personalGateway ??= createGatewayService(undefined, undefined, {
       pairPreflight: true,
-      pairFactory: (options) => createWorkbenchPair({ ...options, allowMixedExits: true, allowAllPairMethods: true }),
+      discoverHostKey: discoverSshHostKey,
+      pairFactory: (options) => createWorkbenchPair({
+        ...options, allowMixedExits: true, allowAllPairMethods: true, allowAdoptionRelay: true,
+        allowExitReplacementReview: true,
+        allowMemberReplacement: true,
+      }),
       ubuntuReinstall: true,
       scopedAdministration: true,
     })),

@@ -1,0 +1,17 @@
+.segments {
+  display: flex;
+  inline-size: min(100%, 15rem);
+  gap: 4px;
+  margin-block-start: 6px;
+}
+
+.segments > span {
+  flex: 1 1 0;
+  block-size: 4px;
+  border-radius: 4px;
+  background: var(--border, var(--theme-elevation-200));
+}
+
+.segments > [data-filled="true"] {
+  background: var(--signal, #ef3038);
+}

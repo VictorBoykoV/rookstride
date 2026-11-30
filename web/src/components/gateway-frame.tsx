@@ -38,6 +38,12 @@ export function focusWorkspaceStep(heading: HTMLElement | null | undefined) {
   }
 }
 
+export function showWorkspaceDetails(heading: HTMLElement | null) {
+  if (!heading) return;
+  heading.focus({ preventScroll: true });
+  heading.scrollIntoView({ block: "start" });
+}
+
 export function GatewayFrame({
   children,
   personal,

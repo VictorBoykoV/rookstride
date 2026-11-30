@@ -1,20 +1,27 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { validLogin, validVpnPassword } from "@/lib/gateway-input.mjs";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { gatewayMessage } from "@/lib/gateway-messages";
 import type { manage } from "@/i18n/en/manage";
 import styles from "./server-setup.module.css";
+import { AccountActions, AccountTable, ConnectionProfileAction, ProfileActions } from "./guided-workspace";
+import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
 
 type Roster = { owner: string; guests: string[]; revision: string };
 type Props = {
   busy: boolean;
   post: (payload: Record<string, unknown>) => Promise<Response>;
-  perform: (task: () => Promise<void>) => Promise<void>;
+  perform: (task: () => Promise<void>, onError?: (message: string) => void) => Promise<void>;
   download: (login: string) => void;
+  addToBundle?: (login: string) => void;
   practice?: boolean;
+  guided?: boolean;
+  visible?: boolean;
+  connectOnly?: boolean;
+  connectGuide?: string;
 };
 
 function readRoster(
@@ -62,12 +69,18 @@ export function ServerGuests({
   post,
   perform,
   download,
+  addToBundle,
   practice = false,
+  guided = false,
+  visible = true,
+  connectOnly = false,
+  connectGuide,
 }: Props) {
   const copy = useMessages("manage");
   const text = copy.guests;
   const example = copy.practice;
   const [roster, setRoster] = useState<Roster | null>(null);
+  const [rosterRequested, setRosterRequested] = useState(false);
   const [review, setReview] = useState<{
     action: "rotate" | "revoke";
     login: string;
@@ -80,6 +93,24 @@ export function ServerGuests({
     const result = await jsonResult(await post({ action: "guests" }), copy);
     setRoster(readRoster(result, text));
   }
+
+  function load() {
+    void perform(async () => {
+      setNotice("");
+      setRoster(null);
+      await refresh();
+    }, connectOnly ? () => setNotice(copy.workspace.profileLoadFailed) : undefined)
+      .then(() => setRosterRequested(true));
+  }
+
+  const requestedRoster = useRef(false);
+  const requestInitialRoster = useEffectEvent(load);
+  useEffect(() => {
+    if (guided && visible && !busy && !requestedRoster.current) {
+      requestedRoster.current = true;
+      requestInitialRoster();
+    }
+  }, [guided, visible, busy]);
 
   async function change(payload: Record<string, unknown>, success: string) {
     if (!roster) return;
@@ -96,6 +127,7 @@ export function ServerGuests({
           : success,
       );
     } catch (error) {
+      if (error instanceof WorkerQueueCancelled) throw error;
       const reason =
         error instanceof Error && error.name !== "TypeError"
           ? error.message
@@ -164,178 +196,195 @@ export function ServerGuests({
     });
   }
 
+  const addAccountForm = (
+    <form method="post" onSubmit={grant} autoComplete="off">
+      {!guided && <h4>{text.add}</h4>}
+      <fieldset disabled={busy}>
+        <label>
+          {practice ? example.guestUsername : text.username}
+          <input
+            name="login"
+            required
+            maxLength={64}
+            spellCheck={false}
+            autoCapitalize="none"
+          />
+        </label>
+        {!practice && (
+          <>
+            <label>
+              {text.password}
+              <input
+                name="vpnPassword"
+                type="password"
+                required
+                maxLength={127}
+                autoComplete="off"
+                aria-describedby="guest-password-help"
+              />
+            </label>
+            <p id="guest-password-help" className={styles.hint}>
+              {text.passwordHint}
+            </p>
+          </>
+        )}
+        <button className="button secondary" type="submit">
+          {text.create}
+        </button>
+      </fieldset>
+      <WorkerQueueStatus actions={["grant"]} />
+    </form>
+  );
+
+  function guestActions(login: string) {
+    return (
+      review?.login === login && review.action === "revoke" ? (
+        <>
+          <p>{formatMessage(text.confirmFor, { login })}</p>
+          <div className="button-row">
+            <button
+              type="button"
+              className="button secondary"
+              disabled={busy}
+              onClick={() => {
+                void perform(async () => {
+                  setNotice("");
+                  await change(
+                    { action: "revoke", login, confirmed: true },
+                    formatMessage(text.revoked, { login }),
+                  );
+                });
+              }}
+            >
+              {text.confirm}
+            </button>
+            <button
+              type="button"
+              className="button quiet"
+              disabled={busy}
+              onClick={() => setReview(null)}
+            >
+              {text.keep}
+            </button>
+          </div>
+        </>
+      ) : review?.login === login && review.action === "rotate" ? (
+        <form
+          method="post"
+          onSubmit={(event) => rotate(event, login)}
+          autoComplete="off"
+        >
+          <p>{formatMessage(text.rotateFor, { login })}</p>
+          <fieldset disabled={busy}>
+            {!practice && (
+              <label>
+                {text.newPassword}
+                <input
+                  name="vpnPassword"
+                  type="password"
+                  required
+                  maxLength={127}
+                  autoComplete="new-password"
+                />
+              </label>
+            )}
+            <div className="button-row">
+              <button className="button secondary" type="submit">
+                {practice
+                  ? example.changePassword
+                  : text.confirmRotation}
+              </button>
+              <button
+                className="button quiet"
+                type="button"
+                onClick={() => setReview(null)}
+              >
+                {text.keep}
+              </button>
+            </div>
+          </fieldset>
+        </form>
+      ) : (
+        <ProfileActions login={login} disabled={busy} download={() => download(login)} addToBundle={addToBundle && (() => addToBundle(login))}
+          label={practice ? example.download : undefined}
+          accessibleLabel={practice ? formatMessage(example.downloadFor, { login }) : undefined}>
+          <button
+            type="button"
+            className="button quiet"
+            aria-label={formatMessage(text.rotateFor, { login })}
+            disabled={busy}
+            onClick={() => setReview({ action: "rotate", login })}
+          >
+            {text.rotate}
+          </button>
+          <button
+            type="button"
+            className="button quiet"
+            aria-label={formatMessage(text.revokeFor, { login })}
+            disabled={busy}
+            onClick={() => setReview({ action: "revoke", login })}
+          >
+            {text.revoke}
+          </button>
+        </ProfileActions>
+      )
+    );
+  }
+
+  if (connectOnly) return (
+    <>
+      <ConnectionProfileAction owner={roster?.owner} busy={busy} download={download} connectGuide={connectGuide} />
+      {notice && <p className={styles.notice} role="status">{notice}</p>}
+      {!roster && !busy && rosterRequested && (
+        <button type="button" className="button secondary" onClick={load}>{copy.workspace.retryProfile}</button>
+      )}
+      <WorkerQueueStatus actions={["guests", "profile"]} />
+    </>
+  );
+
   return (
-    <section className={styles.guests} aria-labelledby="guest-access-title">
+    <section className={guided ? styles.managementPanel : styles.guests} aria-labelledby="guest-access-title">
       <h3 id="guest-access-title" tabIndex={-1}>
-        {text.title}
+        {guided ? copy.workspace.areas.accounts : text.title}
       </h3>
       <p>{text.intro}</p>
-      <button
+      {guided ? <AccountActions ready={Boolean(roster)} busy={busy} load={load} loadLabel={roster ? undefined : text.load} connectGuide={connectGuide}>
+        {addAccountForm}
+      </AccountActions> : <button
         type="button"
         className="button secondary"
         disabled={busy}
-        onClick={() => {
-          void perform(async () => {
-            setNotice("");
-            setRoster(null);
-            await refresh();
-          });
-        }}
+        onClick={load}
       >
         {roster ? text.refresh : text.load}
-      </button>
+      </button>}
+      <WorkerQueueStatus actions={["guests"]} />
       {roster && (
         <>
-          <p className={styles.owner}>
-            {text.owner} <strong dir="auto">{roster.owner}</strong>
-          </p>
-          {roster.guests.length ? (
-            <ul className={styles.guestList}>
-              {roster.guests.map((login) => (
-                <li key={login}>
-                  <strong dir="auto">{login}</strong>
-                  {review?.login === login && review.action === "revoke" ? (
-                    <>
-                      <p>{formatMessage(text.confirmFor, { login })}</p>
-                      <div className="button-row">
-                        <button
-                          type="button"
-                          className="button secondary"
-                          disabled={busy}
-                          onClick={() => {
-                            void perform(async () => {
-                              setNotice("");
-                              await change(
-                                { action: "revoke", login, confirmed: true },
-                                formatMessage(text.revoked, { login }),
-                              );
-                            });
-                          }}
-                        >
-                          {text.confirm}
-                        </button>
-                        <button
-                          type="button"
-                          className="button quiet"
-                          disabled={busy}
-                          onClick={() => setReview(null)}
-                        >
-                          {text.keep}
-                        </button>
-                      </div>
-                    </>
-                  ) : review?.login === login && review.action === "rotate" ? (
-                    <form
-                      method="post"
-                      onSubmit={(event) => rotate(event, login)}
-                      autoComplete="off"
-                    >
-                      <p>{formatMessage(text.rotateFor, { login })}</p>
-                      <fieldset disabled={busy}>
-                        {!practice && (
-                          <label>
-                            {text.newPassword}
-                            <input
-                              name="vpnPassword"
-                              type="password"
-                              required
-                              maxLength={127}
-                              autoComplete="new-password"
-                            />
-                          </label>
-                        )}
-                        <div className="button-row">
-                          <button className="button secondary" type="submit">
-                            {practice
-                              ? example.changePassword
-                              : text.confirmRotation}
-                          </button>
-                          <button
-                            className="button quiet"
-                            type="button"
-                            onClick={() => setReview(null)}
-                          >
-                            {text.keep}
-                          </button>
-                        </div>
-                      </fieldset>
-                    </form>
-                  ) : (
-                    <div className="button-row">
-                      <button
-                        type="button"
-                        className="button quiet"
-                        aria-label={formatMessage(text.rotateFor, { login })}
-                        disabled={busy}
-                        onClick={() => setReview({ action: "rotate", login })}
-                      >
-                        {text.rotate}
-                      </button>
-                      <button
-                        type="button"
-                        className="button secondary"
-                        aria-label={formatMessage(
-                          practice ? example.downloadFor : text.downloadFor,
-                          { login },
-                        )}
-                        disabled={busy}
-                        onClick={() => download(login)}
-                      >
-                        {practice ? example.download : text.download}
-                      </button>
-                      <button
-                        type="button"
-                        className="button quiet"
-                        aria-label={formatMessage(text.revokeFor, { login })}
-                        disabled={busy}
-                        onClick={() => setReview({ action: "revoke", login })}
-                      >
-                        {text.revoke}
-                      </button>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
+          {guided ? (
+            <AccountTable owner={roster.owner} users={roster.guests} actions={(login) =>
+              login === roster.owner ? <ProfileActions login={login} disabled={busy} download={() => download(login)}
+                addToBundle={addToBundle && (() => addToBundle(login))} />
+                : guestActions(login)
+            } />
           ) : (
-            <p>{text.onlyOwner}</p>
+            <>
+              <p className={styles.owner}>{text.owner} <strong dir="auto">{roster.owner}</strong></p>
+              {roster.guests.length ? (
+                <ul className={styles.guestList}>
+                  {roster.guests.map((login) => (
+                    <li key={login}>
+                      <strong dir="auto">{login}</strong>
+                      {guestActions(login)}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p>{text.onlyOwner}</p>}
+            </>
           )}
-          <form method="post" onSubmit={grant} autoComplete="off">
-            <h4>{text.add}</h4>
-            <fieldset disabled={busy}>
-              <label>
-                {practice ? example.guestUsername : text.username}
-                <input
-                  name="login"
-                  required
-                  maxLength={64}
-                  spellCheck={false}
-                  autoCapitalize="none"
-                />
-              </label>
-              {!practice && (
-                <>
-                  <label>
-                    {text.password}
-                    <input
-                      name="vpnPassword"
-                      type="password"
-                      required
-                      maxLength={127}
-                      autoComplete="off"
-                      aria-describedby="guest-password-help"
-                    />
-                  </label>
-                  <p id="guest-password-help" className={styles.hint}>
-                    {text.passwordHint}
-                  </p>
-                </>
-              )}
-              <button className="button secondary" type="submit">
-                {text.create}
-              </button>
-            </fieldset>
-          </form>
+          <WorkerQueueStatus actions={["revoke", "rotate"]} />
+          <WorkerQueueStatus actions={["profile"]} intent="guest" />
+          {!guided && addAccountForm}
         </>
       )}
       <p role="status" className={styles.notice}>

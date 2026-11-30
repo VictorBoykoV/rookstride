@@ -45,7 +45,8 @@ export function RookJourney() {
               aria-pressed={mode === value}
               onClick={() => setMode(value)}
             >
-              {guide.modes[value]}
+              <strong>{guide.modes[value].name}</strong>
+              <span>{guide.modes[value].servers}</span>
             </button>
           ))}
         </div>

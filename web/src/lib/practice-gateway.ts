@@ -1,5 +1,7 @@
 import {
   filterPresets,
+  isMixedPairEntry,
+  isMixedPairExit,
   readUbuntuRecovery,
   singleProtocolCatalog,
   ubuntuEraseConfirmation,
@@ -67,7 +69,7 @@ export function practiceProfile(method: Method, login: string) {
 
 // A tab owns its sample state. This adapter has no access to a network
 // transport, gateway credentials, real destinations, or browser storage.
-export function createPracticeGateway(now = Date.now) {
+export function createPracticeGateway(now = Date.now, reopen = false) {
   let inspection: State | null = null;
   let gateway: Gateway | null = null;
   let job: Job | null = null;
@@ -165,6 +167,10 @@ export function createPracticeGateway(now = Date.now) {
       if (example.state === "unreachable") return fail("inspectionUnavailable");
       if (example.state === "blocked") return fail("identityMismatch");
       inspection = example.state === "example-ready" ? "ready" : "occupied";
+      if (reopen && inspection === "ready") {
+        gateway = { method: "awg", owner: "demo-owner", guests: ["family"] };
+        revision = crypto.randomUUID();
+      }
       return status();
     }
     if (action === "status" || action === "protocolStatus") return status();
@@ -344,7 +350,14 @@ export function createPracticeGateway(now = Date.now) {
           available: true,
           upload: 125390,
           download: 2063110,
-          ...(action === "usage" ? { sessions: 2 } : {
+          ...(payload.byAccount === true && { accounts: [{ login: gateway.owner, upload: 125390, download: 2063110 }] }),
+          ...(action === "usage" ? {
+            sessions: 2,
+            ...(payload.byAccount === true && {
+              monthly: { month: new Date().toISOString().slice(0, 7),
+                accounts: [{ login: gateway.owner, upload: 4389210, download: 72208915 }] },
+            }),
+          } : {
             kind: traffic ? "traffic" : method === "awg" ? "handshake" : "sessions",
             scope: method === "awg" ? "interface" : method === "openvpn" ? "active-sessions" : "daemon",
             profiles: traffic ? null : 2,
@@ -384,4 +397,107 @@ export function createPracticeGateway(now = Date.now) {
 
 function fail(messageKey: string) {
   return Response.json({ messageKey }, { status: 409 });
+}
+
+export const practicePairServers = {
+  entry: connection,
+  exit: { ...connection, address: "198.51.100.20", fingerprint: "SHA256:" + "B".repeat(43) },
+};
+
+export function createPracticePair(now = Date.now) {
+  const token = "p".repeat(43);
+  const approval = "r".repeat(32);
+  const removal = "x".repeat(32);
+  const stages = ["preflight", "exit-bootstrap", "exit-dns", "entry-bootstrap", "exit-configure",
+    "entry-configure", "verify", "activate", "health"];
+  let state: "checked" | "reviewed" | "installing" | "installed" | "removed" | undefined;
+  let started = 0;
+  let owner = "demo-owner";
+  let entry: "awg" | Exclude<Method, "awg"> = "awg";
+  let exit: "awg" | Exclude<Method, "awg"> = "awg";
+  const users = new Set<string>();
+  let revision = 0;
+  let removalReviewed = false;
+  const nodes = {
+    entry: { address: practicePairServers.entry.address, os: "Ubuntu 24.04" },
+    exit: { address: practicePairServers.exit.address, os: "Ubuntu 24.04" },
+  };
+  const roster = () => Response.json({
+    owner, users: [owner, ...users], revision: revision.toString(16).padStart(64, "0"),
+    entryHealthy: true, exitHealthy: true, dnsHealthy: true,
+  });
+
+  function request(payload: Record<string, unknown>, session?: string): Response {
+    if (payload.action === "pairInspect") {
+      if (state) return fail("operationBusy");
+      for (const role of ["entry", "exit"] as const) {
+        const candidate = payload[role] as { address?: string } | null;
+        if (candidate?.address !== nodes[role].address) return fail("invalidServerDetails");
+      }
+      state = "checked";
+      return Response.json({
+        session: token,
+        entry: { state: "ready", os: nodes.entry.os },
+        exit: { state: "ready", os: nodes.exit.os },
+      });
+    }
+    if (!state || session !== token) return Response.json({}, { status: 401 });
+    if (payload.action === "pairClose" && state !== "installing") {
+      state = undefined;
+      users.clear();
+      removalReviewed = false;
+      return new Response(null, { status: 204 });
+    }
+    if (payload.action === "pairStatus") {
+      const index = Math.max(0, Math.floor((now() - started) / 1000));
+      if (state === "installing" && index >= stages.length) state = "installed";
+      return Response.json({ state, ...(state === "installing" && { stage: stages[index] }) });
+    }
+    if (state === "checked" && payload.action === "pairReview" && validLogin(payload.login)) {
+      owner = payload.login as string;
+      entry = isMixedPairEntry(payload.entryProtocol) ? payload.entryProtocol : "awg";
+      exit = isMixedPairExit(payload.exitProtocol) ? payload.exitProtocol : "awg";
+      state = "reviewed";
+      return Response.json({
+        session: token, approval, state,
+        pair: { ...nodes, login: owner, ...(entry !== "awg" && { entryProtocol: entry }),
+          ...(exit !== "awg" && { exitProtocol: exit }) },
+      });
+    }
+    if (state === "reviewed" && payload.action === "pairApply" &&
+        payload.review === approval && payload.confirmed === true) {
+      started = now();
+      state = "installing";
+      return Response.json({ state, stage: stages[0] });
+    }
+    if (state !== "installed") return fail("verifiedSessionRequired");
+    if (payload.action === "pairManage") return roster();
+    if (payload.action === "pairAccount" && payload.confirmed === true &&
+        payload.revision === revision.toString(16).padStart(64, "0") &&
+        typeof payload.login === "string" && validLogin(payload.login) && payload.login !== owner) {
+      if (payload.operation === "grant") users.add(payload.login);
+      else if (payload.operation === "revoke") users.delete(payload.login);
+      else return fail("invalidMaintenanceDetails");
+      revision++;
+      removalReviewed = false;
+      return roster();
+    }
+    if (payload.action === "pairProfile") {
+      const login = payload.login ?? owner;
+      if (typeof login !== "string" || (login !== owner && !users.has(login))) return fail("invalidProfile");
+      return new Response(practiceProfile(entry, login), { headers: { "Content-Type": "application/octet-stream" } });
+    }
+    if (payload.action === "pairRemoveReview") {
+      removalReviewed = true;
+      return Response.json({ review: removal });
+    }
+    if (payload.action === "pairRemoveApply" && removalReviewed &&
+        payload.confirmation === "DELETE PAIR" && payload.review === removal) {
+      state = "removed";
+      return Response.json({ state });
+    }
+    return fail("invalidRequest");
+  }
+
+  return { request };
 }

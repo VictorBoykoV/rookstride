@@ -203,6 +203,7 @@ const defaultRuntime = {
   reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement,
   changePairAccount, reviewPairRemoval, removePair, capturePairRecovery, rehearsePairRecovery,
 };
+const ownedManagementKinds = new Set(["pair-export", "pair-account", "pair-backup", "pair-rehearse"]);
 const rebuildTools = new Set([
   "pair_rebuild_status", "review_pair_rebuild", "apply_pair_rebuild_review",
   "review_pair_rebuild_erase", "apply_pair_rebuild_erase",
@@ -221,7 +222,7 @@ export function createPairOperatorMcp(
   targets,
   approvals,
   runtime = defaultRuntime,
-  { rebuild, approvalKey, rebuildStatus = rebuild?.journalStatus } = {},
+  { rebuild, approvalKey, rebuildStatus = rebuild?.journalStatus, allowAdoptionRelay = false } = {},
 ) {
   const server = new McpServer({
     name: "rookstride-operator-pair",
@@ -231,6 +232,7 @@ export function createPairOperatorMcp(
   let pending;
   let inspected;
   let deployed;
+  let adoptedReview;
   let deployment;
   let rebuildJob;
   let busy = false;
@@ -366,6 +368,7 @@ export function createPairOperatorMcp(
         if (result?.operation !== job.operation || rebuildStatus()?.restored?.operation !== job.operation)
           throw new Error("Unverified rebuild result.");
         deployed = undefined;
+        adoptedReview = undefined;
         deployment = undefined;
         job.state = "restored";
       } catch {
@@ -405,7 +408,11 @@ export function createPairOperatorMcp(
     );
     applied.set(id, { kind, result: () => result });
 
-    const options = { ...targets, review: plan.review };
+    const options = {
+      ...targets,
+      review: plan.review,
+      ...(plan.review === adoptedReview && ownedManagementKinds.has(kind) && { allowSshRelay: true }),
+    };
     const needsPassword = plan.review.entryProtocol === "ikev2" &&
       (kind === "pair-install" || kind === "pair-account" && plan.account.operation === "grant");
     if (needsPassword && !validVpnPassword(approval.vpnPassword))
@@ -465,6 +472,7 @@ export function createPairOperatorMcp(
           const report = await runtime.removePair({ ...options, removal: plan.removal });
           if (report?.state !== "removed") throw new Error("Invalid removal receipt");
           deployed = undefined;
+          adoptedReview = undefined;
           job.state = "removed";
           return;
         }
@@ -481,6 +489,7 @@ export function createPairOperatorMcp(
         )
           throw new Error("Invalid deployment receipt");
         deployed = plan.review;
+        adoptedReview = undefined;
         job.state = "installed";
       } catch (error) {
         job.state = "failed";
@@ -497,17 +506,21 @@ export function createPairOperatorMcp(
 
   register(
     "open_pair",
-    "Reopen the existing owned Double VPN using both configured SSH pins.",
+    "Reopen the existing owned Double VPN using both configured SSH pins." +
+      (allowAdoptionRelay ? " An unreachable node may be reached through its configured peer." : ""),
     noInput,
     readOnly,
     async () => {
       if (deployment?.state === "running" || pending && Date.now() < pending.expiresAt)
         return failed("Wait for the current operation or cancel its review before opening the pair.");
-      const review = configuredReview(await runtime.adoptPair(targets));
+      const review = configuredReview(await runtime.adoptPair({
+        ...targets, ...(allowAdoptionRelay && { allowSshRelay: true }),
+      }));
       if (!review)
         return failed("The existing pair does not match both configured roles.");
       inspected = undefined;
       deployed = review;
+      adoptedReview = allowAdoptionRelay ? review : undefined;
       deployment = { state: "installed", stage: "health", ...(review.entryProtocol && { entryProtocol: review.entryProtocol }), ...(review.exitProtocol && { exitProtocol: review.exitProtocol }) };
       return response({ ...deployment });
     },
@@ -519,7 +532,9 @@ export function createPairOperatorMcp(
     readOnly,
     async () => {
       if (!deployed || deployment?.state !== "installed") return failed("Open the installed Double VPN first.");
-      return response(await runtime.readPairManagement({ ...targets, review: deployed }));
+      return response(await runtime.readPairManagement({
+        ...targets, review: deployed, ...(deployed === adoptedReview && { allowSshRelay: true }),
+      }));
     },
   );
   register(

@@ -124,6 +124,18 @@ Android-compatible owner backup. Keep its passphrase separately. **Check
 recovery archive** rehearses the file against both matching roles. Select or
 drop the `.rookrec` file, or paste the encrypted code shown after an export.
 
+**Replace a Double VPN server** uses a third pinned VPS for a native
+AmneziaWG entry with an AmneziaWG or VLESS TCP/REALITY exit on the current
+recipe. A new exit retains existing entry profiles. A new
+entry at a different address requires its updated profile. Test the client
+before accepting the change or restore the original route while its server
+is still available. Finish the move in the same browser session.
+
+A saved server record contains the SSH endpoint and trusted host key
+fingerprint. To manage an existing gateway, import the record and sign in
+with the VPS root password. Load the account list to export guest profiles,
+add a user or revoke access. Keep the SSH password separate from the record.
+
 The local operator can review a rebuild of both supported Ubuntu disks and
 restore the same pair with `scripts/pair-rebuild.mjs`. Run it as an unprivileged
 user with Node 24.22.1 or newer. Use an empty owner-only journal directory and
@@ -239,8 +251,9 @@ deployment test or qualification of all four installed agent clients.
 
 ### Operate one real VPS with a local assistant
 
-On macOS or Linux, use `scripts/mcp-gateway.mjs` as a second, separately named
-stdio server. Set its `ROOKSTRIDE_MCP_TARGET_FILE` environment variable to an
+On macOS or Linux, use `scripts/mcp-gateway.mjs` as the local operator stdio
+server. [Assistant setup](https://rookstride.com/agents) offers Single and
+Double VPN configurations. Set `ROOKSTRIDE_MCP_TARGET_FILE` to an
 absolute path on your computer. Create that private file outside Git with
 permission `0600` and these fields.
 
@@ -284,7 +297,8 @@ it at the hidden terminal prompt.
 
 The assistant can call `apply_install` and track the result with
 `install_status`. Use `read_gateway` for accounts, Ubuntu eligibility, IKEv2
-health, or an installed method's supported usage and DNS settings. Use `review_change` and `apply_change`
+health, native VPN administrator counts, and supported usage and DNS settings.
+Use `review_change` and `apply_change`
 for managed removal, account creation or revocation, saving a profile, or
 changing IKEv2 guest passwords and DNS presets. Native DNS filtering also
 accepts separately approved protection pause and resume. Profile exports are saved in a

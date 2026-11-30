@@ -43,7 +43,21 @@ export default buildConfig({
       throw new Error("Email delivery is disabled in the local preview.");
     },
   }),
-  admin: { user: "users", importMap: { baseDir: path.resolve("src") } },
+  admin: {
+    user: "users",
+    importMap: { baseDir: path.resolve("src") },
+    components: {
+      afterNavLinks: ["/components/admin-operations#OperationsNav"],
+      views: {
+        operations: {
+          Component: "/components/admin-operations#Operations",
+          path: "/operations",
+          exact: true,
+          meta: { title: "Operations" },
+        },
+      },
+    },
+  },
   db: sqliteAdapter({
     client: { url: `file:${path.join(dataDir, "cms.sqlite")}` },
     push: hosted ? false : undefined,

@@ -1,6 +1,7 @@
 """Fixed remote actions for one Rookstride IKEv2 gateway. JSON on stdin/stdout."""
 import base64
 import contextlib
+import datetime
 import fcntl
 import gzip
 import hashlib
@@ -14,6 +15,7 @@ import platform
 import re
 import shutil
 import signal
+import sqlite3
 import ssl
 import stat
 import subprocess
@@ -34,7 +36,7 @@ PAIR_RELEASE = Path("/opt/rookstride-pair")
 PAIR_RECIPE_FOLDERS = ("server", "twohop", "gateway", "single")
 MAX_PAIR_RECIPE_BYTES = 8 * 1024 * 1024
 MAX_PAIR_SNAPSHOT_BYTES = 1572864 + 4096
-PAIR_RECIPE_DIGEST = "445261dd249dade8e65665df9fff4abf3facfa2a41f038ae427244a1b6c62691"
+PAIR_RECIPE_DIGEST = "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780"
 PAIR_UBUNTU_FIELDS = {"pair", "role", "operation"}
 PAIR_ENTRY_PORTS = {
     "awg": 51820, "ikev2": 500, "openvpn": 1194, "xray": 443, "xhttp": 443,
@@ -53,16 +55,16 @@ EXPORTED_CA = Path("/root/single-vps-vpn/ca.pem")
 CONFIG = Path("/etc/ipsec.conf")
 UNITS = ("strongswan-starter", "unbound", "adguardhome", "single-vps-vpn-dns-address", "single-vps-vpn-firewall")
 PINNED = {
-    "gateway/scripts/install.sh": "944705d65be9808b403636ad7b9e10d79f82fbe0aba34e1c8d445db089a7c062",
+    "gateway/scripts/install.sh": "4da63065224e207a072bc553c5b6eb3090ea7bf81396ec90ca2756c9c6450970",
     "gateway/scripts/prepare-adguard.py": "12b9338af018a3dcee66c1a664d4ce2b0c0b0c570ef9ab619fb7699df213987d",
     "gateway/scripts/public-artifact-cache.py": "3d83248a4f6ef3bedfaca63771950c7a96a9967cfcf88b142dd399570ab28226",
     "gateway/scripts/render-adguard-config.py": "d9e1e9dbd24e23f78de51228524eb0f647f2ab660315673230f9f7fcb6ec4742",
     "gateway/scripts/ubuntu_support.py": "eb5762e73f0b7b6c52c918bbd932a977b25b6c761f67eaffe2a408393dcf3a61",
     "gateway/scripts/validate-inputs.py": "0b180453f0afae20f42da1f83e84c1b713dbc8f8bdae8a78e7f2d1b75e14baeb",
     "gateway/scripts/verify.sh": "1e26c5a871d35ce1fe912d6f4c6d8c7707416b2f0dd1508e9192d86ce45e7f93",
-    "gateway/scripts/vpn-firewall": "7b4a1e9808ecb96f4f3f8590112267b958e35036b4edefe596e1a4aa44c0ea26",
+    "gateway/scripts/vpn-firewall": "ca4cb96fc1a2922346b26d3dc66ad98520400a00e5f8f5b455e01b8922d64151",
     "gateway/systemd/adguardhome.service": "58e72d92bc6a8c5ebf913e1aec28e8f1bb3e8eeb6f47a9f908b8f32338153eb5",
-    "gateway/systemd/single-vps-vpn-firewall.service": "a312e0a4c8ea301074845110c57ed67d91513fa44542370c1299d6025ce41b0e",
+    "gateway/systemd/single-vps-vpn-firewall.service": "97386c4fe4b91f98e9037fa1ba42c4365e81d9b7f925531413991ad94591c85c",
     "gateway/templates/AdGuardHome.yaml": "37238a1d084a93e8cb85946845fd005f6db625ee3d83337ce0d3f6c1c2d4f68e",
     "server/ike_packages.py": "35b8b1553156c0c0ed07c6d21dafb4d5236709a2447daae05a6ec12ca92be11e",
     "server/rookstride/passwords.py": "40fb1a3aa397382f9bfe9f0594bbf278ba75628070c9b97233d44f9752e92236",
@@ -79,7 +81,7 @@ GUEST_PINNED = {
 LIFECYCLE_PINNED = {
     "reinstall/run.py": "7e79642236e788e7d795ab4b19163e7ba7e9e4f30aa2b2c2fd83348fc578862b",
     "server/ike_packages.py": PINNED["server/ike_packages.py"],
-    "server/reset.py": "85cb0f5f5d27488d2d08ce6d7bf2b37cb240a584699dad5b0ad00755e91937ac",
+    "server/reset.py": "21de6ae749f9029a035d8f40c4522a3e42723efae420494c53d9a57bc3311722",
     "single/access.py": "2759c77190470ec8a6167ae58934218a9bebf3db69ba65b098d78b9e8a14cef8",
     "single/model.py": "2af18d0133cc24a73d2f83dec1f1e4cea69d4f0050f182fcb0a16ddfedcfde44",
     "single/user_updates.py": "6c9df75636df77b2ae0a05d075df274bf9c18a306ea9b2e873a5b50c5e274000",
@@ -87,7 +89,7 @@ LIFECYCLE_PINNED = {
 REINSTALL_BUNDLE_DIGEST = "3eef510612fc83574cb79ebd4fb76f1a383a4a66cd66f21cd5c1d9b68343489b"
 REINSTALL_STATE = Path("/var/lib/rookstride-reinstall")
 REINSTALL_RESULT = Path("/etc/rookstride-reinstall-result.json")
-SINGLE_BUNDLE_DIGEST = "b2c65791f0c6173bb6c058a87ba85b94a71c220cff0e6dc58b348d4f8cd71e7e"
+SINGLE_BUNDLE_DIGEST = "d4df95b0ce4c68443d68f20f9739d67083c297ea8c2085783121d0a991bd7cc1"
 SINGLE_STATE = Path("/var/lib/rookstride-single")
 SINGLE_METHODS = ("awg", "xray", "openvpn", "xhttp", "hysteria2", "outline", "shadowsocks", "trusttunnel", "naive")
 # Limit the Android recipe to files and services created by this browser installer.
@@ -120,10 +122,15 @@ POOL_NETWORKS = tuple(map(ipaddress.ip_network, ("10.252.0.0/24", "10.254.0.1/32
 # Match the client pool, bridge subnet and test source in server/pair.py's
 # native-v2 plan. Applying the pair also requires its own recipe preflight.
 PAIR_NETWORKS = tuple(map(ipaddress.ip_network, ("10.66.0.0/24", "10.253.0.0/30", "10.249.255.254/32")))
+SINGLE_NETWORKS = tuple(map(ipaddress.ip_network, (
+    "10.67.0.0/24", "10.68.0.0/24", "10.255.253.1/32", "fd42:670::/64", "fd42:680::/64",
+)))
 MAX_REQUEST = 256 * 1024
 MAX_REINSTALL_REQUEST = 640 * 1024
 MAX_RUNTIME_ARCHIVE = 16 * 1024 * 1024
 MAX_RUNTIME_COMPONENT = 96 * 1024 * 1024
+# Ubuntu provider image with an idle Docker 29 iptables-nft bridge.
+STOCK_DOCKER_FIREWALL_SHA256 = "20c9408a2bcf97f1d0afb761558374f9c4ef5076a4f305bdc4e9bc5459d8c3b3"
 RUNTIME_FILES = {
     "rook-routes": ("bytes", "sha256"),
     "libcronet.so": ("library_bytes", "library_sha256"),
@@ -233,9 +240,14 @@ def stage_files(tree, files):
         dest.chmod(0o700 if name.endswith(".sh") else 0o600)
 
 
-def reserved_socket_or_application(rows, ssh_port):
+def reserved_socket_or_application(rows, ssh_port, private_dns=(), native_listeners=None):
     # ss -H -lntup gives protocol, state, queues, local, peer, process names.
     found_ssh = False
+    proxy_owners = {name for allowed in (native_listeners or {}).values() for name in allowed} & {
+        "xray", "rook-routes", "trusttunnel_end", "trusttunnel_endpoint",
+    }
+    if proxy_owners & {"trusttunnel_end", "trusttunnel_endpoint"}:
+        proxy_owners.add("rook-routes")  # TrustTunnel uses this loopback forwarder.
     for row in rows.splitlines():
         columns = row.split(None, 6)
         if len(columns) < 7:
@@ -248,6 +260,16 @@ def reserved_socket_or_application(rows, ssh_port):
         if proto == "tcp" and port == ssh_port and owners <= {"sshd", "systemd"}:
             found_ssh = True
             continue
+        if (proto, host, port) in private_dns and owners == {"AdGuardHome"}:
+            continue
+        if native_listeners is not None:
+            # The IKE listener, IKE DNS and Unbound endpoints are reserved even
+            # when a verified sibling owns the conflicting socket.
+            ike_port = (proto == "udp" and port in {"500", "4500"}) or port in {"53", "5353", "3000"}
+            owned_listener = native_listeners.get((proto, port), set())
+            local_proxy = host in {"127.0.0.1", "::1"} and owners <= proxy_owners
+            if not ike_port and (owners <= owned_listener or local_proxy):
+                continue
         if port == "53" and host in {"127.0.0.53", "127.0.0.54"} and owners <= {"systemd-resolve", "systemd-resolved"}:
             continue
         if proto == "udp" and port == "5353" and host in {"0.0.0.0", "::", "*"} and owners <= {"systemd-resolve", "systemd-resolved"}:
@@ -271,11 +293,51 @@ def conflicting_route(routes, pools=POOL_NETWORKS):
     return False
 
 
-def has_conflicting_files():
+def unstarted_reinstall_review_storage():
+    try:
+        require_secure_directory(REINSTALL_STATE)
+        if REINSTALL_STATE.lstat().st_mode & 0o077:
+            return False
+        for path in REINSTALL_STATE.iterdir():
+            if path.name == "plan.json":
+                plan = private_reinstall_plan()
+                if (not isinstance(plan, dict)
+                        or set(plan) != {"version", "job", "scope", "token", "fingerprint", "expires"}
+                        or plan["version"] not in SUPPORTED_LTS or not is_hex_id(plan["job"], 32)
+                        or not is_hex_id(plan["token"], 64) or not isinstance(plan["scope"], dict)
+                        or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", plan["fingerprint"])
+                        or type(plan["expires"]) not in (int, float)):
+                    return False
+                continue
+            if not re.fullmatch(r"planned-[a-f0-9]{32}", path.name):
+                return False
+            require_secure_directory(path)
+            if (path.lstat().st_mode & 0o077
+                    or {file.name for file in path.iterdir()} != {"ssh_host_ecdsa_key", "ssh_host_ecdsa_key.pub"}):
+                return False
+            with owned_file(path / "ssh_host_ecdsa_key", 4096, private=True), \
+                    owned_file(path / "ssh_host_ecdsa_key.pub", 4096):
+                pass
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def invalidate_unstarted_reinstall_review():
+    plan = REINSTALL_STATE / "plan.json"
+    if os.path.lexists(plan) and unstarted_reinstall_review_storage():
+        plan.unlink()
+
+
+def has_conflicting_files(allow_docker=False, allow_reinstall_review=False):
     for pattern in CONFLICTS:
+        if allow_docker and pattern == "/var/lib/docker":
+            continue
         if "*" in pattern:
             for path in Path("/").glob(pattern[1:]):
                 if path == REINSTALL_RESULT and verified_reinstall_receipt(eligible_version()):
+                    continue
+                if path == REINSTALL_STATE and allow_reinstall_review and unstarted_reinstall_review_storage():
                     continue
                 return True
         elif os.path.lexists(pattern):
@@ -314,13 +376,50 @@ def only_ssh_ban(rows, ssh_port):
     }
 
 
-def guarded_fresh(pools=POOL_NETWORKS, *, allow_ssh_ban=False):
+def docker_firewall_signature(ipv4, ipv6, nft):
+    # Compare all rules, including nft rules iptables-save may omit. Ignore
+    # volatile counter values and handle numbering. Preserve rule order.
+    def iptables_rules(text):
+        return [re.sub(r" \[\d+:\d+\]$", "", line) for line in text.splitlines()
+                if line and not line.startswith("#")]
+
+    def nft_record(row):
+        kind, item = next(iter(row.items()))
+        return kind, {key: ([{"counter": {}} if set(expr) == {"counter"} else expr for expr in value]
+                            if kind == "rule" and key == "expr" else value)
+                      for key, value in item.items() if key != "handle"}
+
+    records = sorted((nft_record(row) for row in nft),
+                     key=lambda row: (row[1]["family"], row[1].get("table", ""), row[0],
+                                      row[1].get("chain", row[1].get("name", ""))))
+    reviewed = [iptables_rules(ipv4), iptables_rules(ipv6), records]
+    return hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def idle_docker_image():
+    require_secure_directory("/var/lib/docker")
+    info = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
+    # A stopped container, volume, cached image, Swarm or another network
+    # indicates prior use. Only admit the stock, unused provider image.
+    return (
+        run([*info, "info", "--format", "{{.Containers}} {{.Images}} {{.DockerRootDir}} {{.Swarm.LocalNodeState}}"]).strip()
+        == "0 0 /var/lib/docker inactive"
+        and not run([*info, "volume", "ls", "-q"]).strip()
+        and sorted(run([*info, "network", "ls", "--format", "{{.Name}} {{.Driver}}"]).splitlines())
+        == ["bridge bridge", "host host", "none null"]
+    )
+
+
+def guarded_fresh(pools=POOL_NETWORKS, *, allow_ssh_ban=False, allow_reinstall_review=False):
     for directory in WRITABLE_PARENTS:
         require_secure_directory(directory)
-    if has_conflicting_files():
+    docker = allow_ssh_ban and os.path.lexists("/var/lib/docker")
+    if has_conflicting_files(allow_docker=docker, allow_reinstall_review=allow_reinstall_review):
         return False
     units = run(["/usr/bin/systemctl", "list-unit-files", "--type=service", "--no-legend",
                  "--no-pager", "--plain"])
+    if docker:
+        units = "\n".join(line for line in units.splitlines() if not re.match(r"^docker\.service\s", line))
     if re.search(r"^(?:strongswan|ipsec|openvpn|wg-quick|adguardhome|unbound|xray|sing-box|tailscaled|zerotier|rookstride|docker)[@.\-]",
                  units, re.I | re.M):
         return False
@@ -335,16 +434,28 @@ def guarded_fresh(pools=POOL_NETWORKS, *, allow_ssh_ban=False):
         if conflicting_route(routes, pools):
             return False
     # The installer adds its own forwarding and NAT chains. Preserve existing policy.
+    iptables = []
     for name in ("iptables-save", "ip6tables-save"):
         executable = shutil.which(name, path=SAFE_ENV["PATH"])
-        if executable and re.search(r"^(?:-A |:[\w-]+ (?:-|DROP|REJECT) )", run([executable]), re.M):
+        output = run([executable]) if executable else ""
+        iptables.append(output)
+        if not docker and re.search(r"^(?:-A |:[\w-]+ (?:-|DROP|REJECT) )", output, re.M):
             return False
     nft = shutil.which("nft", path=SAFE_ENV["PATH"])
-    if nft:
-        rules = [row for row in json.loads(run([nft, "-j", "list", "ruleset"]))["nftables"]
-                 if set(row) != {"metainfo"}]
-        if rules and not (allow_ssh_ban and only_ssh_ban(rules, ssh[3])):
+    rules = [row for row in json.loads(run([nft, "-j", "list", "ruleset"]))["nftables"]
+             if set(row) != {"metainfo"}] if nft else []
+    if docker:
+        # A stock SSH-only Fail2ban jail may appear as bans are added.
+        ban = [row for row in rules if any(item.get("table", item.get("name")) == "f2b-table"
+                                            for item in row.values())]
+        if ban and not only_ssh_ban(ban, ssh[3]):
             return False
+        docker_rules = [row for row in rules if row not in ban]
+        if (docker_firewall_signature(*iptables, docker_rules) != STOCK_DOCKER_FIREWALL_SHA256
+                or not idle_docker_image()):
+            return False
+    elif rules and not (allow_ssh_ban and only_ssh_ban(rules, ssh[3])):
+        return False
     # The recipe adopts an existing adguard account. A fresh target must have none.
     lookup = subprocess.run(["/usr/bin/getent", "passwd", "adguard"], env=SAFE_ENV, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
@@ -388,13 +499,47 @@ def session_control_ready():
     return Path("/run/charon.vici").is_socket()
 
 
+def removed_pair_available(address):
+    path = OWNER / "pair.removed.json"
+    if not os.path.lexists(path):
+        return False
+    receipt = json.loads(read_owned(path, 4096))
+    if (receipt.get("version") != 1 or not valid_address(receipt.get("address"))
+            or (address is not None and receipt["address"] != address)
+            or not is_hex_id(receipt.get("pair"), 32)
+            or receipt.get("machine") != hashlib.sha256(Path("/etc/machine-id").read_bytes()).hexdigest()
+            or any(os.path.lexists(name) for name in (
+                "/etc/rookstride-pair", "/opt/rookstride-pair", "/var/lib/rookstride-pair",
+                "/etc/ipsec.conf", "/etc/ipsec.secrets", "/etc/single-vps-vpn",
+                "/etc/twohop-vpn", "/etc/amnezia", "/opt/AdGuardHome", "/opt/rookstride-filter",
+                "/var/lib/rookstride-filter", "/etc/xray", "/usr/local/etc/xray",
+            ))
+            or any(os.path.lexists(SINGLE_STATE / method) for method in SINGLE_METHODS)):
+        return False
+    units = run(["/usr/bin/systemctl", "list-units", "--type=service", "--state=active",
+                 "--no-legend", "--no-pager", "--plain"])
+    if re.search(r"^(?:strongswan|ipsec|openvpn|wg-quick|adguardhome|unbound|xray|sing-box|tailscaled|zerotier|rookstride)[@.\-]",
+                 units, re.I | re.M):
+        return False
+    for family in ("-4", "-6"):
+        routes = json.loads(run(["/usr/sbin/ip", "-j", family, "route", "show", "table", "all"]))
+        if conflicting_route(routes, POOL_NETWORKS + PAIR_NETWORKS + SINGLE_NETWORKS):
+            return False
+    return True
+
+
 def inspect(address):
     if os.path.lexists(OWNER):
         try:
-            if os.path.lexists(OWNER / "protocol.json"):
+            if protocol_inventory(address):
                 return protocol_status(address)
-            if os.path.lexists(OWNER / "protocol.pending"):
+            if any(os.path.lexists(OWNER / filename) for filename in ("ike.pending", "protocol.pending")):
                 return result("occupied", "Check the interrupted VPN setup before continuing.")
+            if os.path.lexists(OWNER / "verified.json"):
+                verified_instance(address)
+                return result("installed", "The gateway created here is installed and its services are active.")
+            if removed_pair_available(address):
+                return result("removed", "The reviewed Double VPN was removed. Review a Single VPN protocol.")
             if os.path.lexists(OWNER / "protocol.removed.json"):
                 marker = protocol_marker(address, "protocol.removed.json")
                 if not os.path.lexists(SINGLE_STATE / marker["method"]) and not os.path.lexists(CONFIG):
@@ -406,12 +551,13 @@ def inspect(address):
                         and not any(os.path.lexists(path) for path in WEB_RESET_PATHS)
                         and not any(unit_states().values())):
                     return result("removed", "The browser-managed VPN was removed.")
-            verified_instance(address)
-            return result("installed", "The gateway created here is installed and its services are active.")
+            return result("occupied", "Setup is in progress, ended partway, or has changed. Inspect this server before any new installation.")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             return result("occupied", "Setup is in progress, ended partway, or has changed. Inspect this server before any new installation.")
     try:
-        if guarded_fresh(allow_ssh_ban=True):
+        if adoptable_protocols(address):
+            return protocol_status(address)
+        if guarded_fresh(allow_ssh_ban=True, allow_reinstall_review=True):
             return result("ready", "Preflight found a supported server with no conflicting services or VPN configuration.")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         pass
@@ -429,8 +575,73 @@ def protocol_marker(address, filename="protocol.json"):
     return marker
 
 
-def protocol_status(address):
-    marker = protocol_marker(address)
+def native_markers(address):
+    markers = {}
+    filenames = [("protocol.json", None), *((f"protocol.{method}.json", method) for method in SINGLE_METHODS)]
+    for filename, expected in filenames:
+        if not os.path.lexists(OWNER / filename):
+            continue
+        marker = protocol_marker(address, filename)
+        method = marker["method"]
+        if method in markers or expected not in (None, method):
+            raise GuardError("The VPN installation identity could not be verified.")
+        markers[method] = (filename, marker)
+    return markers
+
+
+def adoptable_protocols(address, excluded=()):
+    """Match unmarked native recipes to their completed, root-owned install receipts."""
+    if not address or os.path.lexists(PAIR_MANIFEST.parent):
+        return {}
+    if os.path.lexists(CONFIG) and ike_report(address, require_active=False) is None:
+        pending = OWNER / "ike.pending"
+        if not os.path.lexists(pending):
+            return {}
+        try:
+            if json.loads(read_owned(pending, 4096)) != {"address": address, "additional": True}:
+                return {}
+        except (OSError, ValueError, TypeError):
+            return {}
+    candidates = {}
+    for method in SINGLE_METHODS:
+        state_file = SINGLE_STATE / method / "state.json"
+        if method in excluded or not os.path.lexists(state_file):
+            continue
+        config = json.loads(read_owned(state_file, 262144))
+        if (config.get("owner") == "rookstride-single-v1" and config.get("protocol") == method
+                and config.get("server") == address and is_hex_id(config.get("instance"), 32)
+                and config.get("access_mode", "profile") == "profile"
+                and not config.get("pair_dns") and config.get("filtering")):
+            candidates[method] = config["instance"]
+    if not candidates:
+        return {}
+    jobs = SINGLE_STATE / "jobs"
+    require_secure_directory(jobs)
+    matches = {}
+    for index, job_path in enumerate(jobs.iterdir()):
+        if index >= 512:
+            raise Conflict("The installation history needs a separate review.")
+        if not is_hex_id(job_path.name, 32) or not os.path.lexists(job_path / "status.json"):
+            continue
+        job = json.loads(read_owned(job_path / "status.json", 65536))
+        context = job.get("install_context")
+        method = job.get("protocol")
+        if method in candidates and job.get("state") == "complete" and job.get("job") == job_path.name and (
+                isinstance(context, dict) and context.get("instance") == candidates[method]
+                and is_hex_id(job.get("bundle"), 64) and context.get("source") == job["bundle"]):
+            if method in matches:
+                raise Conflict("The same VPN instance has more than one installation receipt.")
+            matches[method] = {"address": address, "job": job_path.name, "method": method,
+                               "instance": context["instance"], "bundle": job["bundle"]}
+    return matches
+
+
+def protocol_inventory(address):
+    markers = native_markers(address)
+    return {**markers, **{method: (None, marker) for method, marker in adoptable_protocols(address, markers).items()}}
+
+
+def native_status(marker):
     method = marker["method"]
     job = json.loads(read_owned(SINGLE_STATE / "jobs" / marker["job"] / "status.json", 65536))
     if (job.get("protocol") != method or job.get("bundle") != marker["bundle"]
@@ -441,13 +652,53 @@ def protocol_status(address):
             ["/usr/bin/systemctl", "is-active", "--quiet", "rookstride-single-install-" + marker["job"]],
             timeout=8, check=False,
         ).returncode == 0:
-            return {"state": "protocolRunning", "method": method}
+            stage = job.get("stage")
+            report = {"state": "protocolRunning", "method": method, "job": marker["job"]}
+            if type(stage) is int and 1 <= stage <= 6:
+                report["installStage"] = stage
+            return report
     if job["state"] == "complete":
+        if not os.path.lexists(SINGLE_STATE / method / "state.json"):
+            return {"state": "protocolFailed", "method": method, "job": marker["job"]}
         config = json.loads(read_owned(SINGLE_STATE / method / "state.json", 262144))
         if (config.get("owner") == "rookstride-single-v1" and config.get("protocol") == method
                 and config.get("instance") == marker["instance"] and config.get("server") == marker["address"]):
-            return {"state": "protocolInstalled", "method": method, "port": config["port"]}
-    return {"state": "protocolFailed", "method": method}
+            return {"state": "protocolInstalled", "method": method, "port": config["port"], "job": marker["job"]}
+    return {"state": "protocolFailed", "method": method, "job": marker["job"]}
+
+
+def ike_report(address, require_active=True):
+    if not os.path.lexists(OWNER / "verified.json") or os.path.lexists(PAIR_MANIFEST.parent):
+        return None
+    try:
+        verified_instance(address, require_active=require_active)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    return {"state": "installed", "method": "ikev2"}
+
+
+def protocol_status(address, method=None):
+    reports = {name: native_status(marker) for name, (_, marker) in protocol_inventory(address).items()}
+    if ike := ike_report(address):
+        reports["ikev2"] = ike
+    installed = [name for name, report in reports.items() if report["state"] in ("protocolInstalled", "installed")]
+    if method is None:
+        method = next((name for name, report in reports.items() if report["state"] == "protocolRunning"),
+                      next(iter(installed or reports), None))
+    if method not in reports:
+        raise Conflict("This VPN protocol is no longer present.")
+    return {**reports[method], "installedMethods": installed}
+
+
+def verified_native_siblings(address):
+    reports = {name: native_status(marker) for name, (_, marker) in protocol_inventory(address).items()}
+    installed = {name: report for name, report in reports.items() if report["state"] == "protocolInstalled"}
+    present = {name for name in SINGLE_METHODS if os.path.lexists(SINGLE_STATE / name)}
+    if present != installed.keys() or any(report["state"] == "protocolRunning" for report in reports.values()):
+        raise Conflict("An existing VPN protocol could not be verified.")
+    if any(os.path.lexists(OWNER / name) for name in ("ike.pending", "protocol.pending")):
+        raise Conflict("An interrupted VPN installation needs review.")
+    return installed
 
 
 def single_bundle(encoded):
@@ -582,11 +833,32 @@ def single_action(single, req, action, address, login, stream=None):
         if method not in SINGLE_METHODS or method not in single.model.PROTOCOLS:
             raise GuardError("Unsupported VPN method.")
         ready = inspect(address)["state"]
-        previous = os.path.lexists(OWNER / "protocol.removed.json")
-        existing = any(os.path.lexists(SINGLE_STATE / protocol) for protocol in single.model.PROTOCOLS)
-        if ready not in ("ready", "removed") or existing or os.path.lexists("/etc/rookstride-pair"):
+        additional = req.get("additional") is True
+        previous = os.path.lexists(OWNER / "protocol.removed.json") or (
+            ready == "removed" and removed_pair_available(address))
+        existing = {protocol for protocol in single.model.PROTOCOLS if os.path.lexists(SINGLE_STATE / protocol)}
+        retry_marker = None
+        if os.path.lexists("/etc/rookstride-pair"):
             raise Conflict("The server changed. Inspect it before choosing another protocol.")
-        if not previous:
+        if additional:
+            known = verified_native_siblings(address)
+            ike = ike_report(address)
+            if (ready not in ("installed", "protocolInstalled") or not (known or ike) or method in existing
+                    or (os.path.lexists(CONFIG) and not ike)):
+                raise Conflict("The existing VPN protocols could not be verified for an addition.")
+            markers = native_markers(address)
+            if method in markers:
+                filename, marker = markers[method]
+                if native_status(marker)["state"] != "protocolFailed":
+                    raise Conflict("The VPN installation is already present.")
+                retry_marker = filename
+            if known:
+                shared_filter = single.filtering.load()["instance"]
+                if any(single.runtime.load(name).get("filtering") != shared_filter for name in known):
+                    raise Conflict("The current native protocols do not share a verified DNS filter.")
+        elif ready not in ("ready", "removed") or existing:
+            raise Conflict("The server changed. Inspect it before choosing another protocol.")
+        elif not previous:
             if os.path.lexists("/opt/rookstride-single"):
                 raise Conflict("The server changed. Inspect it before choosing another protocol.")
             if os.path.lexists(SINGLE_STATE):
@@ -618,16 +890,18 @@ def single_action(single, req, action, address, login, stream=None):
             return {"port": single.action(request)["port"], **runtime}
         if type(req["port"]) is not int or not 1 <= req["port"] <= 65535:
             raise GuardError("Invalid reviewed VPN port.")
+        # Recheck the reviewed listener before recording a pending operation.
+        single.action({**request, "port": req["port"]})
         if architecture:
             if architecture != machine or stream is None:
                 raise GuardError("The VPN runtime does not match the target architecture.")
-            # Recheck the selected listener before publishing the validated files.
-            single.action({**request, "port": req["port"]})
             try:
                 install_route_runtime(routes.WORKER, asset, stream)
             except (OSError, ValueError, tarfile.TarError):
                 return {"state": "runtimeUnavailable"}
-        OWNER.mkdir(mode=0o700, exist_ok=ready == "removed")
+        if ready == "ready":
+            invalidate_unstarted_reinstall_review()
+        OWNER.mkdir(mode=0o700, exist_ok=ready == "removed" or additional)
         pending = OWNER / "protocol.pending"
         with pending.open("x", encoding="utf-8") as handle:
             context = {"schema": 1, "owner": str(uuid.uuid4()), "task": uuid.uuid4().hex}
@@ -641,10 +915,11 @@ def single_action(single, req, action, address, login, stream=None):
             json.dump(marker, handle)
             handle.flush()
             os.fsync(handle.fileno())
-        (OWNER / "protocol.tmp").replace(OWNER / "protocol.json")
+        filename = retry_marker or (f"protocol.{method}.json" if additional else "protocol.json")
+        (OWNER / "protocol.tmp").replace(OWNER / filename)
         pending.unlink()
-        return {"state": "protocolRunning", "method": method}
-    status = protocol_status(address)
+        return {"state": "protocolRunning", "method": method, "job": job["job"]}
+    status = protocol_status(address, req.get("method"))
     if status["state"] != "protocolInstalled":
         raise Conflict("The VPN installation has not completed.")
     method = status["method"]
@@ -652,6 +927,7 @@ def single_action(single, req, action, address, login, stream=None):
     if action == "protocolRemoveReview":
         return {"token": single.action({**request, "action": "reset-plan"})["token"]}
     if action == "protocolRemoveApply":
+        filename, marker = protocol_inventory(address)[method]
         removed = single.action({**request, "action": "reset-apply", "token": req["token"], "confirmation": req["confirmation"]})
         still_active = single.model.proxy_protocol(method) and subprocess.run(
             ["/usr/bin/systemctl", "is-active", "--quiet", "rookstride-single-" + method],
@@ -659,15 +935,31 @@ def single_action(single, req, action, address, login, stream=None):
         ).returncode == 0
         if removed.get("reset") is not True or os.path.lexists(SINGLE_STATE / method) or still_active:
             raise GuardError("VPN removal could not be verified.")
-        (OWNER / "protocol.json").replace(OWNER / "protocol.removed.json")
+        removed_path = OWNER / "protocol.removed.json"
+        if filename:
+            (OWNER / filename).replace(removed_path)
+        else:
+            OWNER.mkdir(mode=0o700, exist_ok=True)
+            require_secure_directory(OWNER)
+            with (OWNER / "protocol.removed.tmp").open("x", encoding="utf-8") as handle:
+                json.dump(marker, handle)
+            (OWNER / "protocol.removed.tmp").replace(removed_path)
+        for sibling, (sibling_file, sibling_marker) in native_markers(address).items():
+            if native_status(sibling_marker)["state"] == "protocolFailed" and not os.path.lexists(SINGLE_STATE / sibling):
+                (OWNER / sibling_file).unlink()
+        if protocol_inventory(address) or ike_report(address):
+            return protocol_status(address)
+        if os.path.lexists(CONFIG):
+            raise Conflict("The remaining IKEv2 configuration could not be verified.")
         return {"state": "removed"}
     if action == "protocolProfile":
         profile = single.action({**request, "action": "profile"})
         return {"configuration": profile["content"], "method": profile["format"], "port": status["port"]}
     if action == "protocolFilter":
-        return protocol_filter(single, method, req)
+        browser_xhttp = method == "xhttp" and method in native_markers(address)
+        return protocol_filter(single, method, req, browser_xhttp=browser_xhttp)
     if action == "protocolUsage":
-        return protocol_usage(single, method)
+        return protocol_usage(single, method, req.get("byAccount") is True)
     roster = protocol_roster(method)
     if action in ("protocolGrant", "protocolRevoke"):
         if req["revision"] != roster["revision"]:
@@ -684,20 +976,67 @@ def single_action(single, req, action, address, login, stream=None):
 def protocol_roster(method):
     raw = read_owned(SINGLE_STATE / method / "state.json", 262144)
     config = json.loads(raw)
-    users = sorted(user["login"] for user in config["users"] if user.get("enabled", True))
-    return {"owner": config["initialLogin"], "users": users, "revision": hashlib.sha256(raw).hexdigest()}
+    enabled = [user for user in config["users"] if user.get("enabled", True)]
+    created_at = {
+        user["login"]: user["created"] for user in enabled
+        if type(user.get("created")) is int and 0 < user["created"] <= 253402300799
+    }
+    return {"owner": config["initialLogin"], "users": sorted(user["login"] for user in enabled),
+            "revision": hashlib.sha256(raw).hexdigest(), **({"createdAt": created_at} if created_at else {})}
 
 
 def web_counter(value):
     return type(value) is int and 0 <= value <= (1 << 53) - 1
 
 
-def protocol_filter(single, method, req):
+def repair_xhttp_dns(single, state, dns):
+    runtime = single.runtime
+    single.ensure_idle()
+    runtime.user_updates.ensure_no_runtime_update()
+    if state.get("pending_user_update") or not single.filtering.ready():
+        raise Conflict("Verify the VPN accounts and private DNS before updating XHTTP DNS.")
+
+    path = runtime.directory("xhttp") / "runtime" / "server.json"
+    original = read_owned(path, 262144).decode()
+    current = json.loads(original)
+    updated = {**state, "dns_transport": single.model.DIRECT_DNS}
+    candidate = single.model.xray_server(updated, dns)
+    # Accept a matching legacy config or a previous attempt interrupted before saving state.
+    if current not in (single.model.xray_server(state, dns), candidate):
+        raise Conflict("The running XHTTP configuration changed. Review it before updating DNS.")
+    binary = runtime.ROOT / "bin" / "xray"
+    service = "rookstride-single-xhttp"
+    with tempfile.TemporaryDirectory(prefix="dns-update-", dir=path.parent) as tmp:
+        proposed = Path(tmp) / "server.json"
+        runtime.atomic(proposed, json.dumps(candidate))
+        runtime.command([str(binary), "run", "-test", "-config", str(proposed)], timeout=10)
+        runtime.command(["systemctl", "is-active", "--quiet", service], timeout=8)
+        os.replace(proposed, path)
+        try:
+            runtime.command(["systemctl", "restart", service], timeout=15)
+            if not runtime.reality_session_ready(updated):
+                raise ValueError("XHTTP connection check failed after the DNS update.")
+            runtime.save(updated)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            runtime.atomic(path, original)
+            runtime.command(["systemctl", "restart", service], timeout=15)
+            raise
+    return updated
+
+
+def protocol_filter(single, method, req, browser_xhttp=False):
     filtering = single.filtering
     state = single.runtime.load(method)
-    if (state.get("pair_dns") or not state.get("filtering")
-            or filtering.load()["instance"] != state["filtering"]):
+    if state.get("pair_dns") or not state.get("filtering"):
         raise Conflict("The private DNS filter no longer matches this VPN.")
+    dns = filtering.load()
+    if dns["instance"] != state["filtering"]:
+        raise Conflict("The private DNS filter no longer matches this VPN.")
+    if "repairDns" in req:
+        if not browser_xhttp or req["repairDns"] is not True:
+            raise GuardError("XHTTP DNS updates require an owned browser installation.")
+        if state.get("dns_transport") != single.model.DIRECT_DNS:
+            state = repair_xhttp_dns(single, state, dns)
     update = {}
     if "level" in req:
         level = req["level"]
@@ -728,11 +1067,29 @@ def protocol_filter(single, method, req):
             or ("level" in update and update["level"] not in presets)
             or not all(web_counter(value) for value in (queries, blocked))):
         raise Conflict("The DNS filter settings could not be verified.")
-    return {"presets": presets, "queries": queries, "blocked": blocked,
-            "protectionEnabled": protection}
+    result = {"presets": presets, "queries": queries, "blocked": blocked,
+              "protectionEnabled": protection}
+    if browser_xhttp:
+        result["dnsRepairNeeded"] = state.get("dns_transport") != single.model.DIRECT_DNS
+    return result
 
 
-def protocol_usage(single, method):
+def account_counters(rows, logins):
+    counters = {}
+    for row in rows:
+        login = row.get("user")
+        if login not in logins:
+            continue
+        account = counters.setdefault(login, {"login": login, "upload": 0, "download": 0})
+        for key in ("upload", "download"):
+            value = row[key]
+            if not web_counter(value) or not web_counter(account[key] + value):
+                raise ValueError("Invalid account counter")
+            account[key] += value
+    return [counters[login] for login in sorted(counters)]
+
+
+def protocol_usage(single, method, by_account=False):
     kind, scope = {
         "awg": ("handshake", "interface"),
         "openvpn": ("sessions", "active-sessions"),
@@ -760,7 +1117,10 @@ def protocol_usage(single, method):
             totals[key] = sum(counters)
             if not web_counter(totals[key]):
                 return unavailable
-        return {"available": True, "kind": kind, "scope": scope, "profiles": profiles, **totals}
+        accounts = {}
+        if by_account:
+            accounts["accounts"] = account_counters(rows, set(protocol_roster(method)["users"]))
+        return {"available": True, "kind": kind, "scope": scope, "profiles": profiles, **totals, **accounts}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return unavailable
 
@@ -823,6 +1183,109 @@ def run_recipe(script, env, timeout):
         raise
 
 
+def guarded_ike_reuse(address, native_methods=None):
+    # A reviewed removal may leave installed packages, Docker and the shared
+    # native filter. Verify the IKE-specific footprint without deleting those.
+    for directory in WRITABLE_PARENTS:
+        require_secure_directory(directory)
+    if os.path.lexists(OWNER):
+        require_secure_directory(OWNER)
+    if any(os.path.lexists(path) for path in WEB_RESET_PATHS | {
+        "/etc/rookstride-pair", "/opt/rookstride-pair", "/var/lib/rookstride-pair",
+    }) or (native_methods is None and any(os.path.lexists(SINGLE_STATE / method) for method in SINGLE_METHODS)):
+        return False
+    for folder in ("/etc/ipsec.d", "/etc/ipsec.d/certs", "/etc/ipsec.d/cacerts",
+                   "/etc/ipsec.d/private", "/etc/unbound", "/etc/unbound/unbound.conf.d"):
+        if os.path.lexists(folder):
+            require_secure_directory(folder)
+    resolver = Path("/etc/unbound")
+    configs = list((resolver / "unbound.conf.d").glob("*.conf"))
+    main_config = resolver / "unbound.conf"
+    if os.path.lexists(main_config):
+        configs.append(main_config)
+    if configs:
+        conffiles = run(["/usr/bin/dpkg-query", "-W", "-f=${Conffiles}", "unbound"])
+        defaults = dict(re.findall(r"^\s*(/\S+)\s+([a-f0-9]{32})(?:\s|$)", conffiles, re.M))
+        if any(hashlib.md5(read_owned(path, 65536)).hexdigest() != defaults.get(str(path))
+               for path in configs):
+            return False
+    lookup = subprocess.run(["/usr/bin/getent", "passwd", "adguard"], env=SAFE_ENV,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=12)
+    if lookup.returncode != 2:
+        if lookup.returncode or not os.path.lexists(OWNER / "removed.json"):
+            return False
+        account = lookup.stdout.strip().split(":")
+        receipt = json.loads(read_owned(OWNER / "removed.json", 4096))
+        if (len(account) != 7 or account[0] != "adguard" or not account[2].isdigit() or int(account[2]) == 0
+                or account[-2:] != ["/var/lib/AdGuardHome", "/usr/sbin/nologin"]
+                or not isinstance(receipt, dict) or receipt.get("format") != 1
+                or receipt.get("address") != address):
+            return False
+    private_dns = set()
+    filter_record = Path("/var/lib/rookstride-filter/state.json")
+    if os.path.lexists(filter_record):
+        owned_filter = json.loads(read_owned(filter_record, 4096))
+        if (not isinstance(owned_filter, dict) or owned_filter.get("owner") != "rookstride-native-filter-v1"
+                or owned_filter.get("address") not in {"10.253.0.1", "10.255.253.1", "172.31.255.254", "192.168.254.254"}
+                or not all(type(owned_filter.get(key)) is int and low <= owned_filter[key] <= high
+                           for key, low, high in (("api_port", 3001, 3099), ("dns_port", 5354, 5399)))):
+            return False
+        private_dns = {("tcp", "127.0.0.1", str(owned_filter["api_port"]))}
+        private_dns.update((protocol, owned_filter["address"], str(owned_filter["dns_port"]))
+                           for protocol in ("tcp", "udp"))
+    native_listeners = None
+    permitted_units = {"rookstride-filter.service", "rookstride-filter-network.service"} if private_dns else set()
+    if native_methods is not None:
+        if not native_methods or not private_dns or not is_hex_id(owned_filter.get("instance"), 32):
+            return False
+        native_listeners = {}
+        for method, report in native_methods.items():
+            config = json.loads(read_owned(SINGLE_STATE / method / "state.json", 262144))
+            if (config.get("filtering") != owned_filter["instance"] or config.get("pair_dns")
+                    or config.get("access_mode", "profile") != "profile" or type(report["port"]) is not int
+                    or not 1 <= report["port"] <= 65535):
+                return False
+            transport = "udp" if method in {"awg", "hysteria2"} else "tcp"
+            owners = {
+                "awg": {"docker-proxy"}, "openvpn": {"docker-proxy"},
+                "xray": {"xray"}, "xhttp": {"xray"},
+                "trusttunnel": {"trusttunnel_end", "trusttunnel_endpoint"},
+            }.get(method, {"rook-routes"})
+            native_listeners[(transport, str(report["port"]))] = owners
+            permitted_units.update(f"rookstride-single-{method}{suffix}.service" for suffix in ("", "-endpoint", "-certificate"))
+    units = run(["/usr/bin/systemctl", "list-units", "--type=service", "--state=active",
+                 "--no-legend", "--no-pager", "--plain"])
+    for line in units.splitlines():
+        names = line.split()
+        if not names:
+            continue
+        name = names[0]
+        if re.match(r"^(?:strongswan|ipsec|openvpn|wg-quick|adguardhome|unbound|xray|sing-box|tailscaled|zerotier|rookstride)[@.\-]",
+                    name, re.I):
+            if name not in permitted_units:
+                return False
+    ssh = os.environ.get("SSH_CONNECTION", "").split()
+    if len(ssh) != 4 or not ssh[3].isdigit() or reserved_socket_or_application(
+        run(["/usr/bin/ss", "-H", "-lntup"]), ssh[3], private_dns, native_listeners
+    ):
+        return False
+    for family in ("-4", "-6"):
+        if conflicting_route(json.loads(run(["/usr/sbin/ip", "-j", family, "route", "show", "table", "all"]))):
+            return False
+    for command in ("iptables-save", "ip6tables-save"):
+        tool = shutil.which(command, path=SAFE_ENV["PATH"])
+        if tool and re.search(r"^:SINGLEVPN_", run([tool]), re.M):
+            return False
+    return True
+
+
+def ike_addition_ready(address):
+    try:
+        return guarded_ike_reuse(address, verified_native_siblings(address))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+
+
 def install(req):
     files = bundle(req["files"])
     login, password = req["login"], req["vpnPassword"]
@@ -831,13 +1294,32 @@ def install(req):
             or any(ord(c) < 32 or 127 <= ord(c) <= 159 or ord(c) in (0x2028, 0x2029) for c in password)):
         raise GuardError("The VPN account details are invalid.")
     with exclusive_install():
+        additional = req.get("additional") is True
         status = inspect(req["address"])
-        if status["state"] == "installed":
+        if additional:
+            if status["state"] != "protocolInstalled" or not ike_addition_ready(req["address"]):
+                return result("occupied", "The IKEv2 listener, DNS or gateway ownership check did not pass.")
+        elif status["state"] == "installed":
             return result("occupied", "An existing verified gateway is already here. Reconnect to use its original profile.")
-        if status["state"] != "ready":
+        elif status["state"] == "removed":
+            try:
+                reusable = guarded_ike_reuse(req["address"])
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                reusable = False
+            if not reusable:
+                return result("occupied", "Managed removal was verified, but the IKEv2 installer found a conflicting service or configuration.")
+        elif status["state"] != "ready":
             return status
+        if status["state"] == "ready":
+            invalidate_unstarted_reinstall_review()
         # The private directory is also a durable interruption marker. No automated retry or cleanup of gateway state.
-        OWNER.mkdir(mode=0o700)
+        OWNER.mkdir(mode=0o700, exist_ok=additional or status["state"] == "removed")
+        pending = OWNER / "ike.pending"
+        with pending.open("xb") as handle:
+            if additional:
+                handle.write(json.dumps({"address": req["address"], "additional": True}).encode())
+                handle.flush()
+            os.fsync(handle.fileno())
         with tempfile.TemporaryDirectory(prefix="rookstride-web-", dir="/run") as tmp:
             tree = Path(tmp)
             stage_files(tree, files)
@@ -866,6 +1348,9 @@ def install(req):
             handle.flush()
             os.fsync(handle.fileno())
         staging.replace(OWNER / "verified.json")
+        pending.unlink()
+        if additional:
+            return protocol_status(req["address"], "ikev2")
         return result("installed", "Server-side VPN, DNS and ad filtering checks passed.")
 
 
@@ -960,14 +1445,39 @@ def manage_filter(admin, guard, req):
     return {"presets": presets, "queries": report["queries"], "blocked": report["blocked"]}
 
 
-def live_ike_usage(admin):
+def monthly_ike_usage(state, logins):
+    month = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+    path = state / "usage.db"
+    try:
+        with owned_file(path, 256 * 1024 * 1024), contextlib.closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
+        ) as ledger:
+            # Match the Android ledger's UTC calendar month and include offline accounts.
+            totals = ledger.execute(
+                "SELECT user,SUM(upload),SUM(download) FROM daily WHERE day LIKE ? GROUP BY user LIMIT 10001",
+                (month + "-%",),
+            ).fetchall()
+            if len(totals) > 10000:
+                return None
+            return {"month": month, "accounts": account_counters(
+                ({"user": user, "upload": upload, "download": download} for user, upload, download in totals),
+                logins,
+            )}
+    except (OSError, ValueError, TypeError, sqlite3.Error):
+        return None
+
+
+def live_ike_usage(admin, logins=None):
     try:
         active = [session for session in admin.connections(admin.sessions())
                   if session["state"] == "ESTABLISHED" and session["children"]]
-        return {"available": True, "sessions": len(active),
-                "upload": sum(session["upload"] for session in active),
-                "download": sum(session["download"] for session in active)}
-    except (OSError, ValueError, RuntimeError):
+        report = {"available": True, "sessions": len(active),
+                  "upload": sum(session["upload"] for session in active),
+                  "download": sum(session["download"] for session in active)}
+        if logins is not None:
+            report["accounts"] = account_counters(active, logins)
+        return report
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
         return {"available": False}
 
 
@@ -986,6 +1496,11 @@ def manage_guests(req):
                 if req["action"] == "filter":
                     return manage_filter(admin, engine_guard, req)
                 if req["action"] == "usage":
+                    if req.get("byAccount") is True:
+                        roster = guest_inventory(admin, marker["login"])
+                        logins = {roster["owner"], *roster["guests"]}
+                        usage = live_ike_usage(admin, logins)
+                        return {**usage, "monthly": monthly_ike_usage(admin.STATE, logins)}
                     return live_ike_usage(admin)
                 return guest_action(admin, engine_guard, req, marker, ca)
             finally:
@@ -1008,9 +1523,10 @@ def manage_lifecycle(req):
                 return {"eligible": False}
             return {"eligible": True, "diskBytes": scope["disk_bytes"], "boot": scope["boot"]}
         verified_instance(req["address"], require_active=False)
-        if any(os.path.lexists(path) for path in ("/etc/rookstride-pair", "/opt/rookstride-single",
+        if any(os.path.lexists(path) for path in ("/etc/rookstride-pair",
                                                  "/var/lib/rookstride/jobs", "/etc/single-vps-vpn/public-certificate.json")):
             raise Conflict("This gateway needs a separate ownership review before removal.")
+        siblings = verified_native_siblings(req["address"])
         resolver_config = Path("/etc/unbound/unbound.conf.d")
         require_secure_directory(resolver_config)
         if any(path.name not in {"remote-control.conf", "root-auto-trust-anchor-file.conf", "single-vps-vpn.conf"}
@@ -1034,6 +1550,8 @@ def manage_lifecycle(req):
                     or any(os.path.lexists(path) for path in WEB_RESET_PATHS)):
                 raise GuardError("Removal could not be verified.")
             (OWNER / "verified.json").replace(OWNER / "removed.json")
+            if siblings:
+                return protocol_status(req["address"])
             return {"state": "removed"}
         finally:
             sys.path.remove(single)
@@ -1094,6 +1612,21 @@ def read_pair_manifest():
             or manifest.get("bundle") != PAIR_RECIPE_DIGEST or manifest.get("resetting")):
         raise Conflict("The owned Double VPN configuration could not be verified.")
     return raw, manifest
+
+
+def detect_pair_member(address):
+    if not os.path.lexists(PAIR_MANIFEST):
+        return None
+    try:
+        _, manifest = read_pair_manifest()
+        if manifest.get("configured") is True:
+            plan = paired_topology(manifest.get("plan"), address, owned=True)
+            role = plan["role"]
+            return {"state": "pairDetected", "role": role,
+                    "peerAddress": plan["exit_host" if role == "entry" else "server"]}
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
 
 
 def require_pair_for_reinstall(req):
@@ -1373,6 +1906,7 @@ def dispatch(req, stream=None):
     paired = accounts | PAIR_UBUNTU_FIELDS
     erase = {"job", "fingerprint", "token", "confirmation", "password"}
     expected = {"inspect": (base, {"action"}), "inspectPairNode": (base,), "install": (base | {"login", "vpnPassword", "files"},),
+                "ikeCoexistReview": (base,),
                 "health": (base,), "filter": (accounts, accounts | {"level"}), "usage": (accounts,),
                 "guests": (accounts,), "profile": (accounts, accounts | {"login"}),
                 "grant": (accounts | {"login", "vpnPassword", "revision"},),
@@ -1390,7 +1924,7 @@ def dispatch(req, stream=None):
                 "ubuntuVerify": (base | {"job", "ubuntu"},),
                 "removeApply": (accounts | {"token", "confirmation"},),
                 "protocolStatus": (base,), "protocolUsers": (accounts,),
-                "protocolFilter": (accounts, accounts | {"level"}, accounts | {"enabled"}),
+                "protocolFilter": (accounts, accounts | {"level"}, accounts | {"enabled"}, accounts | {"repairDns"}),
                 "protocolUsage": (accounts,),
                 "protocolReview": (accounts | {"login"}, accounts | {"login", "method"}),
                 "protocolApply": (accounts | {"login", "port"}, accounts | {"login", "method", "port"},
@@ -1400,8 +1934,26 @@ def dispatch(req, stream=None):
                 "protocolRevoke": (accounts | {"login", "revision"},),
                 "protocolRemoveReview": (accounts,),
                 "protocolRemoveApply": (accounts | {"token", "confirmation"},)}
+    if action == "inspect" and req.get("detectPair") is True:
+        expected[action] += (base | {"detectPair"},)
+    if action == "install" and req.get("additional") is True:
+        expected[action] = tuple(keys | {"additional"} for keys in expected[action])
+    if isinstance(action, str):
+        fields = expected.get(action, ())
+        if action in ("protocolReview", "protocolApply") and req.get("additional") is True:
+            expected[action] = tuple(keys | {"additional"} for keys in fields if "method" in keys)
+        elif action == "usage" or action.startswith("protocol") and fields:
+            if "method" in req and action.startswith("protocol"):
+                fields = tuple(keys | {"method"} for keys in fields)
+            if action in ("usage", "protocolUsage") and req.get("byAccount") is True:
+                fields = tuple(keys | {"byAccount"} for keys in fields)
+            expected[action] = fields
     if not isinstance(action, str) or set(req) not in expected.get(action, ()):
         raise GuardError("Unknown action or fields.")
+    if "method" in req and req["method"] not in SINGLE_METHODS and not (
+        action == "protocolStatus" and req["method"] == "ikev2"
+    ):
+        raise GuardError("Unsupported VPN method.")
     if "runtimeArchitecture" in req and req["runtimeArchitecture"] not in ("x86_64", "aarch64"):
         raise GuardError("Unknown VPN runtime architecture.")
     if "address" in req and not valid_address(req["address"]):
@@ -1434,6 +1986,10 @@ def dispatch(req, stream=None):
             return {"state": "occupied", "os": f"Ubuntu {version}"}
         raise Conflict("An Ubuntu reinstall is already in progress.")
     if action == "inspect":
+        if req.get("detectPair") is True:
+            detected = detect_pair_member(req["address"])
+            if detected:
+                return detected
         return {**inspect(req.get("address")), "os": f"Ubuntu {version}"}
     if action == "inspectPairNode":
         return {**inspect_pair_node(), "os": f"Ubuntu {version}"}
@@ -1441,6 +1997,9 @@ def dispatch(req, stream=None):
         return stage_pair_runtime(req, stream)
     if action == "install":
         return {**install(req), "os": f"Ubuntu {version}"}
+    if action == "ikeCoexistReview":
+        with exclusive_install():
+            return {"eligible": ike_addition_ready(req["address"])}
     if action == "health":
         with exclusive_install():
             verified_instance(req["address"], require_active=False)
@@ -1454,7 +2013,7 @@ def dispatch(req, stream=None):
     if action in ("ubuntuApply", "pairUbuntuApply"):
         return apply_reinstall(req)
     if action == "protocolStatus":
-        return protocol_status(req["address"])
+        return protocol_status(req["address"], req.get("method"))
     if action.startswith("protocol"):
         return manage_protocol(req, stream)
     return manage_guests(req)

@@ -30,7 +30,7 @@ for (const route of [
   "/manage",
   "/manage/server",
   "/start",
-  "/self-hosted-vpn",
+  "/how-it-works",
   "/providers",
   "/agents?client=cursor",
   "/agents?client=constructor",
@@ -39,6 +39,7 @@ for (const route of [
   "/journal/a-little-more-control",
   "/comics",
   "/downloads",
+  "/status",
   "/admin",
 ]) {
   const response = await request(route);
@@ -47,6 +48,14 @@ for (const route of [
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   pass(`page ${route}`);
 }
+const serviceStatus = await request("/status");
+assert.match(serviceStatus.headers.get("cache-control"), /no-store/);
+const serviceStatusHtml = await serviceStatus.text();
+assert.match(serviceStatusHtml, /Verified VPN installs/);
+assert.doesNotMatch(serviceStatusHtml, /SSH failures in the last minute|Job timings and outcomes/);
+const anonymousOperations = await request("/admin/operations");
+assert.doesNotMatch(await anonymousOperations.text(), /Capacity and worker health|No worker report is available/);
+pass("public VPN aggregate and private-only Operations view");
 const homeHtml = await request("/").then((r) => r.text());
 assert.ok(homeHtml.includes('href="/agents"'));
 const heroStart = homeHtml.indexOf('aria-labelledby="home-title"');
@@ -75,7 +84,8 @@ for (const [page, title] of [
   assert.ok(row?.includes(`<h3>${title}</h3>`) && row.includes("<svg"));
 }
 assert.equal((homeOptions.match(/<a /g) || []).length, 6);
-assert.ok(homeOptions.includes('href="/self-hosted-vpn"'));
+assert.ok(homeOptions.includes('href="/how-it-works"'));
+assert.match(homeHtml, /href="\/how-it-works">How it works<\/a>/);
 assert.ok(
   homeOptions.includes('href="/manage#practice"') &&
     homeOptions.includes('href="/connect"'),
@@ -112,11 +122,15 @@ assert.equal((setupGuide.match(/data-art="rook-setup-map"/g) || []).length, 1);
 assert.ok(!setupGuide.includes("rook-character rook-"));
 assert.equal((setupGuide.match(/<h3>/g) || []).length, 4);
 pass("one Rook illustration guides four visible setup steps");
-const guide = await request("/self-hosted-vpn").then((r) => r.text());
+const formerGuide = await request("/self-hosted-vpn", { redirect: "manual" });
+assert.equal(formerGuide.status, 308);
+assert.equal(new URL(formerGuide.headers.get("location"), base).pathname, "/how-it-works");
+const guide = await request("/how-it-works").then((r) => r.text());
 assert.match(guide, /<h1>How Rookstride works<\/h1>/);
 assert.match(guide, /aria-label="How a one-server VPN connects"/);
 assert.match(guide, /aria-label="How a two-server VPN connects"/);
 assert.match(guide, /<table aria-labelledby="route-comparison">/);
+assert.match(guide, /href="#route-comparison">Jump to comparison<\/a>/);
 assert.match(guide, /Double VPN on two servers/);
 assert.match(guide, /Fewer ads and trackers with DNS filtering/);
 assert.match(guide, /name="robots" content="noindex, nofollow"/);
@@ -197,8 +211,10 @@ for (const client of ["codex", "claude-code"]) {
   assert.ok(agentsHtml.includes(`src="${path}"`));
 }
 pass("assistant picker shows the local Codex and Claude Code marks");
-assert.ok(agentsHtml.includes("mcp-preview.mjs"));
-assert.ok(agentsHtml.includes("mcp_servers.rookstride-preview"));
+assert.ok(agentsHtml.includes("mcp-gateway.mjs"));
+assert.ok(agentsHtml.includes("mcp_servers.rookstride-operator"));
+assert.ok(agentsHtml.includes("ROOKSTRIDE_MCP_TARGET_FILE"));
+assert.ok(agentsHtml.includes("Double VPN"));
 assert.ok(
   agentsHtml.includes(
     "Compatibility with each installed app still needs its own check.",
@@ -212,6 +228,18 @@ for (const href of ["/downloads", "/manage", "/agents"])
   assert.ok(startHtml.includes(`href="${href}"`));
 assert.ok(startHtml.includes("Planned"));
 const cursorHtml = await request("/agents?client=cursor").then((r) => r.text());
+for (const client of ["claude", "cursor", "gemini"]) {
+  const html = client === "cursor" ? cursorHtml
+    : await request(`/agents?client=${client}`).then((r) => r.text());
+  const config = JSON.parse(
+    html.match(/<pre[^>]*><code>([\s\S]+?)<\/code><\/pre>/)[1].replaceAll("&quot;", '"'),
+  );
+  const operator = config.mcpServers["rookstride-operator"];
+  assert.ok(operator.command.endsWith("/node"));
+  assert.ok(operator.args[0].endsWith("/scripts/mcp-gateway.mjs"));
+  assert.deepEqual(operator.env, { ROOKSTRIDE_MCP_TARGET_FILE: "/path/to/private/target.json" });
+  assert.equal(operator.type, client === "claude" ? "stdio" : undefined);
+}
 const headingText = (html) =>
   [...html.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/g)].map((m) =>
     m[1]
@@ -423,6 +451,11 @@ if (init.initialized) {
     userId = account.user.id;
     assert.ok(token);
     assert.ok(userId);
+    const operations = await request("/admin/operations", {
+      headers: { Cookie: `payload-token=${token}` },
+    });
+    assert.equal(operations.status, 200);
+    assert.match(await operations.text(), /Capacity and worker health|No worker report is available/);
     const auth = { ...headers, Authorization: `JWT ${token}` };
     const slug = `local-publication-check-${randomBytes(6).toString("hex")}`;
     const draft = await request("/api/articles?draft=true", {

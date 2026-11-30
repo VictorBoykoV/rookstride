@@ -1,5 +1,5 @@
-import { ServerSetup } from "./server-setup";
+import { HostedSetup } from "./hosted-setup";
 
 export function SetupPreview() {
-  return <ServerSetup key="practice" practice />;
+  return <HostedSetup practice />;
 }

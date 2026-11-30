@@ -145,10 +145,13 @@ belong to the source device group. Rook is a helper, never a network hop. Shape,
 style distinguish roles; color alone is insufficient. A depicted route does not
 prove real reachability or universal circumvention.
 
-The product motto is **Your gateway. Keep moving.** Its expanded tagline is
-**Deploy your VPN. Share access. Keep moving.** Rook's separate character line,
-**A good route leaves the next traveler a choice**, supports that purpose rather
-than replacing it. The destination should communicate a more open internet and
+The product tagline is **Run a VPN you control.** Use it in product
+introductions and any surface that calls for the shared tagline. When the
+tagline changes, update every active client that displays it, along with
+project information and the affected localized strings, in the same change.
+Record which published versions carry it as the clients ship. Rook's
+character line is **A good route leaves the next traveler a choice**.
+The destination should communicate a more open internet and
 people's opportunities to learn, create and connect, alongside concrete ownership
 and accessible setup. These web rules do not recolor or rebuild native assets.
 

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { executeGateway, executeJson, executeJsonWithLimit } from "./gateway-ssh.mjs";
+import { executeGateway, executeJson, executeJsonWithLimit, openSsh } from "./gateway-ssh.mjs";
 
 const maxArchiveBytes = 4 * 1024 * 1024;
 const maxSourceBytes = 8 * 1024 * 1024;
@@ -19,6 +19,29 @@ const command =
 
 function webRoot() {
   return process.env.ROOKSTRIDE_WEB_ROOT ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
+}
+
+export async function openRelayedPairSsh(peer, node) {
+  const stream = await new Promise((opened, reject) => {
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      reject(new Error("connection"));
+    }, 12_000);
+    timer.unref();
+    peer.forwardOut("127.0.0.1", 0, node.address, node.sshPort, (error, channel) => {
+      clearTimeout(timer);
+      if (error || !channel) reject(new Error("connection"));
+      else if (timedOut) channel.destroy();
+      else opened(channel);
+    });
+  });
+  try {
+    return await openSsh(node, stream);
+  } catch (error) {
+    stream.destroy();
+    throw error;
+  }
 }
 
 export async function loadPairRecipe() {
@@ -75,8 +98,10 @@ export async function executePairRequest(client, { mode = "recipe", bundle, requ
   const source = await readFile(resolve(webRoot(), "scripts/pair_remote.py"));
   const header = JSON.stringify({ mode, bundle, request }) + "\n";
   const largeRequest = mode === "recovery" && request?.action === "rehearse-pair" ||
-    mode === "restore" && ["validate", "identity"].includes(request?.action);
-  const recoveryExport = mode === "recovery" && request?.action === "export";
+    mode === "restore" && ["validate", "identity"].includes(request?.action) ||
+    mode === "replacement" && request?.action === "restore-entry";
+  const recoveryExport = mode === "recovery" && request?.action === "export" ||
+    mode === "replacement" && request?.action === "snapshot";
   if (Buffer.byteLength(header) > (largeRequest ? maxRecoveryRequest : 65536))
     throw new Error("pair transport");
   const parts = [source.toString("base64") + "\n", header, ...(archive ? [archive] : [])];

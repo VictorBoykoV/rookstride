@@ -1,9 +1,11 @@
 import { getLanguage, getMessages } from "@/i18n/messages";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { headers } from "next/headers";
 import { Header, Footer } from "@/components/shell";
 import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
+import { hostedBetaOrigin, publicSiteOrigin } from "@/lib/web-runtime.mjs";
 import "./styles.css";
 
 const copy = getMessages("site").layout;
@@ -20,19 +22,23 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function Layout({ children }: { children: ReactNode }) {
+export default async function Layout({ children }: { children: ReactNode }) {
   const language = getLanguage("site");
+  const beta = hostedBetaOrigin();
+  const navigationOrigin = beta && beta.host === (await headers()).get("host") ? publicSiteOrigin()?.origin : undefined;
   return (
     <html lang={language.tag} dir={language.dir} data-scroll-behavior="smooth">
       <body className={`${GeistSans.variable} ${GeistMono.variable}`}>
         <a className="skip-link" href="#main">
           {copy.skip}
         </a>
-        <Header />
-        <div id="main" tabIndex={-1}>
-          {children}
+        <div className="site-content">
+          <Header navigationOrigin={navigationOrigin} />
+          <div id="main" tabIndex={-1}>
+            {children}
+          </div>
         </div>
-        <Footer />
+        <Footer navigationOrigin={navigationOrigin} workspace={beta?.href} />
       </body>
     </html>
   );

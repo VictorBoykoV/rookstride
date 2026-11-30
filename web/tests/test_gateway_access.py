@@ -1,17 +1,21 @@
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 
 
 WEB = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(WEB / "scripts"), str(WEB.parent / "server")]
-from gateway_access import CONFIG_MARKER, HELPER, SSH_CONFIG, SUDO_CONFIG, inspect
-from scoped_access import Access
+from gateway_access import CONFIG_MARKER, HELPER, HELPER_LAUNCHER, SSH_CONFIG, SUDO_CONFIG, change_credential, inspect
+from scoped_access import Access, Denied, make_key, proof_message
 
 
 class StandaloneAuthorityTests(unittest.TestCase):
@@ -97,6 +101,139 @@ class StandaloneAuthorityTests(unittest.TestCase):
 
     def status(self, request=None):
         return inspect(self.request if request is None else request, self.root, os.getuid(), self.now)
+
+    def native_invitation(self, access, digit, scope, claimed=None):
+        ident, account = "inv-" + digit * 32, "rsb" + digit * 20
+        access.put("invitation", ident, {
+            "id": ident, "role": "viewer", "scope": scope, "revoked": False,
+            "name": "Guest administrator", "account": account, "expires": int(time.time()) + 90,
+            "nonce": "private-fixture", "claimed_device": claimed,
+        })
+        access.put("credential", account, {"kind": "bootstrap", "invitation_id": ident, "revoked": False})
+        return ident, account
+
+    def test_scoped_inventory_and_native_revocation_refuse_other_scopes_and_stale_replays(self):
+        access = self.install()
+        self.write(HELPER, HELPER_LAUNCHER, 0o755)
+        self.write("opt/rookstride-access/scoped_access.py", b"fixture\n", 0o644)
+        (self.root / "run").mkdir(mode=0o755)
+        scope = {"kind": "protocol", "id": self.binding, "users": "own"}
+        eligible, account = self.native_invitation(access, "a", scope)
+        broader, _ = self.native_invitation(access, "b", {"kind": "server", "id": self.server, "users": "own"})
+        claimed, _ = self.native_invitation(access, "c", scope, claimed="device-fixture")
+        device, device_account = "dev-" + "d" * 32, "rsd" + "d" * 20
+        access.put("device", device, {
+            "id": device, "role": "user_manager", "name": "Fixture device", "revoked": False,
+            "account": device_account, "grant_id": "grant-fixture", "public_key": "private-fixture",
+        })
+        access.put("grant", "grant-fixture", {"scope": scope, "role": "user_manager", "revoked": False})
+        access.put("credential", device_account, {
+            "kind": "device", "device_id": device, "revoked": False,
+        })
+        list_request = self.request | {"action": "inventory"}
+        initial = list(access.db.iterdump())
+        inventory = self.status(list_request)
+        self.assertEqual(inventory["revision"], 1)
+        self.assertEqual([entry["id"] for entry in inventory["entries"]], [device, eligible])
+        self.assertNotIn("private-fixture", json.dumps(inventory))
+        self.assertEqual(list(access.db.iterdump()), initial)
+        revoked, forwarded = [], []
+        access.system = SimpleNamespace(revoke=revoked.append)
+
+        def dispatcher(command, input, **options):
+            self.assertEqual(command, [str(self.root / HELPER)])
+            self.assertTrue(options["capture_output"])
+            self.assertNotIn("SUDO_USER", options["env"])
+            self.assertNotIn("shell", options)
+            payload = json.loads(input)
+            forwarded.append(payload)
+            native = access.request("@owner", payload)
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "result": native}).encode())
+
+        request = self.request | {"action": "revoke", "kind": "invitation", "revision": 1}
+        for denied, revision in ((broader, 1), (claimed, 1), (eligible, 2)):
+            self.assertEqual(change_credential(request | {"id": denied, "revision": revision}, self.root,
+                                    os.getuid(), dispatcher), {"state": "conflict"})
+        self.assertEqual(forwarded, [])
+        self.assertEqual(change_credential(request | {"id": eligible}, self.root, os.getuid(), dispatcher),
+                         {"state": "revoked"})
+        self.assertEqual(change_credential(request | {"id": eligible}, self.root, os.getuid(), dispatcher),
+                         {"state": "conflict"})
+        self.assertEqual(forwarded, [{
+            "schema": 1, "operation": "invitations.revoke", "invitation_id": eligible,
+            "expected_revision": 1,
+        }])
+        self.assertEqual(revoked, [account])
+        self.assertFalse(access.get("invitation", broader)["revoked"])
+        self.assertTrue(access.get("invitation", eligible)["revoked"])
+        self.assertEqual(change_credential(request | {"kind": "device", "id": device, "revision": 2}, self.root,
+                                os.getuid(), dispatcher), {"state": "revoked"})
+        self.assertEqual(revoked, [account, device_account])
+        self.assertEqual(self.status(list_request)["entries"], [])
+
+    def test_role_change_preserves_the_current_protocol_scope_and_enforces_the_new_grant(self):
+        access = self.install()
+        self.write(HELPER, HELPER_LAUNCHER, 0o755)
+        self.write("opt/rookstride-access/scoped_access.py", b"fixture\n", 0o644)
+        (self.root / "run").mkdir(mode=0o755)
+        scope = {"kind": "protocol", "id": self.binding, "users": "all"}
+        access.system = SimpleNamespace(account=lambda *args: None)
+        invite = access.request("@owner", {"schema": 1, "operation": "invitations.create",
+                                           "role": "user_manager", "scope": scope, "expected_revision": 1})["invitation"]
+        bootstrap = invite["bootstrap"]["account"]
+        challenge = access.request(bootstrap, {"schema": 1, "operation": "enrollment.challenge"})
+        self.assertEqual(challenge["invitation_id"], invite["invitation_id"])
+        private, public = make_key()
+        self.write("synthetic-device-key", private.encode())
+        proof = proof_message({**challenge, "id": challenge["invitation_id"]}, public)
+        signature = subprocess.check_output(["/usr/bin/openssl", "dgst", "-sha256", "-sign",
+                                             str(self.root / "synthetic-device-key")], input=proof)
+        enrollment = access.request(bootstrap, {"schema": 1, "operation": "enrollment.accept",
+                                                "public_key": public, "signature": base64.b64encode(signature).decode()})
+        device, account, grant = (enrollment[key] for key in ("device_id", "account", "grant_id"))
+        saved_device = access.get("device", device)
+        current_grant = access.get("grant", grant)
+        revision = access.revision()
+        vpn = (self.root / self.native).read_bytes()
+        forwarded = []
+
+        def dispatcher(command, input, **options):
+            self.assertEqual(command, [str(self.root / HELPER)])
+            payload = json.loads(input)
+            forwarded.append(payload)
+            native = access.request("@owner", payload)
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "result": native}).encode())
+
+        request = self.request | {"action": "role", "kind": "device", "id": device,
+                                  "revision": revision, "role": "viewer"}
+        def run(details):
+            return change_credential(details, self.root, os.getuid(), dispatcher)
+
+        for invalid in ({"role": "owner"}, {"scope": scope}, {"kind": "invitation", "id": "inv-" + "b" * 32}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                run(request | invalid)
+        for changed in ({"revision": revision - 1}, {"role": "user_manager"}, {"id": "dev-" + "b" * 32}):
+            self.assertEqual(run(request | changed), {"state": "conflict"})
+        access.put("grant", grant, current_grant | {"scope": {"kind": "server", "id": self.server, "users": "all"}})
+        self.assertEqual(run(request), {"state": "conflict"})
+        access.put("grant", grant, current_grant | {"id": "grant-" + "c" * 32})
+        self.assertEqual(run(request), {"state": "conflict"})
+        access.put("grant", grant, current_grant)
+        access.put("device", "dev-" + "c" * 32, {"grant_id": grant})
+        self.assertEqual(run(request), {"state": "conflict"})
+        access.db.execute("DELETE FROM records WHERE kind=? AND id=?", ("device", "dev-" + "c" * 32))
+        self.assertEqual(forwarded, [])
+        self.assertIn("users.create", access.request(account, {"schema": 1, "operation": "capabilities"})["capabilities"])
+
+        self.assertEqual(run(request), {"state": "updated"})
+        self.assertEqual(run(request), {"state": "conflict"})
+        self.assertEqual(forwarded, [{"schema": 1, "operation": "grants.update", "grant_id": grant,
+                                      "role": "viewer", "scope": scope, "expected_revision": revision}])
+        self.assertEqual(access.get("device", device), saved_device)
+        self.assertEqual(access.get("grant", grant), current_grant | {"role": "viewer"})
+        self.assertEqual((self.root / self.native).read_bytes(), vpn)
+        with self.assertRaisesRegex(Denied, "does not permit"):
+            access.request(account, {"schema": 1, "operation": "users.create", "object_id": self.binding})
 
     def test_counts_only_current_scope_credentials_and_does_not_write(self):
         access = self.install()

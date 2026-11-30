@@ -11,6 +11,7 @@ import {
   ubuntuVersions,
 } from "@/lib/gateway-input.mjs";
 import styles from "./server-setup.module.css";
+import { WorkerQueueStatus } from "./worker-queue";
 
 export type UbuntuRecoveryRecord = NonNullable<
   ReturnType<typeof readUbuntuRecovery>
@@ -164,6 +165,7 @@ export function UbuntuReinstallTools({
               </button>
             </div>
           </fieldset>
+          <WorkerQueueStatus actions={["ubuntuApply"]} />
         </form>
       ) : (
         <form method="post" onSubmit={prepare}>
@@ -182,6 +184,7 @@ export function UbuntuReinstallTools({
               {text.review}
             </button>
           </fieldset>
+          <WorkerQueueStatus actions={["ubuntuReview"]} />
         </form>
       )}
     </section>
@@ -321,6 +324,7 @@ export function UbuntuRecoveryTools({
               {text.check}
             </button>
           </fieldset>
+          <WorkerQueueStatus actions={["ubuntuResume"]} />
         </form>
       )}
       <div className="button-row">

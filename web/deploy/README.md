@@ -42,6 +42,43 @@ Forward the port over the pinned operator SSH connection and open `http://127.0.
 
 Only the private listener uses port `3100`. The `serve.mjs public` role listens separately on loopback port `3101` with the reader route policy. The provided unit starts the private role. For public operation, provision a distinct unprivileged reader service with its own state and secret, populated from a reviewed approved-content export. Keep accounts, editor state, unpublished data and the editor service's secret and database outside the reader's filesystem access. The publishing export is a separate gate. Point the external reverse proxy only to the verified reader instance and verify its hostname, TLS and allowed routes before opening access.
 
+## Internal deployment count
+
+Configure one production hosted browser worker to own the deployment count.
+Give its service these settings:
+
+- `ROOKSTRIDE_DEPLOYMENT_COUNTER_LEDGER` – absolute path to a SQLite file inside the worker's restricted persistent state directory. The worker owns the ledger with mode `0600`.
+- `ROOKSTRIDE_DEPLOYMENT_COUNTER_SINCE` – first counting date in UTC, in `YYYY-MM-DD` format. Select the start date when enabling the ledger. An existing ledger keeps its original date.
+
+The total and counting period are available to operators through a read-only
+query of the private ledger. Keep the ledger, its settings and its backups
+inaccessible to the public reader. Keep staging workers out of the production
+writer configuration.
+
+```sql
+SELECT since, count FROM aggregate WHERE singleton = 1;
+```
+
+For an existing deployment, remove the retired
+`ROOKSTRIDE_DEPLOYMENT_COUNTER_SNAPSHOT` setting from the reader and verify
+the homepage omits the total. Switch the writer to the new release with the
+same ledger and date. After confirming the worker still records successes,
+remove the retired writer setting, its dedicated snapshot directory access
+and the old public-reader snapshot. The existing ledger needs no migration.
+
+Each verified new hosted browser job counts once, including a Double VPN
+installation. Demo, local, assistant, failure, adoption and recovery actions
+do not produce events. An unverified installation interrupted by a worker
+restart remains uncounted. No earlier test results are backfilled.
+
+Keep the ledger private. Opaque event IDs expire after seven days and are
+pruned at startup, on writes and daily. The ledger contains the counting
+date, total and temporary deduplication IDs and expiry times. Pause the writer
+or use a consistent SQLite backup to copy it. Restore the ledger to the same
+private path and retain the original date. Restored totals reflect the jobs
+present at the backup point. Preserve a single writer as readers or mirrors
+are added.
+
 ## Back up and restore
 
 Stop the service and confirm no other instance is writing to this dataset before taking a snapshot. SQLite's backup operation captures a consistent database, and stopping the writer keeps the corresponding media directory stable. Use a new destination inside a private staging directory writable by the service user, outside the release tree and active dataset. Run these examples as the service user with the matching release's Node and `cms-state.mjs`.

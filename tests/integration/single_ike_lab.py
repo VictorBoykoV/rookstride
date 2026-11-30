@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Disposable-only IKEv2 namespace client for the single-server coexistence lab."""
-import json,os,subprocess,sys,tempfile
+import ipaddress,json,os,subprocess,sys,tempfile
 from pathlib import Path
 
 CHILD=r'''
@@ -30,8 +30,9 @@ finally:
  except subprocess.TimeoutExpired:starter.kill();starter.wait()
 '''
 
-def probe(login,password):
+def probe(login,password,identity='@vpn.example.net',ca=None):
  assert os.environ.get('ROOKSTRIDE_DISPOSABLE_LAB')=='yes' and os.geteuid()==0
+ if identity!='@vpn.example.net':identity=str(ipaddress.IPv4Address(identity))
  network='rs-coexist-ike';host='rs-ike-host';peer='rs-ike-peer'
  def command(args,check=True,timeout=120):
   p=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
@@ -42,9 +43,9 @@ def probe(login,password):
  assert not any(v.get('ifname')==host for v in json.loads(command(['ip','-j','link'])))
  with tempfile.TemporaryDirectory(prefix='rook-ike-lab-') as directory:
   p=Path(directory);p.chmod(0o700);(p/'run').mkdir();(p/'ipsec.d/cacerts').mkdir(parents=True)
-  (p/'ipsec.d/cacerts/ca.pem').write_bytes(Path('/etc/ipsec.d/cacerts/single-vps-ca.pem').read_bytes())
+  (p/'ipsec.d/cacerts/ca.pem').write_bytes(ca if ca is not None else Path('/etc/ipsec.d/cacerts/single-vps-ca.pem').read_bytes())
   (p/'strongswan.conf').write_text('charon { load_modular = yes\n plugins { include /etc/strongswan.d/charon/*.conf\n resolve { load = no }\n }\n}\n')
-  (p/'ipsec.conf').write_text('config setup\nconn coexist\n auto=add\n keyexchange=ikev2\n left=%defaultroute\n leftsourceip=%config\n leftauth=eap-mschapv2\n eap_identity='+login+'\n right=198.18.253.1\n rightid=@vpn.example.net\n rightauth=pubkey\n rightsubnet=0.0.0.0/0\n fragmentation=yes\n forceencaps=yes\n')
+  (p/'ipsec.conf').write_text('config setup\nconn coexist\n auto=add\n keyexchange=ikev2\n left=%defaultroute\n leftsourceip=%config\n leftauth=eap-mschapv2\n eap_identity='+login+'\n right=198.18.253.1\n rightid='+identity+'\n rightauth=pubkey\n rightsubnet=0.0.0.0/0\n fragmentation=yes\n forceencaps=yes\n')
   escaped=password.replace('\\','\\\\').replace('"','\\"');(p/'ipsec.secrets').write_text(login+' : EAP "'+escaped+'"\n');(p/'ipsec.secrets').chmod(0o600)
   (p/'client.py').write_text(CHILD)
   try:

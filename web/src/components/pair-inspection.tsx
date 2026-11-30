@@ -1,6 +1,10 @@
 "use client";
 
+import type { OwnerSetup } from "@/lib/browser-record-file";
+import type { BundleProfile } from "@/lib/connection-bundle";
+
 import {
+  Fragment,
   useCallback,
   useEffect,
   useRef,
@@ -9,31 +13,55 @@ import {
 } from "react";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
-import { hostedPairExits, isMixedPairEntry, isMixedPairExit, pairExitPorts, pairProfileExtension, validVpnPassword } from "@/lib/gateway-input.mjs";
+import { hostedPairExits, isMixedPairEntry, isMixedPairExit, pairExitPorts, pairProfileExtension, profileDownloadFilename, readServerRecord, serverDownloadFilename, validVpnPassword } from "@/lib/gateway-input.mjs";
+import { createPracticePair, practicePairServers } from "@/lib/practice-gateway";
 import { gatewayMessage } from "@/lib/gateway-messages";
+import { hostedRequestHeaders, rememberWorkspace, savedReceipt, type OperationReceipt } from "@/lib/hosted-admission-client";
+import { focusWorkspaceStep, showWorkspaceDetails } from "./gateway-frame";
+import { DownloadNames, InstallationProgress, ManagementNav, ProtocolGrid, ServerRecordPanel, WorkspaceGuide, type ManagementArea, type WorkspaceStep } from "./guided-workspace";
+import { Icon } from "./icons";
 import { PairManagement, pairLogin, savePairFile } from "./pair-management";
+import { HostedAssistantAccess } from "./hosted-assistant-access";
+import { SavedOperationStatus, useWorkerQueue, WorkerQueueCancelled, WorkerQueueContext, WorkerQueueStatus } from "./worker-queue";
 import {
   PairRebuild,
   rebuildOperation,
   type RebuildState,
 } from "./pair-rebuild";
-import { ServerConnectionFields } from "./server-connection-fields";
+import {
+  clearServerPassword,
+  EncryptedServerRecordDownload,
+  fillServerRecord,
+  pinServerConnection,
+  readServerConnection,
+  SavedServerRecordInput,
+  ServerConnectionFields,
+  type DetectedPair,
+  useHostKeyReview,
+} from "./server-connection-fields";
 import styles from "./server-setup.module.css";
 
 const roles = ["entry", "exit"] as const;
+type Role = (typeof roles)[number];
+type Method = keyof typeof pairExitPorts;
+const methods = Object.keys(pairExitPorts) as Method[];
+const sessionPattern = /^[A-Za-z0-9_-]{43}$/;
+const approvalPattern = /^[A-Za-z0-9_-]{32}$/;
 type NodeState =
   "ready" | "occupied" | "unsupported" | "unavailable" | "identityMismatch";
 type Inspection = Record<
-  (typeof roles)[number],
+  Role,
   { state: NodeState; os?: string }
 >;
 type PairReview = Record<
-  (typeof roles)[number],
+  Role,
   { address: string; os: string }
 > & {
   login: string;
   entryProtocol?: Exclude<keyof typeof pairExitPorts, "awg">;
   exitProtocol?: Exclude<keyof typeof pairExitPorts, "awg">;
+  exitReplacementReview?: true;
+  memberReplacement?: true;
 };
 type Progress = {
   state:
@@ -53,21 +81,25 @@ function postPair(
   body: { action: string },
   session?: string,
   signal?: AbortSignal,
+  dispatch?: ReturnType<typeof useWorkerQueue>["request"],
+  started?: () => void,
 ) {
-  return fetch(invite ? "/vpn/api" : "/api/gateway", {
+  const path = invite === undefined ? "/api/gateway" : "/vpn/api";
+  const options: RequestInit = {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...(["pairRehearse", "pairRebuildReview", "pairRebuildResume"].includes(
         body.action,
       ) && { "X-Rookstride-Recovery": "1" }),
-      ...(invite && { "X-Rookstride-Invite": invite }),
+      ...hostedRequestHeaders(invite),
       ...(session && { Authorization: `Bearer ${session}` }),
     },
     body: JSON.stringify(body),
     cache: "no-store",
     signal,
-  });
+  };
+  return dispatch ? dispatch(path, body, options, started) : fetch(path, options);
 }
 
 async function pairProgress(response: Response): Promise<Progress> {
@@ -91,31 +123,61 @@ async function pairProgress(response: Response): Promise<Progress> {
   }
 }
 
-async function checkProgress(
-  invite: string | undefined,
-  session: string,
-  signal: AbortSignal,
-) {
-  const response = await postPair(
-    invite,
-    { action: "pairStatus" },
-    session,
-    signal,
-  );
-  return pairProgress(response);
-}
-
 export function PairInspection({
+  practice = false,
   invite,
   pairRebuild = false,
   pairExitChoices = false,
+  allPairMethods = false,
+  hostedDiscovery = false,
+  hostedAssistant = false,
+  flexibleTargets = false,
+  changeSetupType,
+  manageExisting = false,
+  detectedPair,
+  takeDetectedPassword,
+  resumeSession,
+  resumeReceipt,
+  connectionStarted,
+  savedSetup,
+  onSaveOwnerSetup,
+  onCloseOwnerSetup,
+  onBundleProfile,
+  connectGuide = "/connect",
 }: {
+  practice?: boolean;
   invite?: string;
   pairRebuild?: boolean;
   pairExitChoices?: boolean;
+  allPairMethods?: boolean;
+  hostedDiscovery?: boolean;
+  hostedAssistant?: boolean;
+  flexibleTargets?: boolean;
+  changeSetupType?: () => void;
+  manageExisting?: boolean;
+  detectedPair?: DetectedPair;
+  takeDetectedPassword?: () => string;
+  resumeSession?: string;
+  resumeReceipt?: OperationReceipt;
+  connectionStarted?: () => void;
+  savedSetup?: OwnerSetup;
+  onSaveOwnerSetup?: (setup: OwnerSetup) => void;
+  onCloseOwnerSetup?: () => void;
+  onBundleProfile?: (profile: BundleProfile) => void;
+  connectGuide?: string;
 }) {
   const copy = useMessages("manage");
   const text = copy.pair;
+  const hosted = invite !== undefined;
+  const beta = invite === "";
+  const [simulation] = useState(() => practice ? createPracticePair() : null);
+  const { request: dispatch, status: queueStatus } = useWorkerQueue(beta && !practice, "pair");
+  const waitingForWorker = queueStatus.activity?.phase === "waiting";
+  const sendPair = useCallback((body: { action: string; [key: string]: unknown }, session?: string, signal?: AbortSignal, started?: () => void) =>
+    simulation ? Promise.resolve(simulation.request(body, session))
+      : postPair(invite, body, session, signal, dispatch, started), [dispatch, invite, simulation]);
+  const checkProgress = useCallback((session: string, signal: AbortSignal) =>
+    sendPair({ action: "pairStatus" }, session, signal).then(pairProgress), [sendPair]);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState<
     | "inspect"
@@ -131,23 +193,106 @@ export function PairInspection({
     | null
   >(null);
   const [inspection, setInspection] = useState<Inspection | null>(null);
+  const [checked, setChecked] = useState<{ session: string; addresses: Record<Role, string> } | null>(null);
+  const [methodsByRole, setMethodsByRole] = useState<Record<Role, Method>>({ entry: "awg", exit: "awg" });
   const [notice, setNotice] = useState("");
-  const [session, setSession] = useState("");
+  const [lastReceipt, setLastReceipt] = useState<OperationReceipt>();
+  const [session, setCurrentSession] = useState(resumeSession ?? "");
+  const [rehydrating, setRehydrating] = useState(Boolean(resumeSession));
+  const [serverRecords, setServerRecords] = useState<Record<Role, NonNullable<ReturnType<typeof readServerRecord>>> | null>(null);
+  const setSession = useCallback((value: string) => {
+    setCurrentSession(value);
+    if (beta && !practice) rememberWorkspace("pair", value);
+  }, [beta, practice]);
   const [review, setReview] = useState<PairReview | null>(null);
+  const [approval, setApproval] = useState<string>();
+  const profileDetails = useRef<HTMLHeadingElement>(null);
+  const [fileLabel, setFileLabel] = useState("");
+  const [destination, setDestination] = useState<"connect" | "manage">(manageExisting || resumeSession ? "manage" : "connect");
+  const [area, setArea] = useState<ManagementArea>("overview");
   const [progress, setProgress] = useState<Progress>({ state: "reviewed" });
   const [rebuildState, setRebuildState] = useState<RebuildState>("idle");
   const [reconnecting, setReconnecting] = useState("");
   const [reconnectEpoch, setReconnectEpoch] = useState(0);
   const [rebuildView, resetRebuildView] = useState(0);
+  const [passwordEpoch, resetPasswordVisibility] = useState(0);
+  const { review: reviewHostKeys, dialog: hostKeyDialog } = useHostKeyReview();
   const rebuildActive = rebuildState !== "idle";
-  const canChooseExit = !invite || pairExitChoices || pairRebuild;
+  const canSwapServers = !hosted || flexibleTargets;
+  const canChooseBothProtocols = canSwapServers || allPairMethods;
+  const canChooseExit = canChooseBothProtocols || pairExitChoices || pairRebuild;
+  const canDiscover = !practice && (!hosted || hostedDiscovery) && !reconnecting;
+  const connectionForm = useRef<HTMLFormElement>(null);
+  const detectedPrefilled = useRef(false);
   const request = useRef<AbortController | null>(null);
+  const setupHeading = useRef<HTMLHeadingElement>(null);
+  const protocolHeading = useRef<HTMLHeadingElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
+    if (!ready || !savedSetup?.exit || !connectionForm.current) return;
+    fillServerRecord(connectionForm.current, savedSetup.entry.server, "entry-", savedSetup.entry.password);
+    fillServerRecord(connectionForm.current, savedSetup.exit.server, "exit-", savedSetup.exit.password);
+  }, [ready, savedSetup]);
+
+  useEffect(() => {
+    if (!detectedPair || detectedPrefilled.current || !connectionForm.current) return;
+    const { role, peerAddress, connection } = detectedPair;
+    const peerRole = role === "entry" ? "exit" : "entry";
+    const form = connectionForm.current;
+    fillServerRecord(form, connection, role + "-", takeDetectedPassword?.());
+    const peer = form.elements.namedItem(peerRole + "-address") as HTMLInputElement;
+    peer.value = peerAddress;
+    detectedPrefilled.current = true;
+  }, [detectedPair, takeDetectedPassword]);
+
+  function readPairRecords(servers: { entry?: unknown; exit?: unknown } | null | undefined) {
+    const entry = readServerRecord(servers?.entry);
+    const exit = readServerRecord(servers?.exit);
+    return entry && exit ? { entry, exit } : null;
+  }
+
+  useEffect(() => {
+    if (practice && connectionForm.current) {
+      for (const role of roles)
+        fillServerRecord(connectionForm.current, practicePairServers[role], role + "-", copy.practice.examplePassword);
+    }
     setReady(true);
     return () => request.current?.abort();
-  }, []);
+  }, [copy.practice.examplePassword, practice]);
+  useEffect(() => {
+    if (!resumeSession) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await sendPair({ action: "pairStatus" }, resumeSession, controller.signal);
+        const next = await pairProgress(response.clone());
+        const { pair, approval, servers } = response.ok ? await response.json() : {};
+        if (controller.signal.aborted) return;
+        if (typeof pair?.login !== "string" || !pairLogin.test(pair.login) ||
+            !roles.every((role) => typeof pair[role]?.address === "string" && typeof pair[role].os === "string")) {
+          if ([401, 403, 404, 410].includes(response.status)) setSession("");
+          setNotice(text.progress[next.state === "expired" ? "expired" : "unavailable"]);
+          return;
+        }
+        setReview(pair);
+        setApproval(typeof approval === "string" && approvalPattern.test(approval) ? approval : undefined);
+        setServerRecords(readPairRecords(servers));
+        setProgress(next);
+      } catch {
+        if (!controller.signal.aborted) setNotice(text.progress.unavailable);
+      } finally {
+        if (!controller.signal.aborted) setRehydrating(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [resumeSession, sendPair, setSession, text.progress]);
+  useEffect(() => {
+    if (changeSetupType) focusWorkspaceStep(setupHeading.current);
+  }, [changeSetupType]);
+  useEffect(() => {
+    if (checked) focusWorkspaceStep(protocolHeading.current);
+  }, [checked]);
   useEffect(() => {
     if (review) reviewHeading.current?.focus();
   }, [review]);
@@ -158,13 +303,10 @@ export function PairInspection({
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
-      const update = await checkProgress(
-        invite,
-        session,
-        controller.signal,
-      ).catch((): Progress => ({ state: "unavailable" }));
+      const update = await checkProgress(session, controller.signal).catch((): Progress => ({ state: "unavailable" }));
       if (controller.signal.aborted) return;
       setProgress(update);
+      if (beta && ["expired", "unavailable"].includes(update.state)) setLastReceipt(savedReceipt());
       if (update.state === progress.state) timer = setTimeout(poll, 2000);
     }
     timer = setTimeout(poll, 2000);
@@ -172,22 +314,22 @@ export function PairInspection({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [invite, session, progress.state]);
+  }, [beta, checkProgress, session, progress.state]);
 
   const postRebuild = useCallback(
     async (body: { action: string }, signal: AbortSignal) => {
-      const response = await postPair(invite, body, session, signal);
+      const response = await sendPair(body, session, signal);
       if (
         response.status !== 401 ||
         !session ||
         body.action !== "pairRebuildStatus"
       )
         return response;
-      const scoped = await postPair(invite, body, undefined, signal);
+      const scoped = await sendPair(body, undefined, signal);
       if (scoped.ok && !signal.aborted) setSession("");
       return scoped;
     },
-    [invite, session],
+    [sendPair, session, setSession],
   );
 
   async function perform(
@@ -202,12 +344,50 @@ export function PairInspection({
     setNotice("");
     try {
       await work(controller.signal);
-    } catch {
-      if (!controller.signal.aborted) setNotice(fallback);
+    } catch (error) {
+      if (!controller.signal.aborted && !(error instanceof WorkerQueueCancelled)) setNotice(fallback);
     } finally {
       if (!controller.signal.aborted) setBusy(null);
       request.current = null;
     }
+  }
+
+  function swapServers() {
+    const form = connectionForm.current;
+    if (!form || request.current) return;
+    for (const name of ["address", "sshPort", "fingerprint", "keyType", "password"]) {
+      const entry = form.elements.namedItem(`entry-${name}`) as HTMLInputElement | HTMLSelectElement;
+      const exit = form.elements.namedItem(`exit-${name}`) as HTMLInputElement | HTMLSelectElement;
+      const originalEntry = entry.value;
+      entry.value = exit.value;
+      exit.value = originalEntry;
+    }
+    resetPasswordVisibility((previous) => previous + 1);
+  }
+
+  function rememberPairRecords(nodes: Record<Role, ReturnType<typeof readServerConnection>>) {
+    const [entry, exit] = roles.map((role) => {
+      const { address, sshPort, fingerprint, keyType, sshUser } = nodes[role];
+      return readServerRecord({ version: keyType ? 2 : 1, address, sshPort, fingerprint, ...(keyType && { keyType }), ...(sshUser && { sshUser }) });
+    });
+    setServerRecords(entry && exit ? { entry, exit } : null);
+  }
+
+  async function saveServer(role: Role) {
+    if (!serverRecords) return;
+    const response = new Response(JSON.stringify(serverRecords[role], null, 2) + "\n", {
+      headers: { "Content-Type": "application/octet-stream" },
+    });
+    const filename = serverDownloadFilename({ ...serverRecords[role], role, label: fileLabel });
+    if (await savePairFile(response, filename, new AbortController().signal)) {
+      setNotice(copy.live.notices.serverRecordSaved);
+    }
+  }
+
+  function openDestination(next: "connect" | "manage") {
+    setDestination(next);
+    if (next === "manage") setArea("overview");
+    requestAnimationFrame(() => focusWorkspaceStep(setupHeading.current));
   }
 
   function check(event: FormEvent<HTMLFormElement>) {
@@ -215,85 +395,62 @@ export function PairInspection({
     if (!ready || request.current) return;
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     const reconnectingPair = pairRebuild && rebuildOperation.test(reconnecting);
-    const adopted =
-      !reconnectingPair &&
-      submitter instanceof HTMLButtonElement &&
-      submitter.value === "adopt";
-    const applying =
-      !adopted &&
-      !reconnectingPair &&
-      (Boolean(invite) ||
-        (submitter instanceof HTMLButtonElement &&
-          submitter.value === "review"));
+    const adopted = !reconnectingPair && (manageExisting ||
+      submitter instanceof HTMLButtonElement && submitter.value === "adopt");
     const form = event.currentTarget;
     const data = new FormData(form);
-    const login = String(data.get("login") ?? "").trim();
-    const selectedEntry = data.get("entryProtocol");
-    const entryProtocol = !invite && applying && isMixedPairEntry(selectedEntry) ? selectedEntry : undefined;
-    const selectedExit = data.get("exitProtocol");
-    const exitProtocol = canChooseExit && applying && isMixedPairExit(selectedExit)
-      ? selectedExit
-      : undefined;
-    if (applying && !pairLogin.test(login)) {
-      setNotice(text.invalidLogin);
-      (form.elements.namedItem("login") as HTMLInputElement).focus();
-      return;
-    }
-    const nodes = Object.fromEntries(
-      roles.map((role) => {
-        const password = role + "-password";
-        const keyType = data.get(role + "-keyType");
-        const value = data.get(password);
-        (form.elements.namedItem(password) as HTMLInputElement).value = "";
-        data.delete(password);
-        return [
-          role,
-          {
-            address: String(data.get(role + "-address")).trim(),
-            sshPort: Number(data.get(role + "-sshPort")),
-            fingerprint: String(data.get(role + "-fingerprint")).trim(),
-            ...(keyType === "ecdsa-sha2-nistp256" && { keyType }),
-            password: value,
-          },
-        ];
-      }),
-    );
+    const nodes = {
+      entry: readServerConnection(data, "entry-"),
+      exit: readServerConnection(data, "exit-"),
+    };
+    resetPasswordVisibility((previous) => previous + 1);
     setInspection(null);
     const fallback = reconnectingPair
       ? text.rebuild.reconnectFailed
       : adopted
         ? text.adoptFailed
-        : applying
-          ? text.reviewFailed
-          : text.unreadable;
+        : text.unreadable;
     void perform(
       reconnectingPair
         ? "rebuild"
         : adopted
           ? "adopt"
-          : applying
-            ? "review"
-            : "inspect",
+          : "inspect",
       async (signal) => {
-        const response = await postPair(
-          invite,
+        const unpinned = roles.filter((role) => !nodes[role].fingerprint);
+        if (canDiscover && unpinned.length) {
+          const accepted = await reviewHostKeys(
+            unpinned.map((role) => ({ label: text[role], connection: nodes[role] })),
+            (body) => sendPair(body, undefined, signal),
+            beta,
+          ).catch((error) => {
+            if (error instanceof WorkerQueueCancelled) throw error;
+            if (!signal.aborted) setNotice(error instanceof Error && error.name !== "TypeError"
+              ? error.message : copy.live.firstConnectionFailed);
+            return false;
+          });
+          if (!accepted || signal.aborted) return;
+          for (const role of unpinned) pinServerConnection(form, nodes[role], role + "-");
+        }
+        const pending = sendPair(
           {
             action: reconnectingPair
               ? "pairRebuildReconnect"
               : adopted
                 ? "pairAdopt"
-                : applying
-                  ? "pairReview"
-                  : "inspectPair",
+                : "pairInspect",
             ...nodes,
             ...(reconnectingPair && { operation: reconnecting }),
-            ...(applying && { login }),
-            ...(entryProtocol && { entryProtocol }),
-            ...(exitProtocol && { exitProtocol }),
           },
           undefined,
           signal,
+          () => {
+            for (const role of roles) clearServerPassword(form, data, role + "-");
+            connectionStarted?.();
+          },
         );
+        for (const role of roles) nodes[role].password = null;
+        const response = await pending;
         const result = await response.json().catch(() => null);
         if (!response.ok) {
           setNotice(gatewayMessage(copy.gateway, result?.messageKey, fallback));
@@ -303,7 +460,7 @@ export function PairInspection({
           if (
             result?.operation !== reconnecting ||
             typeof result?.session !== "string" ||
-            !/^[A-Za-z0-9_-]{43}$/.test(result.session) ||
+            !sessionPattern.test(result.session) ||
             (result.entryProtocol !== undefined && !isMixedPairEntry(result.entryProtocol)) ||
             (result.exitProtocol !== undefined && !isMixedPairExit(result.exitProtocol)) ||
             result.pair?.entryProtocol !== result.entryProtocol ||
@@ -317,18 +474,15 @@ export function PairInspection({
           setReconnectEpoch((current) => current + 1);
           return;
         }
-        if (applying || adopted) {
-          const state = adopted ? "installed" : "reviewed";
+        if (adopted) {
           if (
-            result?.state !== state ||
+            result?.state !== "installed" ||
             typeof result.session !== "string" ||
-            !/^[A-Za-z0-9_-]{43}$/.test(result.session) ||
+            !sessionPattern.test(result.session) ||
             typeof result.pair?.login !== "string" ||
             !pairLogin.test(result.pair.login) ||
-            (applying && result.pair.login !== login) ||
             (result.pair.entryProtocol !== undefined && !isMixedPairEntry(result.pair.entryProtocol)) ||
             (result.pair.exitProtocol !== undefined && !isMixedPairExit(result.pair.exitProtocol)) ||
-            (applying && (result.pair.entryProtocol !== entryProtocol || result.pair.exitProtocol !== exitProtocol)) ||
             !roles.every(
               (role) =>
                 result.pair?.[role]?.address === nodes[role].address &&
@@ -339,8 +493,10 @@ export function PairInspection({
             return;
           }
           setSession(result.session);
+          rememberPairRecords(nodes);
           setReview(result.pair);
-          setProgress({ state });
+          setApproval(undefined);
+          setProgress({ state: "installed" });
           return;
         }
         if (
@@ -351,47 +507,122 @@ export function PairInspection({
           setNotice(fallback);
           return;
         }
-        setInspection(result);
+        const display: Inspection = { entry: result.entry, exit: result.exit };
+        if (roles.every((role) => display[role].state === "ready")) {
+          if (typeof result.session !== "string" || !sessionPattern.test(result.session)) {
+            setNotice(fallback);
+            return;
+          }
+          setChecked({ session: result.session, addresses: { entry: nodes.entry.address, exit: nodes.exit.address } });
+          rememberPairRecords(nodes);
+          setMethodsByRole({ entry: "awg", exit: "awg" });
+        }
+        setInspection(display);
       },
       fallback,
     );
+  }
+
+  async function forgetCheck(session: string, signal: AbortSignal) {
+    const response = await sendPair({ action: "pairClose" }, session, signal);
+    if ((!response.ok && response.status !== 401) || signal.aborted) return false;
+    setChecked(null);
+    setInspection(null);
+    requestAnimationFrame(() => focusWorkspaceStep(setupHeading.current));
+    return true;
+  }
+
+  function reviewProtocols(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!checked || request.current) return;
+    const form = event.currentTarget;
+    const login = String(new FormData(form).get("login") ?? "").trim();
+    if (!pairLogin.test(login)) {
+      setNotice(text.invalidLogin);
+      (form.elements.namedItem("login") as HTMLInputElement).focus();
+      return;
+    }
+    const entryProtocol = canChooseBothProtocols && isMixedPairEntry(methodsByRole.entry)
+      ? methodsByRole.entry : undefined;
+    const exitProtocol = canChooseExit && isMixedPairExit(methodsByRole.exit)
+      ? methodsByRole.exit : undefined;
+    void perform("review", async (signal) => {
+      const intent = {
+        action: "pairReview",
+        login,
+        ...(entryProtocol && { entryProtocol }),
+        ...(exitProtocol && { exitProtocol }),
+      };
+      const response = await sendPair(intent, checked.session, signal);
+      const result = await response.json().catch(() => null);
+      if (signal.aborted) return;
+      if (
+        !response.ok || result?.state !== "reviewed" || result.session !== checked.session ||
+        (beta && (typeof result.approval !== "string" || !approvalPattern.test(result.approval))) ||
+        result.pair?.login !== login || result.pair.entryProtocol !== entryProtocol ||
+        result.pair.exitProtocol !== exitProtocol || !roles.every((role) =>
+          result.pair?.[role]?.address === checked.addresses[role] &&
+          typeof result.pair[role].os === "string",
+        )
+      ) {
+        await forgetCheck(checked.session, signal);
+        setNotice(gatewayMessage(copy.gateway, result?.messageKey, text.reconnectForReview));
+        return;
+      }
+      setChecked(null);
+      setInspection(null);
+      setSession(result.session);
+      setReview(result.pair);
+      setApproval(result.approval);
+      setProgress({ state: "reviewed" });
+    }, text.reviewFailed);
   }
 
   function install(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     if (progress.state !== "reviewed" || data.get("confirmed") !== "on") return;
+    if (beta && !approval) {
+      setNotice(text.reconnectForReview);
+      return;
+    }
     const vpnPassword = data.get("vpnPassword");
     if (review?.entryProtocol === "ikev2" && !validVpnPassword(vpnPassword)) {
       setNotice(text.invalidVpnPassword);
       return;
     }
-    event.currentTarget.reset();
+    const form = event.currentTarget;
     changePair("apply", { action: "pairApply", confirmed: true,
-      ...(review?.entryProtocol === "ikev2" && { vpnPassword }) });
+      ...(approval && { review: approval }),
+      ...(review?.entryProtocol === "ikev2" && { vpnPassword }) }, () => form.reset());
   }
 
   function changePair(
     action: "apply" | "remove",
     body: { action: string; [key: string]: unknown },
+    started?: () => void,
   ) {
     const fallback =
       action === "apply" ? text.applyFailed : text.management.removeUnconfirmed;
     void perform(
       action,
       async (signal) => {
-        const outcome = await postPair(invite, body, session, signal)
+        const outcome = await sendPair(body, session, signal, started)
           .then(pairProgress)
-          .catch((): Progress => ({ state: "unavailable" }));
+          .catch((error): Progress => {
+            if (error instanceof WorkerQueueCancelled) throw error;
+            return { state: "unavailable" };
+          });
         const update =
           outcome.state === "unavailable" && !signal.aborted
-            ? await checkProgress(invite, session, signal).catch(
+            ? await checkProgress(session, signal).catch(
                 (): Progress => ({
                   state: "unavailable",
                 }),
               )
             : outcome;
         if (signal.aborted) return;
+        if (action === "apply" && ["installing", "installed"].includes(update.state)) setDestination("connect");
         setProgress(update);
         if (
           update.state === "reviewed" ||
@@ -407,7 +638,7 @@ export function PairInspection({
     void perform(
       "status",
       async (signal) => {
-        setProgress(await checkProgress(invite, session, signal));
+        setProgress(await checkProgress(session, signal));
       },
       text.progress.unavailable,
     );
@@ -417,13 +648,13 @@ export function PairInspection({
     body: { action: string },
     signal: AbortSignal,
   ) {
-    const response = await postPair(invite, body, session, signal);
+    const response = await sendPair(body, session, signal);
     if (response.status === 401 && !signal.aborted)
       setProgress({ state: "expired" });
     return response;
   }
 
-  function download(login?: string) {
+  function download(login?: string, toBundle = false) {
     if (!review || progress.state !== "installed") return;
     void perform(
       "profile",
@@ -433,10 +664,23 @@ export function PairInspection({
           signal,
         );
         if (response.status === 401) return;
+        if (toBundle && login && onBundleProfile) {
+          if (!response.ok || !response.headers.get("content-type")?.startsWith("application/octet-stream"))
+            throw new Error(text.downloadFailed);
+          const format = review.entryProtocol ?? "awg";
+          const name = `rookstride-${login.replace(/[^A-Za-z0-9_-]/g, "_")}.${pairProfileExtension(format)}`;
+          const content = await response.text();
+          if (!signal.aborted) onBundleProfile({ content, format, name, login, address: review.entry.address });
+          return;
+        }
         if (
           await savePairFile(
             response,
-            `rookstride-${login ?? review.login}.${pairProfileExtension(review.entryProtocol)}`,
+            beta ? profileDownloadFilename({
+              address: review.entry.address,
+              label: fileLabel, login: login ?? review.login, method: review.entryProtocol ?? "awg",
+              exitMethod: review.exitProtocol ?? "awg",
+            }) : `rookstride-${login ?? review.login}.${pairProfileExtension(review.entryProtocol)}`,
             signal,
           )
         )
@@ -451,8 +695,7 @@ export function PairInspection({
       "close",
       async (signal) => {
         if (progress.state !== "expired") {
-          const response = await postPair(
-            invite,
+          const response = await sendPair(
             { action: "pairClose" },
             session,
             signal,
@@ -463,8 +706,12 @@ export function PairInspection({
           }
         }
         setSession("");
+        setServerRecords(null);
+        setFileLabel("");
         setReview(null);
+        setApproval(undefined);
         setProgress({ state: "reviewed" });
+        onCloseOwnerSetup?.();
       },
       text.closeFailed,
     );
@@ -475,8 +722,7 @@ export function PairInspection({
       "close",
       async (signal) => {
         if (session) {
-          const response = await postPair(
-            invite,
+          const response = await sendPair(
             { action: "pairClose" },
             session,
             signal,
@@ -486,7 +732,10 @@ export function PairInspection({
         }
         if (signal.aborted) return;
         setSession("");
+        setServerRecords(null);
+        setFileLabel("");
         setReview(null);
+        setApproval(undefined);
         setProgress({ state: "reviewed" });
         setRebuildState("idle");
         setReconnectEpoch(0);
@@ -497,6 +746,22 @@ export function PairInspection({
   }
 
   const stage = progress.stage as keyof typeof text.stages | undefined;
+  const stageKeys = ["preflight", "exit-bootstrap", "exit-dns", "entry-bootstrap", "exit-configure",
+    "entry-configure", "verify", "activate", "health"] as const;
+  const stageNames = stageKeys.map((id) => {
+    if (id === "exit-bootstrap" && review?.exitProtocol)
+      return formatMessage(text.mixedExitBootstrap, { protocol: text.protocols[review.exitProtocol] });
+    if (id === "entry-bootstrap" && review?.entryProtocol)
+      return formatMessage(text.mixedEntryBootstrap, { protocol: text.protocols[review.entryProtocol] });
+    return text.stages[id];
+  });
+  const installed = Boolean(review && progress.state === "installed" && !rebuildActive);
+  const step: WorkspaceStep = installed ? destination
+    : progress.state === "installing" ? "installation"
+    : checked || review ? "protocol" : "access";
+  const showOverview = !beta || destination === "manage" && area === "overview";
+  const showAccounts = !beta || destination === "connect" || area === "accounts";
+  const showMaintenance = !beta || destination === "manage" && area === "maintenance";
   const closeButton = (
     <button
       className="button secondary"
@@ -507,57 +772,72 @@ export function PairInspection({
       {copy.live.close}
     </button>
   );
-  return (
-    <section className={styles.workspace} aria-label={text.title}>
-      <h2>{text.title}</h2>
-      <p>{text.intro}</p>
-      {((!review && !rebuildActive) || reconnecting) && (
-        <form method="post" onSubmit={check} autoComplete="off">
+  const content = (
+    <section className={`${styles.workspace} ${styles.pairWorkspace} ${beta ? styles.guidedWorkspace : ""}`} aria-label={text.title}>
+      {beta && <WorkspaceGuide step={step} installed={installed} open={openDestination} />}
+      <div className={beta ? styles.guideMain : undefined}>
+      {hostKeyDialog}
+      {changeSetupType && !busy && !session && !checked && !review && !rebuildActive && !reconnecting && (
+        <button type="button" className={`button secondary ${styles.setupBack}`} onClick={changeSetupType}>
+          <Icon name="back" />
+          {copy.hosted.backToSetup}
+        </button>
+      )}
+      <div className={beta && installed ? styles.workspaceTitle : undefined}>
+        <h2 ref={setupHeading} tabIndex={-1}>
+          {beta && installed ? copy.workspace.steps[destination]
+            : beta && progress.state === "installing" ? copy.workspace.installationTitle
+            : manageExisting ? copy.hosted.reopenPair : text.title}
+        </h2>
+      </div>
+      {beta && installed && destination === "manage" && (
+        <ManagementNav areas={["overview", "accounts", "maintenance"]} current={area} open={setArea} />
+      )}
+      {beta && installed && destination === "connect" && <p>{copy.workspace.profileIntro}</p>}
+      {!installed && !review && !checked && <>
+        <p>{manageExisting ? copy.hosted.reopenPairIntro : text.intro}</p>
+        {beta && !manageExisting && <p>{copy.workspace.providerPairDetails}</p>}
+      </>}
+      {!rehydrating && !review && resumeReceipt && <SavedOperationStatus receipt={resumeReceipt} />}
+      {rehydrating && <p role="status">{copy.live.restoring}</p>}
+      {!rehydrating && ((!review && !rebuildActive) || reconnecting) && (
+        <form ref={connectionForm} method="post" onSubmit={check} autoComplete="off" hidden={Boolean(checked)}>
           {reconnecting && <p>{text.rebuild.reconnectIntro}</p>}
-          {roles.map((role) => (
-            <fieldset key={role} disabled={!ready || busy !== null}>
-              <legend>{text[role]}</legend>
-              <ServerConnectionFields prefix={role + "-"} allowEcdsa />
-            </fieldset>
-          ))}
-          {!invite && !reconnecting && (
-            <label>
-              {text.entryProtocol}
-              <select name="entryProtocol" defaultValue="awg" disabled={!ready || busy !== null}>
-                {Object.entries(text.protocols).map(([method, label]) => (
-                  <option key={method} value={method}>{label}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {canChooseExit && !reconnecting && (
-            <label>
-              {text.exitProtocol}
-              <select
-                name="exitProtocol"
-                defaultValue="awg"
-                disabled={!ready || busy !== null}
-              >
-                {Object.entries(text.protocols).filter(([method]) => !invite || method === "awg" || hostedPairExits.includes(method)).map(([method, label]) => (
-                  <option key={method} value={method}>{label}</option>
-                ))}
-              </select>
-              <span>{text.exitProtocolHint}</span>
-            </label>
-          )}
-          {!reconnecting && (
-            <label>
-              {text.login}
-              <input
-                name="login"
-                maxLength={48}
-                autoCapitalize="none"
-                spellCheck={false}
-                disabled={!ready || busy !== null}
-              />
-              <span>{text.loginHint}</span>
-            </label>
-          )}
+          {beta && manageExisting && !reconnecting && <fieldset disabled={!ready || busy !== null}>
+            <SavedServerRecordInput form={connectionForm} pair allowEcdsa label={copy.hosted.connectionRecord.openPairEncrypted}
+              onImport={() => resetPasswordVisibility((previous) => previous + 1)} />
+          </fieldset>}
+          <div className={styles.pairServers}>
+            {roles.map((role) => (
+              <Fragment key={role}>
+                <fieldset className={styles.pairServer} disabled={!ready || busy !== null}>
+                  <legend>{text[role]}</legend>
+                  {manageExisting && !reconnecting && (
+                    <SavedServerRecordInput form={connectionForm} prefix={role + "-"} allowEcdsa
+                      label={formatMessage(copy.hosted.pairRecord, { role: text[role] })}
+                      onImport={() => resetPasswordVisibility((previous) => previous + 1)} />
+                  )}
+                  <ServerConnectionFields
+                    prefix={role + "-"}
+                    allowEcdsa
+                    allowDiscovery={canDiscover}
+                    passwordEpoch={passwordEpoch}
+                  />
+                </fieldset>
+                {role === "entry" && canSwapServers && !reconnecting && !detectedPair && (
+                  <button
+                    type="button"
+                    className={`button secondary ${styles.pairSwap}`}
+                    disabled={!ready || busy !== null}
+                    onClick={swapServers}
+                  >
+                    <span aria-hidden="true">⇄</span> {text.swap}
+                  </button>
+                )}
+              </Fragment>
+            ))}
+          </div>
+          {!hosted && !reconnecting && <p>{text.relayHint}</p>}
           <div className="button-row">
             {reconnecting ? (
               <>
@@ -579,37 +859,104 @@ export function PairInspection({
               </>
             ) : (
               <>
-                {!invite && (
-                  <button
-                    className="button secondary"
-                    type="submit"
-                    disabled={!ready || busy !== null}
-                  >
-                    {busy === "inspect" ? text.checking : text.inspect}
-                  </button>
-                )}
-                <button
+                {!manageExisting && <button
                   className="button primary"
                   type="submit"
-                  value="review"
                   disabled={!ready || busy !== null}
                 >
-                  {busy === "review" ? text.checking : text.review}
-                </button>
-                <button
-                  className="button secondary"
+                  {busy === "inspect" && !waitingForWorker ? text.checking : text.inspect}
+                </button>}
+                {(manageExisting || !beta) && <button
+                  className={`button ${manageExisting ? "primary" : "secondary"}`}
                   type="submit"
                   value="adopt"
                   disabled={!ready || busy !== null}
                 >
-                  {busy === "adopt" ? text.checking : text.adopt}
-                </button>
+                  {busy === "adopt" && !waitingForWorker ? text.checking : text.adopt}
+                </button>}
               </>
             )}
           </div>
+          <WorkerQueueStatus actions={["discoverHostKey", "pairInspect", "pairAdopt", "pairRebuildReconnect"]} />
         </form>
       )}
-      {inspection && (
+      {checked && inspection && (
+        <form method="post" onSubmit={reviewProtocols} autoComplete="off">
+          <h3 ref={protocolHeading} tabIndex={-1}>{text.protocolStep}</h3>
+          <p>{text.protocolIntro}</p>
+          <div>
+          {beta && <div className={styles.protocolNext}>
+            <div><small>{copy.workspace.selectedRoute}</small><strong>{formatMessage(copy.workspace.routeSelection, {
+              entry: text.protocols[methodsByRole.entry], exit: text.protocols[methodsByRole.exit],
+            })}</strong></div>
+            <button type="button" className="button primary" disabled={busy !== null}
+              onClick={() => showWorkspaceDetails(profileDetails.current)}>{copy.workspace.continuePair}</button>
+          </div>}
+          <div className={styles.pairServers}>
+            {roles.map((role) => {
+              const protocol = methodsByRole[role];
+              const choices = canChooseBothProtocols ? methods
+                : role === "exit" && canChooseExit ? methods.filter((method) => method === "awg" || hostedPairExits.includes(method))
+                  : ["awg" as const];
+              const label = role === "entry" ? text.entryProtocol : text.exitProtocol;
+              return (
+                <fieldset key={role} className={`${styles.pairServer} ${styles.protocolCard}`} disabled={busy !== null}>
+                  <legend>{text[role]}</legend>
+                  <p className={styles.checkedServer}>
+                    <bdi>{checked.addresses[role]}</bdi> · {inspection[role].os}
+                  </p>
+                  {choices.length > 1 && beta ? (
+                    <ProtocolGrid label={label} name={role + "Protocol"} chosen={protocol} methods={choices}
+                      display={(method) => text.protocols[method]}
+                      onChoose={(method) => setMethodsByRole((previous) => ({ ...previous, [role]: method }))} />
+                  ) : choices.length > 1 ? (
+                    <label>
+                      {label}
+                      <select name={role + "Protocol"} value={protocol} onChange={(event) => {
+                        const value = event.currentTarget.value as Method;
+                        setMethodsByRole((previous) => ({ ...previous, [role]: value }));
+                      }}>
+                        {choices.map((method) => (
+                          <option key={method} value={method}>{text.protocols[method]}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : <p><strong>{label}</strong><br />{text.protocols[protocol]}</p>}
+                  <p className={styles.protocolHint}>
+                    {role === "entry" ? text.entryProtocolHint : text.exitProtocolHint}
+                  </p>
+                  <p aria-live="polite">{text.protocolSummaries[protocol]}</p>
+                  <details className={styles.scenario}>
+                    <summary>{text.protocolLearn}</summary>
+                    <p>{text.protocolDetails[protocol]}</p>
+                  </details>
+                </fieldset>
+              );
+            })}
+          </div>
+          </div>
+          {beta && <h3 ref={profileDetails} tabIndex={-1} className={styles.protocolDestination}>{copy.workspace.pairProfileDetails}</h3>}
+          <label>
+            {beta ? copy.workspace.adminLogin : text.login}
+            <input name="login" defaultValue={beta ? "admin" : undefined} maxLength={48} required autoCapitalize="none" spellCheck={false} disabled={busy !== null} />
+            <span>{text.loginHint}</span>
+          </label>
+          <div className="button-row">
+            <button className="button primary" type="submit" disabled={busy !== null}>
+              {busy === "review" ? text.checking : text.review}
+            </button>
+            <button className="button secondary" type="button" disabled={busy !== null}
+              onClick={() => void perform("close", async (signal) => {
+                if (!await forgetCheck(checked.session, signal)) throw new Error("close check");
+              }, text.closeFailed)}
+            >
+              {text.editServers}
+            </button>
+          </div>
+          <WorkerQueueStatus actions={["pairReview"]} />
+        </form>
+      )}
+      {inspection && !checked && (
         <section aria-label={text.result} role="status">
           <h3>{text.result}</h3>
           <ul className={styles.plan}>
@@ -621,10 +968,11 @@ export function PairInspection({
               </li>
             ))}
           </ul>
+          {roles.some((role) => inspection[role].state === "occupied") && <p>{text.existingPairHint}</p>}
         </section>
       )}
       {review && !rebuildActive && (
-        <section
+        <section hidden={beta && installed && !showOverview}
           className={styles.guests}
           aria-label={
             progress.state === "reviewed" ? text.plan : text.pairDetails
@@ -646,10 +994,10 @@ export function PairInspection({
               </li>
             ))}
             <li>
-              <strong>{text.login}</strong> · <bdi>{review.login}</bdi>
+              <strong>{beta ? copy.workspace.admin : text.login}</strong> · <bdi>{review.login}</bdi>
             </li>
           </ul>
-          {progress.state === "reviewed" && busy !== "apply" && (
+          {progress.state === "reviewed" && (beta || busy !== "apply") && (
             <form onSubmit={install}>
               <p>
                 {review.entryProtocol || review.exitProtocol
@@ -659,7 +1007,7 @@ export function PairInspection({
               {review.entryProtocol === "ikev2" && (
                 <label>
                   {text.vpnPassword}
-                  <input type="password" name="vpnPassword" autoComplete="new-password" required maxLength={127} />
+                  <input type="password" name="vpnPassword" autoComplete="new-password" required maxLength={127} disabled={busy !== null} />
                 </label>
               )}
               <label className={styles.check}>
@@ -681,9 +1029,12 @@ export function PairInspection({
                 </button>
                 {closeButton}
               </div>
+              <WorkerQueueStatus actions={["pairApply"]} />
             </form>
           )}
-          {busy === "apply" || busy === "remove" ? (
+          {beta && progress.state === "installing" ? (
+            <InstallationProgress kind="pair" stages={stageNames} current={Math.max(0, stage ? stageKeys.indexOf(stage) : 0)} />
+          ) : !beta && (busy === "apply" || busy === "remove") ? (
             <p className={styles.notice} role="status">
               {busy === "remove" ? text.progress.removing : text.starting}
             </p>
@@ -714,11 +1065,12 @@ export function PairInspection({
               </button>
             </div>
           )}
-          {(progress.state === "installed" ||
+          {lastReceipt && ["unavailable", "expired"].includes(progress.state) && <SavedOperationStatus receipt={lastReceipt} />}
+          {(!beta && progress.state === "installed" ||
             progress.state === "expired" ||
             progress.state === "removed") && (
             <div className="button-row">
-              {progress.state === "installed" && (
+              {progress.state === "installed" && !beta && (
                 <button
                   className="button primary"
                   type="button"
@@ -731,16 +1083,39 @@ export function PairInspection({
               {closeButton}
             </div>
           )}
+          <WorkerQueueStatus actions={["pairProfile"]} intent="owner" />
         </section>
+      )}
+      {showOverview && hostedAssistant && hosted && session && progress.state === "installed" && !rebuildActive && (
+        <HostedAssistantAccess key={session} invite={invite} session={session} mode="pair" />
       )}
       {review && progress.state === "installed" && !rebuildActive && (
         <PairManagement
           owner={review.login}
+          guided={beta}
+          showOverview={showOverview}
+          showAccounts={showAccounts}
+          showMaintenance={showMaintenance}
+          connectGuide={connectGuide}
+          connectOnly={beta && destination === "connect"}
           passwordForGuest={review.entryProtocol === "ikev2"}
           busy={busy !== null}
           post={managementRequest}
+          discoverReplacement={review.exitReplacementReview === true && canDiscover
+            ? (body, signal) => sendPair(body, undefined, signal)
+            : undefined}
+          memberReplacement={review.memberReplacement === true}
+          updateMember={(role, member) => {
+            setReview((previous) => previous && { ...previous, [role]: member });
+            setServerRecords(null);
+            if (beta) void sendPair({ action: "pairStatus" }, session)
+              .then(async (response) => {
+                if (response.ok) setServerRecords(readPairRecords((await response.json()).servers));
+              }).catch(() => {});
+          }}
           run={(work, fallback) => void perform("manage", work, fallback)}
           download={download}
+          addToBundle={onBundleProfile && ((login) => download(login, true))}
           remove={(token, confirmation) =>
             changePair("remove", {
               action: "pairRemoveApply",
@@ -751,8 +1126,40 @@ export function PairInspection({
           notify={setNotice}
         />
       )}
-      {invite &&
+      {beta && installed && (showOverview || showAccounts) && (
+        <DownloadNames label={fileLabel} change={setFileLabel} />
+      )}
+      {beta && !practice && installed && (destination === "connect" || showOverview || showMaintenance) && serverRecords && (
+        <ServerRecordPanel pair>
+          {onSaveOwnerSetup && <button type="button" className="button secondary" disabled={busy !== null} onClick={() => {
+            onSaveOwnerSetup({ label: fileLabel.trim() || serverRecords.entry.address,
+              entry: { server: serverRecords.entry }, exit: { server: serverRecords.exit } });
+          }}>{copy.ownerWorkspace.add}</button>}
+          {!onSaveOwnerSetup && <EncryptedServerRecordDownload server={serverRecords.entry} exitServer={serverRecords.exit} disabled={busy !== null}
+            filename="rookstride-double-vpn-owner-access.rookaccess" save={async (file, name) => {
+              if (!await savePairFile(new Response(file), name, new AbortController().signal)) throw new Error("server record");
+            }} />}
+          <div className="button-row">
+            {roles.map((role) => (
+              <button key={role} className="button secondary" type="button" disabled={busy !== null} onClick={() => void saveServer(role)}>
+                <Icon name="download" />{formatMessage(copy.hosted.savePairRecord, { role: text[role] })}
+              </button>
+            ))}
+          </div>
+          {roles.map((role) => (
+            <EncryptedServerRecordDownload key={role} role={text[role]} server={serverRecords[role]} disabled={busy !== null}
+              filename={serverDownloadFilename({ ...serverRecords[role], role, label: fileLabel, encrypted: true })}
+              save={async (file, name) => {
+                if (!await savePairFile(new Response(file), name, new AbortController().signal)) throw new Error("server record");
+              }} />
+          ))}
+        </ServerRecordPanel>
+      )}
+      {beta && installed && showMaintenance && <div className={styles.maintenanceFooter}>{closeButton}</div>}
+      {hosted &&
+        (!installed || showMaintenance) &&
         pairRebuild &&
+        !checked &&
         (!review || progress.state === "installed" || rebuildActive) && (
           <PairRebuild
             key={rebuildView}
@@ -772,6 +1179,8 @@ export function PairInspection({
       <p className={styles.notice} role="status">
         {notice}
       </p>
+      </div>
     </section>
   );
+  return <WorkerQueueContext.Provider value={queueStatus}>{content}</WorkerQueueContext.Provider>;
 }

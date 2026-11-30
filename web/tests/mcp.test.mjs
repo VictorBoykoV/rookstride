@@ -365,6 +365,14 @@ test("operator MCP uses its pinned target and requires an exact external approva
   let applyCount = 0;
   let protectionChanges = 0;
   let protectionEnabled = true;
+  let administratorCounts = {
+    state: "enabled",
+    roles: [
+      { role: "infrastructure", devices: 1, invitations: 0 },
+      { role: "user_manager", devices: 0, invitations: 2 },
+      { role: "viewer", devices: 0, invitations: 0 },
+    ],
+  };
   const service = createGatewayService(
     () => ({
       async request(input) {
@@ -400,6 +408,7 @@ test("operator MCP uses its pinned target and requires an exact external approva
             upload: 5,
             download: 9,
           };
+        if (input.action === "administrationStatus") return administratorCounts;
         assert.deepEqual(input, {
           action: "protocolApply",
           port: 20443,
@@ -412,6 +421,7 @@ test("operator MCP uses its pinned target and requires an exact external approva
       stop() {},
     }),
     (address) => address === target.address,
+    { scopedAdministration: true },
   );
   let staged;
   let approved;
@@ -448,6 +458,7 @@ test("operator MCP uses its pinned target and requires an exact external approva
       (await call("inspect_gateway")).structuredContent.state,
       "ready",
     );
+    assert.equal((await call("read_gateway", { section: "administration" })).isError, true);
     const { id: stale } = (
       await call("review_install", { method: "xhttp", login: "owner" })
     ).structuredContent;
@@ -480,6 +491,11 @@ test("operator MCP uses its pinned target and requires an exact external approva
       .structuredContent;
     assert.equal(usage.scope, "daemon");
     assert.equal(usage.profiles, null);
+    assert.deepEqual((await call("read_gateway", { section: "administration" })).structuredContent,
+      administratorCounts);
+    administratorCounts = { ...administratorCounts, address: target.address };
+    assert.deepEqual((await call("read_gateway", { section: "administration" })).structuredContent,
+      { state: "unavailable" });
     const first = await call("read_gateway", { section: "dns" });
     assert.equal(first.structuredContent.filtering.protectionEnabled, true);
     const operation = { kind: "filter-protection", enabled: false };

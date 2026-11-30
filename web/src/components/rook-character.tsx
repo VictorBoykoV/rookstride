@@ -105,6 +105,11 @@ export function RookCharacter({
   );
 }
 
+// The original pose used in the approved waiting mockup.
+export function RookWaiting() {
+  return <img src="/brand/rook-wait.svg" alt="" width="320" height="360" />;
+}
+
 function RookHead() {
   return (
     <>

@@ -10,6 +10,7 @@ import { createPairRuntime, pairArchiveDigest, pairRestoreStages, pairStages } f
 
 const entry = { address: "192.0.2.21", sshPort: 22, fingerprint: "SHA256:" + "A".repeat(43), password: "fixture-ssh-entry" };
 const exit = { address: "198.51.100.22", sshPort: 22, fingerprint: "SHA256:" + "B".repeat(43), password: "fixture-ssh-exit" };
+const candidate = { address: "203.0.113.23", sshPort: 22, fingerprint: "SHA256:" + "D".repeat(43), password: "fixture-ssh-candidate" };
 const digest = "a".repeat(64);
 const bridge = "c".repeat(64);
 const account = "pilot-owner";
@@ -69,6 +70,8 @@ function fixture(testRequest, {
   loadRuntime = async (architecture) => Buffer.from(architecture),
   transferReady = true,
   cachedRuntime = [],
+  allowCandidate = false,
+  rejectCandidatePin = false,
 } = {}) {
   const owners = { entry: null, exit: null };
   const calls = [];
@@ -87,11 +90,12 @@ function fixture(testRequest, {
   });
   const runtime = createPairRuntime({
     connect: async (node) => {
-      const role = node.address === entry.address ? "entry" : "exit";
+      const role = node.address === entry.address ? "entry" : node.address === exit.address ? "exit" : "candidate";
       calls.push({ role, mode: "connect", keyType: node.keyType });
+      if (role === "candidate" && rejectCandidatePin) throw new Error("pin");
       return { role, destroy: () => closed.push(role) };
     },
-    eligibleTarget: (address) => address === entry.address || address === exit.address,
+    eligibleTarget: (address) => address === entry.address || address === exit.address || allowCandidate && address === candidate.address,
     loadRecipe: async () => ({ digest, archive: Buffer.from("fixture archive"), routePins: Buffer.from("fixture pins") }),
     loadRuntime,
     async transferRuntime({ role }, { topology: req, architecture, archive, routePins }) {
@@ -108,7 +112,9 @@ function fixture(testRequest, {
       calls.push({ role, mode, req, bundle, archive: Boolean(archive) });
       const override = testRequest?.(role, mode, req);
       if (override !== undefined) return override;
-      if (mode === "probe") return { owner: owners[role], os: "ubuntu", version: "24.04", machine: machines[role], standaloneDnsPresent: false, runtimeArchitecture: architectures[role] };
+      if (mode === "probe") return role === "candidate"
+        ? { owner: null, os: "ubuntu", version: "26.04", machine: "3".repeat(64), runtimeArchitecture: "x86_64" }
+        : { owner: owners[role], os: "ubuntu", version: "24.04", machine: machines[role], standaloneDnsPresent: false, runtimeArchitecture: architectures[role] };
       if (mode === "resolver") return { local: false };
       if (mode === "restore") {
         const binding = [req.operation, req.archiveDigest, req.revision, req.pair].join("/");
@@ -178,7 +184,7 @@ function fixture(testRequest, {
           archive: req.archive,
         };
       }
-      if (req.command === "preflight") return { ready: true, role };
+      if (req.command === "preflight") return { ready: true, role: req.role };
       if (req.command === "start") {
         if (req.action === "bootstrap") owners[role] = {
           pairId: req.pair, role, bundle: digest,
@@ -198,6 +204,7 @@ function fixture(testRequest, {
     wait: async (signal) => signal.throwIfAborted(),
   });
   const credentials = { entry, exit };
+  const inspect = () => runtime.inspectPairServers(credentials);
   const review = (overrides) => runtime.reviewPair({ ...credentials, login: account, ...overrides });
   const deploy = (receipt, overrides) =>
     runtime.deployPair({ ...credentials, review: receipt, onProgress: ({ stage }) => stages.push(stage), ...overrides });
@@ -208,8 +215,99 @@ function fixture(testRequest, {
     ...credentials, archive, operation: restoreOperation, archiveDigest: pairArchiveDigest(archive),
     onProgress: ({ stage }) => stages.push(stage), ...options,
   });
-  return { calls, closed, stages, owners, review, deploy, profile, manage, adopt, restore, identityWrites };
+  return { calls, closed, stages, owners, inspect, review, deploy, profile, manage, adopt, restore, identityWrites };
 }
+
+test("initial inspection probes both pinned servers before choosing a recipe", async () => {
+  const fresh = fixture(undefined, { architectures: { entry: "x86_64", exit: "i386" } });
+  assert.deepEqual(await fresh.inspect(), {
+    entry: { state: "ready", ubuntu: "24.04", machine: "1".repeat(64) },
+    exit: { state: "unsupported", ubuntu: "24.04", machine: "2".repeat(64) },
+  });
+  assert.deepEqual(fresh.calls.map(({ mode }) => mode), ["connect", "connect", "probe", "probe"]);
+  assert.deepEqual(fresh.closed.sort(), ["entry", "exit"]);
+});
+
+test("exit replacement review checks a third pinned node without changing the installed pair or archive", async () => {
+  const f = fixture(undefined, { allowCandidate: true });
+  const installed = await f.review();
+  await f.deploy(installed);
+  const archive = await f.manage("capturePairRecovery", installed);
+  const archived = structuredClone(archive.nodes);
+  const profile = await f.profile(installed);
+  const before = f.calls.length;
+  const receipt = await f.manage("reviewPairExitReplacement", installed, { candidate });
+  assert.deepEqual(receipt, {
+    state: "candidateReady", entry: { address: entry.address }, currentExit: { address: exit.address },
+    candidate: { address: candidate.address, os: "Ubuntu 26.04" }, topologyRevision: 1,
+  });
+  const reviewed = f.calls.slice(before);
+  assert.deepEqual(reviewed.map(({ role, mode, req }) => [role, mode, req?.action ?? req?.command]), [
+    ["entry", "connect", undefined], ["exit", "connect", undefined], ["candidate", "connect", undefined],
+    ["entry", "probe", undefined], ["exit", "probe", undefined], ["candidate", "probe", undefined],
+    ["entry", "management", "node"], ["exit", "management", "node"],
+    ["candidate", "recipe", "preflight"], ["entry", "management", "node"], ["exit", "management", "node"],
+    ["candidate", "probe", undefined],
+  ]);
+  const check = reviewed.find(({ req }) => req?.command === "preflight");
+  assert.equal(check.archive, true);
+  assert.deepEqual(check.req, {
+    pair: installed.pairId, role: "exit", engine: "native-v2", entry_protocol: "awg", exit_protocol: "awg",
+    server: entry.address, exit_host: candidate.address, vpn_port: 51820, tunnel_port: 443, command: "preflight",
+  });
+  assert.deepEqual(await f.profile(installed), profile);
+  assert.deepEqual((await f.manage("capturePairRecovery", installed)).nodes, archived);
+  assert.deepEqual(archive.nodes, archived);
+});
+
+test("candidate review refuses unsupported routes, wrong pins, aliases, occupied servers and pair changes", async () => {
+  const pin = fixture(undefined, { allowCandidate: true, rejectCandidatePin: true });
+  const unsigned = await pin.review();
+  await pin.deploy(unsigned);
+  const beforePin = pin.calls.length;
+  await assert.rejects(pin.manage("reviewPairExitReplacement", unsigned, { candidate }), { code: "ssh-pin-mismatch" });
+  assert.deepEqual(pin.calls.slice(beforePin).map(({ mode }) => mode), ["connect", "connect", "connect"]);
+  await assert.rejects(pin.manage("reviewPairExitReplacement", { ...unsigned, exitProtocol: "xray" }, { candidate }),
+    { code: "replacement-unsupported" });
+  for (const [error, override] of [
+    ["same-node", { machine: "1".repeat(64), owner: null }],
+    ["occupied", { machine: "3".repeat(64), owner: { pairId: unsigned.pairId } }],
+  ]) {
+    const f = fixture((role, mode) => role === "candidate" && mode === "probe"
+      ? { ...override, os: "ubuntu", version: "26.04", runtimeArchitecture: "x86_64" }
+      : undefined, { allowCandidate: true });
+    const installed = await f.review();
+    await f.deploy(installed);
+    const beforeReview = f.calls.length;
+    await assert.rejects(f.manage("reviewPairExitReplacement", installed, { candidate }), { code: error });
+    assert.ok(!f.calls.slice(beforeReview).some(({ req }) => req?.command === "preflight"));
+  }
+  let candidateChecked = false;
+  const changed = fixture((role, mode, req) => {
+    if (role === "candidate" && req?.command === "preflight") candidateChecked = true;
+    if (candidateChecked && role === "entry" && mode === "management" && req.action === "node") return {
+      pairId: req.pair, role, bridge, topologyRevision: 1, healthy: true,
+      owner: account, users: [account, "new-fixture-guest"], revision: "f".repeat(64),
+    };
+  }, { allowCandidate: true });
+  const installed = await changed.review();
+  await changed.deploy(installed);
+  const previous = changed.calls.length;
+  await assert.rejects(changed.manage("reviewPairExitReplacement", installed, { candidate }), { code: "revision-changed" });
+  assert.ok(changed.calls.slice(previous).every(({ req }) => !req || req.command === "preflight" || req.action === "node"));
+
+  let candidateProbes = 0;
+  const claimed = fixture((role, mode) => {
+    if (role !== "candidate" || mode !== "probe") return;
+    candidateProbes++;
+    if (candidateProbes === 2) return {
+      owner: { pairId: installed.pairId }, machine: "3".repeat(64), os: "ubuntu", version: "26.04", runtimeArchitecture: "x86_64",
+    };
+  }, { allowCandidate: true });
+  const occupiedPair = await claimed.review();
+  await claimed.deploy(occupiedPair);
+  await assert.rejects(claimed.manage("reviewPairExitReplacement", occupiedPair, { candidate }), { code: "occupied" });
+});
 
 for (const [exitProtocol, port] of [["openvpn", 1194], ["ikev2", 500], ["xray", 443]]) {
 test(`mixed review, ownership, archive and restore bind the ${exitProtocol} exit`, async () => {
@@ -543,6 +641,23 @@ test("reopens only matching pinned owned nodes with the original login and stays
   await assert.rejects(otherBridge.adopt(), { code: "ownership-mismatch" });
 });
 
+test("the last reviewed recipe remains manageable only on matching installed roles", async () => {
+  const run = fixture();
+  const current = await run.review();
+  await run.deploy(current);
+  const previous = "445261dd249dade8e65665df9fff4abf3facfa2a41f038ae427244a1b6c62691";
+  for (const owner of Object.values(run.owners)) owner.bundle = previous;
+  const installed = { ...current, bundle: previous };
+  assert.deepEqual(await run.adopt(), installed);
+  assert.equal((await run.manage("readPairManagement", installed)).dnsHealthy, true);
+  assert.deepEqual(await run.profile(installed, account), {
+    configuration: config, filename: "rookstride-pilot-owner.conf",
+  });
+  await assert.rejects(run.deploy(installed, { resume: true }), { code: "review-mismatch", uncertain: false });
+  run.owners.exit.bundle = digest;
+  await assert.rejects(run.adopt(), { code: "ownership-mismatch", uncertain: false });
+});
+
 test("grant and revoke use reviewed revisions and profiles are scoped to enabled entry accounts", async () => {
   const run = fixture();
   const review = await run.review();
@@ -719,7 +834,7 @@ with tempfile.TemporaryDirectory() as directory:
                             'owned':lambda:manifest, 'protected':lambda path:path, 'installed_digest':lambda value:None}), \\
          patch.object(pair, 'OWN', root), patch.object(lifecycle, 'inspect', return_value=view), \\
          patch.object(lifecycle, 'route_override', return_value=None), patch.object(lifecycle, 'records', return_value=[]), \\
-         patch.object(lifecycle, 'read', return_value={'state':'complete'}), \\
+         patch.object(lifecycle, 'read', side_effect=lambda path: {'state':'complete'} if path.name == 'status.json' else None), \\
          patch.object(native_pair, 'validate_material'), patch.object(native_pair.filtering, 'exists', return_value=False), \\
          patch.object(native_pair.runtime, 'load', return_value=state), patch.object(single_api, 'action', side_effect=apply) as action:
         change = dict(request, action='grant', login='guest', revision='0'*64)

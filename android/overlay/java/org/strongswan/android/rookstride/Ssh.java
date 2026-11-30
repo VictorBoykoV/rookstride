@@ -90,7 +90,8 @@ public final class Ssh implements AutoCloseable {
         if(socketFactory!=null&&relay==null)session.setSocketFactory(socketFactory);
         if (node.privateKey.isEmpty()) session.setPassword(node.sshPassword);
         session.setConfig("StrictHostKeyChecking","yes");
-        if(node.get("sshKeyType").equals("ecdsa-sha2-nistp256"))session.setConfig("server_host_key","ecdsa-sha2-nistp256");
+        String keyType=node.get("sshKeyType");
+        if(keyType.equals("ecdsa-sha2-nistp256")||keyType.equals("ssh-ed25519"))session.setConfig("server_host_key",keyType);
         session.setConfig("PreferredAuthentications",node.privateKey.isEmpty()?"password":"publickey");
         session.setTimeout(20000); session.setServerAliveInterval(15000);
         try { session.connect(12000); }

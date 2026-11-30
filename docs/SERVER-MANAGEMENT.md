@@ -47,6 +47,12 @@ Double VPN recipes keep their upgrade/reconfiguration boundary.
 | Wipe server & reinstall Ubuntu | Replaces the selected system disk on a compatible full VM. All applications, files and settings on that disk are erased. Root SSH and network access are provisioned again. |
 | Remove server from this phone | Removes the local app record; does not change the VPS. |
 
+For a supported standalone reinstall started in Rookstride, the new system
+uses the root password entered for the review. The old SSH host identity is
+replaced by the fingerprint in that review. If you reinstall from a hosting
+panel, use the login details issued by your provider and verify the new host
+fingerprint through its console before reconnecting.
+
 OS replacement has its own review, confirmation and durable job. It is never a
 fallback for a failed VPN installation. The reviewed boot adapter is pinned in
 `reinstall/upstream.json`; Ubuntu image checksums are verified using the system’s
