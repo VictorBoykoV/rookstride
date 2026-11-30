@@ -169,6 +169,7 @@ export function ServerSetup({
   hostedDiscovery = false,
   hostedAssistant = false,
   changeSetupType,
+  backLabel,
   manageExisting = false,
   onPairDetected,
   onOpenPairRecord,
@@ -188,6 +189,7 @@ export function ServerSetup({
   hostedDiscovery?: boolean;
   hostedAssistant?: boolean;
   changeSetupType?: () => void;
+  backLabel?: string;
   manageExisting?: boolean;
   onPairDetected?: (pair: DetectedPair, password: string) => void;
   onOpenPairRecord?: () => void;
@@ -883,7 +885,7 @@ export function ServerSetup({
       {changeSetupType && initialized && !token && !busy && !recovery && !view && (
         <button type="button" className={`button secondary ${styles.setupBack}`} onClick={changeSetupType}>
           <Icon name="back" />
-          {copy.hosted.backToSetup}
+          {backLabel ?? copy.hosted.backToSetup}
         </button>
       )}
       {practice && !guided && (

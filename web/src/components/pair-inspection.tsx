@@ -133,6 +133,7 @@ export function PairInspection({
   hostedAssistant = false,
   flexibleTargets = false,
   changeSetupType,
+  backLabel,
   manageExisting = false,
   detectedPair,
   takeDetectedPassword,
@@ -154,6 +155,7 @@ export function PairInspection({
   hostedAssistant?: boolean;
   flexibleTargets?: boolean;
   changeSetupType?: () => void;
+  backLabel?: string;
   manageExisting?: boolean;
   detectedPair?: DetectedPair;
   takeDetectedPassword?: () => string;
@@ -780,7 +782,7 @@ export function PairInspection({
       {changeSetupType && !busy && !session && !checked && !review && !rebuildActive && !reconnecting && (
         <button type="button" className={`button secondary ${styles.setupBack}`} onClick={changeSetupType}>
           <Icon name="back" />
-          {copy.hosted.backToSetup}
+          {backLabel ?? copy.hosted.backToSetup}
         </button>
       )}
       <div className={beta && installed ? styles.workspaceTitle : undefined}>

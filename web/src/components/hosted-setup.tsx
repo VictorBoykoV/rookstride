@@ -73,6 +73,8 @@ function WorkspaceReadiness({ state }: { state: QueueState }) {
   );
 }
 
+type SetupView = "single" | "pair" | "library" | "manage" | "delegated";
+
 function admissionFrom(invite: string, response: Response) {
   const enabled = (name: string) => response.headers.get(`X-Rookstride-${name}`) === "1";
   return {
@@ -96,7 +98,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
   const [admission, setAdmission] = useState<ReturnType<typeof admissionFrom> | null>(() => practice
     ? { ...admissionFrom("", new Response()), pair: true, flexibleTargets: true, allPairMethods: true }
     : null);
-  const [setup, setSetup] = useState<"single" | "pair" | "manage" | "delegated" | null>(null);
+  const [setup, setSetup] = useState<SetupView | null>(null);
   const [managing, setManaging] = useState(false);
   const [detectedPair, setDetectedPair] = useState<DetectedPair>();
   const [savedSetups, setSavedSetups] = useState<OwnerSetup[]>([]);
@@ -174,7 +176,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
     return () => controller.abort();
   }, [beta, openBeta]);
   useEffect(() => {
-    if (inWorkspace && canChooseSetup && !setup) focusWorkspaceStep(setupTitle.current);
+    if (inWorkspace && canChooseSetup && (!setup || setup === "library")) focusWorkspaceStep(setupTitle.current);
     if (offered) focusWorkspaceStep(lobbyTitle.current);
   }, [canChooseSetup, inWorkspace, offered, setup]);
   useEffect(() => {
@@ -235,7 +237,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
     }
   }
 
-  function choose(value: "single" | "pair" | "manage" | "delegated") {
+  function choose(value: SetupView) {
     setOpeningSetup(undefined);
     setManaging(value === "manage");
     setSetup(value);
@@ -253,16 +255,23 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
     return value;
   }, []);
 
-  const backToChoices = useCallback(() => {
+  const returnTo = useCallback((next: "library" | "manage" | null, renew: boolean) => {
     setResume(undefined);
     setDetectedPair(undefined);
     detectedPassword.current = "";
-    const reopen = setup === "pair" && managing && !openingSetup;
     setOpeningSetup(undefined);
-    setManaging(reopen);
-    setSetup(reopen ? "manage" : null);
-    if (beta) void openBeta();
-  }, [beta, managing, openingSetup, openBeta, setup]);
+    setManaging(next === "manage");
+    setSetup(next);
+    if (beta && renew) void openBeta();
+  }, [beta, openBeta]);
+
+  const returnToServer = beta && setup === "pair" && managing && !openingSetup;
+  const backFromForm = useCallback(() => {
+    returnTo(returnToServer ? "manage" : managing ? "library" : null, false);
+  }, [managing, returnTo, returnToServer]);
+  const closeSetup = useCallback(() => returnTo(beta || managing ? "library" : null, true), [beta, managing, returnTo]);
+  const formBackLabel = returnToServer ? ownerWorkspace.backToServer
+    : managing ? ownerWorkspace.backToManage : copy.backToSetup;
 
   function openSetup(record: OwnerSetup) {
     setSavedNotice("");
@@ -345,7 +354,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
   return (
     <GatewayFrame personal={false} hosted>
       {practice && <p id="practice" className={styles.draftWarning}>{sample.practiceBoundary}</p>}
-      {savedNotice && <p className={styles.draftWarning} role="status">{savedNotice}</p>}
+      {setup && savedNotice && <p className={styles.draftWarning} role="status">{savedNotice}</p>}
       {draftExpiry && turnSeconds !== null && turnSeconds <= 30 && (
         <p className={styles.draftWarning} role="status">{turnSeconds > 0 ? queueCopy.draftWarning : queueCopy.draftExpired}</p>
       )}
@@ -410,7 +419,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
                 </button>
               )}
               {showWorkspaceChoices && (
-                <button type="button" className={styles.setupCard} disabled={checkingLibrary} onClick={() => choose("manage")}>
+                <button type="button" className={styles.setupCard} onClick={() => choose("library")}>
                   <strong>{copy.manageExisting}</strong>
                   <span>{copy.manageDetail}</span>
                   <CompactManagementScene />
@@ -423,6 +432,18 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
                 </button>
               )}
             </div>
+          </section>
+        ) : setup === "library" ? (
+          <section className={`${styles.workspace} ${styles.pairWorkspace}`}>
+            <button type="button" className={`button secondary ${styles.setupBack}`} disabled={checkingLibrary}
+              onClick={() => returnTo(null, false)}>
+              <Icon name="back" />{copy.backToSetup}
+            </button>
+            <h2 ref={setupTitle} tabIndex={-1} className={styles.betaChoiceHeading}>{copy.manageExisting}</h2>
+            <button type="button" className={savedSetups.length ? "button secondary" : "button primary"}
+              disabled={checkingLibrary} onClick={() => choose("manage")}>
+              {practice ? sample.openExisting : ownerWorkspace.connectManually}
+            </button>
             {beta && <OwnerWorkspace setups={savedSetups} checks={setupChecks} onLoad={importSetups}
               onOpen={openSetup} onChecking={setCheckingLibrary}
               onCheck={(address, status) => setSetupChecks((previous) => ({ ...previous, [address]: status }))}
@@ -443,7 +464,8 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
             hostedDiscovery={admission.discovery}
             hostedAssistant={admission.assistant}
             flexibleTargets={admission.flexibleTargets}
-            changeSetupType={canChooseSetup ? backToChoices : undefined}
+            changeSetupType={canChooseSetup ? backFromForm : undefined}
+            backLabel={formBackLabel}
             manageExisting={managing}
             detectedPair={detectedPair}
             takeDetectedPassword={takeDetectedPassword}
@@ -452,7 +474,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
             connectionStarted={beta ? connectionStarted : undefined}
             savedSetup={openingSetup}
             onSaveOwnerSetup={beta ? saveSetup : undefined}
-            onCloseOwnerSetup={showWorkspaceChoices ? backToChoices : undefined}
+            onCloseOwnerSetup={showWorkspaceChoices ? closeSetup : undefined}
             onBundleProfile={beta ? addBundleProfile : undefined}
           />
         ) : (
@@ -464,7 +486,8 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
             hostedEcdsa={admission.ecdsa}
             hostedDiscovery={admission.discovery}
             hostedAssistant={admission.assistant}
-            changeSetupType={canChooseSetup ? backToChoices : undefined}
+            changeSetupType={canChooseSetup ? backFromForm : undefined}
+            backLabel={formBackLabel}
             manageExisting={setup === "manage"}
             onPairDetected={setup === "manage" && beta && canPair ? openDetectedPair : undefined}
             onOpenPairRecord={setup === "manage" && beta && canPair ? () => setSetup("pair") : undefined}
@@ -473,7 +496,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
             connectionStarted={beta ? connectionStarted : undefined}
             savedSetup={openingSetup}
             onSaveOwnerSetup={beta ? saveSetup : undefined}
-            onCloseOwnerSetup={showWorkspaceChoices ? backToChoices : undefined}
+            onCloseOwnerSetup={showWorkspaceChoices ? closeSetup : undefined}
             onBundleProfile={beta ? addBundleProfile : undefined}
           />
         )

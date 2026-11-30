@@ -7,6 +7,9 @@ export const manage = {
   delegatedAdministrator: delegatedAdministratorSignIn,
   ownerWorkspace: {
     savedSetups: "Saved VPN setups",
+    connectManually: "Connect with server details",
+    backToManage: "Back to VPN management",
+    backToServer: "Back to server details",
     openAccess: "Open owner access",
     open: "Open",
     openSetup: "Open {setup}",
@@ -45,7 +48,7 @@ export const manage = {
     share: "Share VPN connections",
     addToBundle: "Add to bundle",
     addToBundleFor: "Add {login} to connection bundle",
-    bundleAdded: "{login} on {address} added to the bundle. Open your workspace to download it.",
+    bundleAdded: "{login} on {address} added to the bundle. Download it from Manage an existing VPN.",
     bundleFull: "The bundle already contains 16 profiles.",
     vpnPassword: "Existing VPN password",
     removeProfile: "Remove profile",
@@ -903,6 +906,7 @@ export const manage = {
     changeCondition: "Try another server condition",
     deploy: "Deploy a VPN",
     practiceBoundary: "Demo workspace. Use the example details to try setup and management without connecting to a server.",
+    openExisting: "Open example VPN",
     sampleDetails:
       "These sample server details show what you’ll need for a real setup.",
     serverAddress: "Server address",
