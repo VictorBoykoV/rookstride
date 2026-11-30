@@ -159,6 +159,7 @@ export type QueueState = {
 type QueueCommand = "join" | "status" | "accept" | "leave" | "request" | "poll" | "cancel";
 
 export class WorkerReverificationRequired extends Error {}
+export class WorkerQueueRateLimited extends Error {}
 
 function queueRequest(command: QueueCommand | "receipt", options: {
   action?: string; ticket?: string; authorization?: string; signal?: AbortSignal; grant?: string;
@@ -183,6 +184,7 @@ export async function queueCommand(command: QueueCommand, options: Parameters<ty
   const response = await queueRequest(command, options);
   if (response.status === 403 && response.headers.get("X-Rookstride-Reverify") === "1")
     throw new WorkerReverificationRequired();
+  if (response.status === 429) throw new WorkerQueueRateLimited();
   if (!response.ok) throw new Error("Queue request failed");
   return response.json();
 }

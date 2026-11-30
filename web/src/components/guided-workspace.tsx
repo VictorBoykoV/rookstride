@@ -167,6 +167,7 @@ export function AccountActions({
   }
   return (
     <>
+      <p>{text.vpnAccessHelp}</p>
       <div className={styles.accountToolbar}>
         {ready && <button ref={trigger} type="button" className="button primary" disabled={busy} aria-expanded={open}
           aria-controls={form} onClick={() => open ? closeForm() : setOpen(true)}>

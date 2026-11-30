@@ -1,12 +1,12 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { encryptOwnerWorkspace, isEncryptedPairRecord, isEncryptedServerRecord, isOwnerWorkspace,
   ownerWorkspaceLimit, unlockOwnerWorkspace, type OwnerSetup } from "@/lib/browser-record-file";
 import styles from "./server-setup.module.css";
 import { bundleNeedsPassword, bundleProfileKey, packConnectionBundle, type BundleProfile } from "@/lib/connection-bundle";
 import { singleVpnCatalog } from "@/lib/gateway-input.mjs";
-import { hostedRequestHeaders } from "@/lib/hosted-admission-client";
+import { hostedRequestHeaders, WorkerQueueRateLimited } from "@/lib/hosted-admission-client";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { useWorkerQueue, WorkerQueueCancelled, WorkerQueueContext, WorkerQueueStatus } from "./worker-queue";
@@ -67,37 +67,68 @@ export function ConnectionBundleDraft({ profiles, onRemove, onClear }: {
   </section>;
 }
 
-export function OwnerWorkspace({ setups, checks, onLoad, onOpen, onRemove, onChecking, onCheck }: {
+type OwnerImport =
+  | { kind: "locked"; filename: string; file: unknown }
+  | { kind: "preview"; filename: string; setups: OwnerSetup[] };
+
+function needsSshPassword({ entry, exit }: OwnerSetup) {
+  return !entry.password || Boolean(exit && !exit.password);
+}
+
+export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRemove, onChecking, onCheck }: {
   setups: OwnerSetup[];
   checks: Record<string, string>;
+  onConnect: () => void;
   onLoad: (setups: OwnerSetup[]) => boolean;
   onOpen: (setup: OwnerSetup) => void;
   onRemove: (setup: OwnerSetup) => void;
   onChecking: (value: boolean) => void;
   onCheck: (address: string, status: string) => void;
 }) {
-  const { ownerWorkspace: copy, hosted } = useMessages("manage");
-  const [locked, setLocked] = useState<unknown>(null);
+  const { ownerWorkspace: copy, hosted, gateway } = useMessages("manage");
+  const [pending, setPending] = useState<OwnerImport | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [checkingMode, setCheckingMode] = useState<"single" | "pair" | null>(null);
   const checking = checkingMode !== null;
+  const blocked = busy || checking || pending !== null;
   const singleQueue = useWorkerQueue(true, "single");
   const pairQueue = useWorkerQueue(true, "pair");
   const fileInput = useRef<HTMLInputElement>(null);
+  const fileButton = useRef<HTMLButtonElement>(null);
+  const passphraseInput = useRef<HTMLInputElement>(null);
+  const previewTitle = useRef<HTMLHeadingElement>(null);
+  const listTitle = useRef<HTMLHeadingElement>(null);
   const remainingFrom = useRef<string>(undefined);
+  const fileRejected = useRef(false);
+
+  useEffect(() => {
+    if (busy) return;
+    if (pending?.kind === "locked") passphraseInput.current?.focus();
+    if (pending?.kind === "preview") previewTitle.current?.focus();
+    if (fileRejected.current) {
+      fileRejected.current = false;
+      fileButton.current?.focus();
+    }
+  }, [busy, pending]);
 
   async function select(file?: File) {
-    setLocked(null);
-    setMessage("");
     if (!file) return;
+    setPending(null);
+    setMessage("");
     setBusy(true);
     try {
       if (file.size > ownerWorkspaceLimit) throw new Error("size");
       const value: unknown = JSON.parse(await file.text());
-      if (!isOwnerWorkspace(value) && !isEncryptedServerRecord(value) && !isEncryptedPairRecord(value)) throw new Error("file");
-      setLocked(value);
+      if (!isOwnerWorkspace(value) && !isEncryptedServerRecord(value) && !isEncryptedPairRecord(value)) {
+        const bundle = value && typeof value === "object" && "kind" in value && value.kind === "rookstride-connections";
+        fileRejected.current = true;
+        setMessage(bundle ? copy.connectionBundleHere : copy.invalidFile);
+        return;
+      }
+      setPending({ kind: "locked", filename: file.name, file: value });
     } catch {
+      fileRejected.current = true;
       setMessage(copy.invalidFile);
     } finally {
       setBusy(false);
@@ -107,25 +138,51 @@ export function OwnerWorkspace({ setups, checks, onLoad, onOpen, onRemove, onChe
 
   async function unlock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending?.kind !== "locked") return;
     const form = event.currentTarget;
     const phrase = String(new FormData(form).get("passphrase") ?? "");
     form.reset();
     setBusy(true);
     setMessage("");
     try {
-      if (!onLoad(await unlockOwnerWorkspace(locked, phrase))) {
-        setMessage(copy.importConflict);
-        setLocked(null);
-        return;
-      }
-      remainingFrom.current = undefined;
-      setLocked(null);
-      setMessage(copy.unlocked);
+      const reviewed = await unlockOwnerWorkspace(pending.file, phrase);
+      setPending({ kind: "preview", filename: pending.filename, setups: reviewed });
     } catch {
       setMessage(copy.unlockFailed);
     } finally {
       setBusy(false);
     }
+  }
+
+  function addSelected(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending?.kind !== "preview") return;
+    const data = new FormData(event.currentTarget);
+    const selected = pending.setups.filter((_, index) => data.has(`import-${index}`));
+    if (!selected.length) {
+      setMessage(copy.noImportSelection);
+      return;
+    }
+    if (!onLoad(selected)) {
+      setMessage(copy.importConflict);
+      return;
+    }
+    remainingFrom.current = undefined;
+    setPending(null);
+    setMessage(formatMessage(copy.unlocked, { count: String(selected.length) }));
+    listTitle.current?.focus();
+  }
+
+  function cancelImport() {
+    setPending(null);
+    setMessage("");
+    fileButton.current?.focus();
+  }
+
+  function describeSetup(setup: OwnerSetup) {
+    return setup.exit
+      ? formatMessage(copy.pairServers, { entry: setup.entry.server.address, exit: setup.exit.server.address })
+      : `${hosted.single} · ${setup.entry.server.address}`;
   }
 
   async function checkAll() {
@@ -138,7 +195,7 @@ export function OwnerWorkspace({ setups, checks, onLoad, onOpen, onRemove, onChe
       for (const setup of setups.slice(start)) {
         const address = setup.entry.server.address;
         const report = (text: string) => onCheck(address, text);
-        if (!setup.entry.password || (setup.exit && !setup.exit.password)) {
+        if (needsSshPassword(setup)) {
           report(copy.passwordNeeded);
           continue;
         }
@@ -156,20 +213,35 @@ export function OwnerWorkspace({ setups, checks, onLoad, onOpen, onRemove, onChe
         try {
           const response = await queue.request("/vpn/api", payload, { method: "POST", headers,
             body: JSON.stringify(payload), cache: "no-store" });
-          if (response.status === 429) {
-            report(copy.checkRateLimited);
-            remainingFrom.current = address;
-            break;
-          }
+          if (response.status === 429) throw new WorkerQueueRateLimited();
           const result = await response.json();
           if (response.ok && typeof result.session === "string") {
             const closed = await fetch("/vpn/api", { method: "POST", headers: { ...headers, Authorization: `Bearer ${result.session}` },
               body: JSON.stringify({ action: setup.exit ? "pairClose" : "close" }), cache: "no-store" });
             if (!closed.ok && ![401, 404, 410].includes(closed.status)) throw new Error("close");
           }
-          const verified = response.ok && ["installed", "protocolInstalled"].includes(result.state);
-          report(verified ? formatMessage(copy.verifiedAt, { time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }) : copy.checkFailed);
+          if (response.ok && ["installed", "protocolInstalled"].includes(result.state)) {
+            const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+            report(formatMessage(copy.verifiedAt, { time }));
+          } else if (result.messageKey === "identityMismatch" || result.state === "identityMismatch") {
+            report(gateway.identityMismatch);
+          } else if (result.messageKey === "sshAuthenticationRejected") {
+            report(gateway.sshAuthenticationRejected);
+          } else if (result.messageKey === "sshSudoRequired") {
+            report(gateway.sshSudoRequired);
+          } else if (response.ok && result.state === "pairDetected") {
+            report(copy.pairDetected);
+          } else if (response.ok && ["ready", "removed", "occupied", "unsupported"].includes(result.state)) {
+            report(copy.noRecognizedSetup);
+          } else {
+            report(copy.checkFailed);
+          }
         } catch (error) {
+          if (error instanceof WorkerQueueRateLimited) {
+            report(copy.checkRateLimited);
+            remainingFrom.current = address;
+            break;
+          }
           report(error instanceof WorkerQueueCancelled ? copy.checkStopped : copy.checkFailed);
           if (error instanceof WorkerQueueCancelled) break;
         }
@@ -181,36 +253,67 @@ export function OwnerWorkspace({ setups, checks, onLoad, onOpen, onRemove, onChe
   }
 
   return <section className={styles.ownerWorkspace} aria-label={copy.savedSetups}>
-    <h3>{copy.savedSetups}</h3>
+    <div className="button-row">
+      <button type="button" ref={fileButton} className="button primary" disabled={busy || checking}
+        onClick={() => fileInput.current?.click()}>{copy.openAccess}</button>
+      <button type="button" className="button secondary" disabled={blocked} onClick={onConnect}>{copy.connectManually}</button>
+      <input id="owner-workspace-file" ref={fileInput} type="file" accept=".rookaccess,.json,application/json"
+        hidden disabled={busy || checking} onChange={(event) => void select(event.currentTarget.files?.[0])} />
+    </div>
+    <p>{copy.openHelp}</p>
+    {pending?.kind === "locked" && <form method="post" autoComplete="off" onSubmit={(event) => void unlock(event)}>
+      <p className={styles.ownerFilename} id="owner-import-file">{pending.filename}</p>
+      <label>{copy.passphrase}
+        <input ref={passphraseInput} name="passphrase" type="password" autoComplete="off" minLength={12} maxLength={128}
+          aria-describedby="owner-import-file owner-passphrase-help owner-import-status" readOnly={busy} required />
+      </label>
+      <p id="owner-passphrase-help">{copy.unlockHelp}</p>
+      <div className="button-row">
+        <button className="button primary" disabled={busy}>{copy.unlock}</button>
+        <button className="button quiet" type="button" disabled={busy} onClick={cancelImport}>{copy.cancel}</button>
+      </div>
+    </form>}
+    {pending?.kind === "preview" && <form method="post" onSubmit={addSelected}>
+      <h3 ref={previewTitle} tabIndex={-1} className={styles.ownerFilename}>
+        {formatMessage(copy.reviewFile, { filename: pending.filename })}
+      </h3>
+      <fieldset>
+        <legend>{copy.importSelection}</legend>
+        {pending.setups.map((record, index) => <label className={styles.ownerConfirm} key={record.entry.server.address}>
+          <input type="checkbox" name={`import-${index}`} defaultChecked />
+          <span><strong>{record.label}</strong><br />{describeSetup(record)}<br />
+            {needsSshPassword(record) ? copy.passwordNeeded : copy.sshPasswordsIncluded}</span>
+        </label>)}
+      </fieldset>
+      <div className="button-row">
+        <button className="button primary">{copy.addSelected}</button>
+        <button className="button quiet" type="button" onClick={cancelImport}>{copy.cancel}</button>
+      </div>
+    </form>}
+    <p className={styles.ownerStatus} id="owner-import-status" role="status">{message}</p>
+    <h3 ref={listTitle} tabIndex={-1}>{copy.savedSetups}</h3>
+    {setups.length === 0 && <p>{copy.empty}</p>}
+    {setups.length > 0 && <p>{copy.tabHelp}</p>}
     {setups.length > 0 && <ul className={styles.ownerSetups}>
       {setups.map((setup) => <li key={setup.entry.server.address}>
         <div><strong>{setup.label}</strong><br />
-          <span>{setup.exit ? hosted.double : hosted.single} · {setup.entry.server.address}
-            {setup.exit && ` → ${setup.exit.server.address}`}</span>
-          <p role="status">{checks[setup.entry.server.address] ?? copy.unchecked}</p></div>
+          <span>{describeSetup(setup)}</span>
+          <p role="status">{checks[setup.entry.server.address] ?? (needsSshPassword(setup) ? copy.passwordNeeded : copy.unchecked)}</p></div>
         <div className="button-row">
-          <button type="button" className="button secondary" disabled={busy || checking} onClick={() => onOpen(setup)} aria-label={formatMessage(copy.openSetup, { setup: setup.label })}>{copy.open}</button>
-          <button type="button" className="button quiet" disabled={busy || checking} onClick={() => onRemove(setup)} aria-label={formatMessage(copy.removeSetup, { setup: setup.label })}>{copy.remove}</button>
+          <button type="button" className="button secondary" disabled={blocked} onClick={() => onOpen(setup)} aria-label={formatMessage(copy.openSetup, { setup: setup.label })}>{copy.open}</button>
+          <button type="button" className="button quiet" disabled={blocked} onClick={() => {
+            onRemove(setup);
+            listTitle.current?.focus();
+          }} aria-label={formatMessage(copy.removeSetup, { setup: setup.label })}>{copy.remove}</button>
         </div>
       </li>)}
     </ul>}
-    {setups.length > 0 && <button type="button" className="button secondary" disabled={busy || checking || locked !== null}
+    {setups.length > 0 && <button type="button" className="button secondary" disabled={blocked}
       onClick={() => void checkAll()}>{copy.check}</button>}
     {checking && <WorkerQueueContext.Provider value={checkingMode === "pair" ? pairQueue.status : singleQueue.status}>
       <WorkerQueueStatus actions={["inspect", "pairAdopt"]} />
     </WorkerQueueContext.Provider>}
-    <label htmlFor="owner-workspace-file">{copy.openAccess}</label>
-    <input id="owner-workspace-file" ref={fileInput} type="file" accept=".rookaccess,.json,application/json"
-      disabled={busy || checking} onChange={(event) => void select(event.currentTarget.files?.[0])} />
-    {locked !== null && <form method="post" autoComplete="off" onSubmit={(event) => void unlock(event)}>
-      <label>{copy.passphrase} <input name="passphrase" type="password" autoComplete="off" minLength={12} maxLength={128} required /></label>
-      <div className="button-row">
-        <button className="button primary" disabled={busy}>{copy.unlock}</button>
-        <button className="button quiet" type="button" disabled={busy} onClick={() => setLocked(null)}>{copy.cancel}</button>
-      </div>
-    </form>}
-    {message && <p role="status">{message}</p>}
-    {setups.length > 0 && <SaveOwnerWorkspace setups={setups} />}
+    {setups.length > 0 && !pending && <SaveOwnerWorkspace setups={setups} />}
   </section>;
 }
 
@@ -261,6 +364,7 @@ function SaveOwnerWorkspace({ setups }: { setups: OwnerSetup[] }) {
   return <div>
     {!visible && <button type="button" className="button secondary" onClick={() => { setNotice(""); setVisible(true); }}>{copy.save}</button>}
     {visible && <form method="post" autoComplete="off" onSubmit={(event) => void save(event)}>
+      <p>{copy.saveHelp}</p>
       <fieldset disabled={busy}>
         <legend>{copy.setupsToSave}</legend>
         {setups.map(({ label, entry }, index) => <div key={entry.server.address}>

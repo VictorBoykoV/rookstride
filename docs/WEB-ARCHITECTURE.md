@@ -37,6 +37,19 @@ flowchart LR
 | [Public MCP](https://rookstride.com/mcp) | Serves read-only examples over Streamable HTTP. [Assistant setup](https://rookstride.com/agents) |
 | Ubuntu gateways | Run the VPN service, own its user list and apply DNS filtering where supported. The browser exports a profile for a compatible device client. |
 
+## The workspace on Web and Android
+
+**Manage an existing VPN** opens the browser workspace. You can sign in with
+server details or open an encrypted `.rookaccess` file. Review the setups
+after unlocking, then add the ones you want. This preview happens on your
+device. **Open** and **Check all** verify the saved server identities through
+the worker. Save owner access to carry the list after closing the tab.
+
+On Android, use **Servers → Open owner access** with the same file. The VPSs
+keep the current VPN users, protocols and settings. A VPN profile or
+`.rookbundle` gives a device VPN access. Use Android’s VPN controls for
+connecting the phone and choosing which apps use the tunnel.
+
 ## How setup reaches your server
 
 1. Open the workspace, choose a setup, and enter your VPS address and sign-in.

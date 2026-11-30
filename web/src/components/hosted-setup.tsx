@@ -280,11 +280,25 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
     setSetup(record.exit ? "pair" : "manage");
   }
 
+  function clearSetupChecks(records: OwnerSetup[]) {
+    setSetupChecks((previous) => {
+      const next = { ...previous };
+      for (const { entry } of records) delete next[entry.server.address];
+      return next;
+    });
+  }
+
   function importSetups(records: OwnerSetup[]) {
     const combined = mergeOwnerWorkspace(savedSetups, records);
     if (!combined) return false;
     setSavedSetups(combined);
+    clearSetupChecks(records);
     return true;
+  }
+
+  function removeSetup(record: OwnerSetup) {
+    setSavedSetups((previous) => previous.filter((item) => item !== record));
+    clearSetupChecks([record]);
   }
 
   function saveSetup(record: OwnerSetup) {
@@ -306,9 +320,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
       ...(record.exit && { exit: verifiedMember(record.exit, original?.exit) }),
     };
     setSavedSetups(original ? savedSetups.map((saved) => saved === original ? updated : saved) : [...remaining, updated]);
-    setSetupChecks((previous) => ({ ...previous, [updated.entry.server.address]: formatMessage(ownerWorkspace.verifiedAt, {
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    }) }));
+    clearSetupChecks([updated]);
     if (openingSetup) setOpeningSetup(updated);
     setSavedNotice(ownerWorkspace.saved);
   }
@@ -351,10 +363,21 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
     }
   }
 
+  const sharingDraft = beta && bundle.length > 0 && (
+    <ConnectionBundleDraft profiles={bundle} onClear={() => { setBundle([]); setSavedNotice(""); }}
+      onRemove={(record) => setBundle((previous) => previous.filter((item) => item !== record))} />
+  );
+
   return (
     <GatewayFrame personal={false} hosted>
       {practice && <p id="practice" className={styles.draftWarning}>{sample.practiceBoundary}</p>}
       {setup && savedNotice && <p className={styles.draftWarning} role="status">{savedNotice}</p>}
+      {setup && setup !== "library" && setup !== "delegated" && sharingDraft && (
+        <details className={styles.sharingDraft}>
+          <summary>{formatMessage(ownerWorkspace.reviewBundle, { count: String(bundle.length) })}</summary>
+          {sharingDraft}
+        </details>
+      )}
       {draftExpiry && turnSeconds !== null && turnSeconds <= 30 && (
         <p className={styles.draftWarning} role="status">{turnSeconds > 0 ? queueCopy.draftWarning : queueCopy.draftExpired}</p>
       )}
@@ -439,17 +462,15 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
               onClick={() => returnTo(null, false)}>
               <Icon name="back" />{copy.backToSetup}
             </button>
-            <h2 ref={setupTitle} tabIndex={-1} className={styles.betaChoiceHeading}>{copy.manageExisting}</h2>
-            <button type="button" className={savedSetups.length ? "button secondary" : "button primary"}
-              disabled={checkingLibrary} onClick={() => choose("manage")}>
-              {practice ? sample.openExisting : ownerWorkspace.connectManually}
-            </button>
+            <h2 ref={setupTitle} tabIndex={-1} className={styles.betaChoiceHeading}>{ownerWorkspace.title}</h2>
+            {practice && <button type="button" className="button primary" onClick={() => choose("manage")}>
+              {sample.openExisting}
+            </button>}
             {beta && <OwnerWorkspace setups={savedSetups} checks={setupChecks} onLoad={importSetups}
-              onOpen={openSetup} onChecking={setCheckingLibrary}
+              onConnect={() => choose("manage")} onOpen={openSetup} onChecking={setCheckingLibrary}
               onCheck={(address, status) => setSetupChecks((previous) => ({ ...previous, [address]: status }))}
-              onRemove={(record) => setSavedSetups((previous) => previous.filter((item) => item !== record))} />}
-            {beta && bundle.length > 0 && <ConnectionBundleDraft profiles={bundle} onClear={() => { setBundle([]); setSavedNotice(""); }}
-              onRemove={(record) => setBundle((previous) => previous.filter((item) => item !== record))} />}
+              onRemove={removeSetup} />}
+            {sharingDraft}
           </section>
         ) : setup === "delegated" ? (
           <AdminSignIn invite={admission.invite} onClose={() => setSetup(null)} />
