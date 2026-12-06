@@ -6,6 +6,8 @@ The [signed alpha14 prerelease](https://github.com/VictorBoykoV/rookstride/relea
 
 The three screenshots in the README come from the signed universal APK with fictional setups. Android 8 emulator checks covered the connection card, large text, file sharing and copying. Android 9 emulator checks covered grouped servers, exit replacement confirmation and importing a generated strongSwan profile with the selected VPN user's current password. Physical-device traffic and live gateway profile export are separate checks.
 
+Release promotion also tested an in-place upgrade on a fresh Android 9 emulator. The signed universal APK updated the public alpha7 installation from code 45 to code 52, retained the original install time, and opened the Rookstride activity.
+
 ## Android 0.4.0-alpha7
 
 The [signed 0.4.0-alpha7 prerelease](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha7)
@@ -33,7 +35,7 @@ The signed ARM64 APK has SHA-256
 | Signed UI | Android 8 / API 26 covered setup checks, saved VPNs, usage, larger text and foreground-service navigation with example transport data. |
 | Live Android Double VPN | Android 16 / API 36 on x86_64 installed AmneziaWG on two Ubuntu VPSs. A separate Android app confirmed the intended exit IPv4, certificate-verified HTTPS, filtered DNS, and bridge-outage blocking and recovery. The trial also created, exported and removed a VPN user. |
 
-The README's three [alpha6 screenshots](../brand/screenshots/alpha6) are
+The three archived [alpha6 screenshots](../brand/screenshots/alpha6) are
 captures from the exact signed API 26 UI run. They show a saved AmneziaWG
 connection, Double VPN preflight and IKEv2 usage. They use documented example
 hostnames, users and counters from
