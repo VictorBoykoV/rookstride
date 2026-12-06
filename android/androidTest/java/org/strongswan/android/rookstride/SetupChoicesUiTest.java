@@ -59,7 +59,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.*;
  }
  @Test public void automaticServerAccessIsVisibleWithoutAdvanced()throws Exception{
   try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
-   screen.onActivity(a->{try{call(a,"newPairDraft",new Class[]{});PairSetupState draft=(PairSetupState)field(a.getClass(),"pairDraft").get(a);draft.step=4;draft.put("entryHost","entry.example.net");draft.put("exitHost","exit.example.net");call(a,"showPairStep",new Class[]{});}catch(Exception e){throw new AssertionError(e);}});
+   screen.onActivity(a->{try{call(a,"newPairDraft",new Class[]{});PairSetupState draft=(PairSetupState)field(a.getClass(),"pairDraft").get(a);draft.step=3;draft.put("entryHost","entry.example.net");draft.put("exitHost","exit.example.net");call(a,"showPairStep",new Class[]{});}catch(Exception e){throw new AssertionError(e);}});
    onView(withText("Automatic · use the reachable server if needed")).perform(scrollTo()).check(matches(isChecked()));onView(withText("Install")).check(matches(isCompletelyDisplayed()));onView(withText("Cancel")).check(matches(isCompletelyDisplayed()));ScreenshotProof.save(context,"automatic-ssh-review");onView(withText("Cancel")).perform(click());
   }
  }
@@ -94,18 +94,31 @@ import static androidx.test.espresso.matcher.ViewMatchers.*;
  }
  @Test public void doubleVpnWizardShowsBothLegsAndPreservesChoicesOnBackAndRotation()throws Exception{
   try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
-   open(screen,"addPair");onView(withText("Step 1 of 5")).check(matches(isDisplayed()));onView(withText("IKEv2")).perform(scrollTo(),click());onView(withText("Next")).perform(click());onView(withText("Step 2 of 5")).check(matches(isDisplayed()));
+   open(screen,"addPair");onView(withText("Step 1 of 4")).check(matches(isDisplayed()));
+   input("Entry VPS address","entry.example.net");input("entry-password","fictional-entry");input("Exit VPS address","exit.example.net");input("exit-password","fictional-exit");androidx.test.espresso.Espresso.closeSoftKeyboard();screen.recreate();
+   onView(withTagValue(is((Object)"Entry VPS address"))).check(matches(withText("entry.example.net")));onView(withTagValue(is((Object)"exit-password"))).check(matches(withText("fictional-exit")));
+   onView(withText("Next")).perform(click());onView(withText("IKEv2")).perform(scrollTo(),click());onView(withText("Next")).perform(click());
    for(SingleProtocols protocol:SingleProtocols.values())onView(withText(protocol.title)).perform(scrollTo()).check(matches(isEnabled()));
-   syntheticWizardProof(screen,"double-vpn-exit-choices");onView(withText("VLESS · REALITY (TCP)")).perform(scrollTo(),click());onView(withText("Next")).perform(click());input("Entry VPS address","entry.example.net");input("Server administrator password","fixture-password");androidx.test.espresso.Espresso.closeSoftKeyboard();screen.recreate();
-   onView(withText("Step 3 of 5")).check(matches(isDisplayed()));onView(withTagValue(is((Object)"Entry VPS address"))).check(matches(withText("entry.example.net")));onView(withTagValue(is((Object)"Server administrator password"))).check(matches(withText("fixture-password")));
-   androidx.test.espresso.Espresso.closeSoftKeyboard();androidx.test.espresso.Espresso.pressBack();onView(withText("VLESS · REALITY (TCP)")).perform(scrollTo()).check(matches(isChecked()));onView(withText("Next")).perform(click());onView(withTagValue(is((Object)"Entry VPS address"))).check(matches(withText("entry.example.net")));androidx.test.espresso.Espresso.closeSoftKeyboard();androidx.test.espresso.Espresso.pressBack();onView(withText("Back")).perform(click());onView(withText("IKEv2")).perform(scrollTo()).check(matches(isChecked()));onView(withText("Cancel")).perform(click());assertFalse(DeploymentService.active());
+   syntheticWizardProof(screen,"double-vpn-exit-choices");onView(withText("VLESS · REALITY (TCP)")).perform(scrollTo(),click());onView(withText("Next")).perform(click());
+   onView(withText("Step 4 of 4")).check(matches(isDisplayed()));androidx.test.espresso.Espresso.pressBack();onView(withText("VLESS · REALITY (TCP)")).perform(scrollTo()).check(matches(isChecked()));
+   onView(withText("Back")).perform(click());onView(withText("IKEv2")).perform(scrollTo()).check(matches(isChecked()));onView(withText("Cancel")).perform(click());assertFalse(DeploymentService.active());
+  }
+ }
+ @Test public void singleSetupReviewsTheExactProtocolBeforeAuthorizingInstall()throws Exception{
+  try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
+   screen.onActivity(a->{try{call(a,"openScreen",new Class<?>[]{String.class},"Setup");}catch(Exception e){throw new AssertionError(e);}});
+   onView(withText("Single VPN")).perform(scrollTo(),click());input("Server address","entry.example.net");input("entry-password","fictional-password");androidx.test.espresso.Espresso.closeSoftKeyboard();
+   onView(withText("Next")).perform(click());onView(withText("IKEv2")).perform(scrollTo(),click());onView(withText("Next")).perform(click());
+   onView(withText("Confirm setup")).check(matches(isDisplayed()));onView(withText("IKEv2")).check(matches(isDisplayed()));
+   onView(withText("Check and install")).check(matches(isCompletelyDisplayed()));onView(withText("Cancel")).perform(click());assertFalse(DeploymentService.active());
   }
  }
  @Test public void reviewNeedsTwoDistinctServersAndShowsNoStoriesActions()throws Exception{
   try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
-   open(screen,"addPair");onView(withText("Next")).perform(click());onView(withText("IKEv2")).perform(scrollTo(),click());onView(withText("Next")).perform(click());input("Entry VPS address","entry.example.net");input("Server administrator password","fixture-password");androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Next")).perform(click());
-   input("Exit VPS address","entry.example.net");input("Server administrator password","fixture-password");androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Next")).perform(click());onView(withText("Step 4 of 5")).perform(scrollTo()).check(matches(isDisplayed()));
-   input("Exit VPS address","exit.example.net");androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Next")).perform(click());onView(withText("Step 5 of 5")).check(matches(isDisplayed()));onView(withText("Install")).check(matches(isCompletelyDisplayed()));onView(withText("Back")).check(matches(isCompletelyDisplayed()));onView(withText("Cancel")).check(matches(isCompletelyDisplayed()));onView(withText("Read Rook’s stories")).check(doesNotExist());Thread.sleep(3500);syntheticWizardProof(screen,"double-vpn-review");onView(withText("Cancel")).perform(click());
+   open(screen,"addPair");input("Entry VPS address","entry.example.net");input("entry-password","fixture-password");input("Exit VPS address","entry.example.net");input("exit-password","fixture-password");androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Next")).perform(click());
+   onView(withText("Step 1 of 4")).perform(scrollTo()).check(matches(isDisplayed()));
+   input("Exit VPS address","exit.example.net");androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Next")).perform(click());onView(withText("Next")).perform(click());onView(withText("IKEv2")).perform(scrollTo(),click());onView(withText("Next")).perform(click());
+   onView(withText("Step 4 of 4")).check(matches(isDisplayed()));onView(withText("Install")).check(matches(isCompletelyDisplayed()));onView(withText("Back")).check(matches(isCompletelyDisplayed()));onView(withText("Cancel")).check(matches(isCompletelyDisplayed()));onView(withText("Read Rook’s stories")).check(doesNotExist());syntheticWizardProof(screen,"double-vpn-review");onView(withText("Cancel")).perform(click());
   }
  }
  @Test public void abandoningStaleSetupPersistsWithoutDeletingServerRecordsOrJobIds()throws Exception{

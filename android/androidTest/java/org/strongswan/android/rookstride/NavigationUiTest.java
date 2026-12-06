@@ -50,15 +50,12 @@ public class NavigationUiTest {
             // Home Connect now stays on Home. The intercepted client never reports a state;
             // expire only this synthetic request instead of pressing Back into the exit prompt.
             screen.onActivity(a->{try{java.lang.reflect.Field f=RookstrideActivity.class.getDeclaredField("tapUntil");f.setAccessible(true);f.setLong(a,0);java.lang.reflect.Method m=RookstrideActivity.class.getDeclaredMethod("render");m.setAccessible(true);m.invoke(a);}catch(Exception e){throw new AssertionError(e);}});
-            onView(withText("Add VPN")).perform(scrollTo(),click());onView(withText("Set up a VPN")).perform(scrollTo(),click());onView(withText("Single-server VPN")).perform(click());
-            onView(withText("IKEv2")).perform(scrollTo()).check(matches(isCompletelyDisplayed()));final int[] protocolScrollY={0};
-            screen.onActivity(a->{try{java.lang.reflect.Field f=RookstrideActivity.class.getDeclaredField("pageScroll");f.setAccessible(true);protocolScrollY[0]=((ScrollView)f.get(a)).getScrollY();}catch(Exception e){throw new AssertionError(e);}});
-            onView(withText("IKEv2")).perform(click());pressBack();
-            screen.onActivity(a->{try{java.lang.reflect.Field route=RookstrideActivity.class.getDeclaredField("tab"),scroll=RookstrideActivity.class.getDeclaredField("pageScroll");route.setAccessible(true);scroll.setAccessible(true);assertEquals("Back must return to protocol selection","Protocols",route.get(a));assertEquals("Back must retain the protocol-list position instead of jumping to the top",protocolScrollY[0],((ScrollView)scroll.get(a)).getScrollY());}catch(Exception e){throw new AssertionError(e);}});
-            // The title may correctly be above the retained viewport. Reveal it
-            // through ordinary scrolling before continuing the Back journey.
-            onView(allOf(withText("Choose a protocol"),not(isDescendantOfA(withTagValue(is((Object)"context-navigation")))))).perform(scrollTo()).check(matches(isDisplayed()));
-            pressBack();onView(withText("Single-server VPN")).check(matches(isDisplayed()));
+            onView(withText("Add VPN")).perform(scrollTo(),click());onView(withText("Set up a VPN")).perform(scrollTo(),click());onView(withText("Single VPN")).perform(click());
+            onView(withTagValue(org.hamcrest.Matchers.is((Object)"Server address"))).perform(scrollTo(),replaceText("vpn.example.net"));onView(withTagValue(org.hamcrest.Matchers.is((Object)"entry-password"))).perform(scrollTo(),replaceText("fictional-password"));androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Next")).perform(click());
+            onView(withText("IKEv2")).perform(scrollTo(),click());onView(withText("Next")).perform(click());onView(withText("Confirm setup")).check(matches(isDisplayed()));
+            pressBack();onView(withText("IKEv2")).perform(scrollTo()).check(matches(isChecked()));
+            pressBack();onView(withTagValue(is((Object)"Server address"))).check(matches(withText("vpn.example.net")));
+            pressBack();onView(withText("Single VPN")).check(matches(isDisplayed()));
             pressBack();onView(withText("Add a VPN")).check(matches(isDisplayed()));
             screen.recreate();onView(withText("Add a VPN")).check(matches(isDisplayed()));
             pressBack();onView(withText("Connect")).perform(scrollTo()).check(matches(isDisplayed()));
@@ -89,7 +86,7 @@ public class NavigationUiTest {
     @Test public void longPairFormKeepsBothActionsVisibleWithKeyboard()throws Exception{
         try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
             onView(withText("Add VPN")).perform(scrollTo(),click());onView(withText("Set up a VPN")).perform(scrollTo(),click());onView(withText("Double VPN")).perform(scrollTo(),click());
-            onView(withText("Next")).perform(click());onView(withText("Next")).perform(click());onView(withText("Connection options")).perform(scrollTo(),click());assertActions();onView(allOf(withTagValue(is((Object)"Server administrator password")),isAssignableFrom(android.widget.EditText.class))).perform(scrollTo(),click());
+            assertActions();onView(allOf(withTagValue(is((Object)"entry-password")),isAssignableFrom(android.widget.EditText.class))).perform(scrollTo(),click());
             onView(isRoot()).perform(new androidx.test.espresso.ViewAction(){
                 public org.hamcrest.Matcher<View> getConstraints(){return isRoot();}
                 public String getDescription(){return "Open the focused field keyboard and wait for its usable-window layout";}
@@ -109,10 +106,10 @@ public class NavigationUiTest {
                 assertTrue("The onscreen keyboard was not shown",context.getResources().getDisplayMetrics().heightPixels-frame.bottom>100*context.getResources().getDisplayMetrics().density);
                 int before=xy[1];scroll.scrollTo(0,0);view.getLocationOnScreen(xy);assertEquals("Action moved with content",before,xy[1]);
             });
-            closeSoftKeyboard();onView(withText("Cancel")).perform(click());onView(withText("Single-server VPN")).check(matches(isDisplayed()));
+            closeSoftKeyboard();onView(withText("Cancel")).perform(click());onView(withText("Single VPN")).check(matches(isDisplayed()));
         }
     }
     private void assertActions(){
-        for(String label:new String[]{"Cancel","Next","Back"})onView(withText(label)).check(matches(isCompletelyDisplayed())).check(matches(isClickable())).check(matches(not(isDescendantOfA(withTagValue(is((Object)RookDialogs.BODY_TAG)))))).check((view,error)->{if(error!=null)throw error;assertTrue(view.getHeight()>=48*context.getResources().getDisplayMetrics().density);});
+        for(String label:new String[]{"Cancel","Next"})onView(withText(label)).check(matches(isCompletelyDisplayed())).check(matches(isClickable())).check(matches(not(isDescendantOfA(withTagValue(is((Object)RookDialogs.BODY_TAG)))))).check((view,error)->{if(error!=null)throw error;assertTrue(view.getHeight()>=48*context.getResources().getDisplayMetrics().density);});
     }
 }

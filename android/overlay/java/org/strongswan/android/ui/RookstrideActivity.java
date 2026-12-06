@@ -29,7 +29,7 @@ import java.util.concurrent.*;
 
 /** Rookstride administration shell; the upstream engine owns the VPN lifecycle. */
 public final class RookstrideActivity extends AppCompatActivity implements VpnStateService.VpnStateListener {
-    private static final int RED=Color.rgb(191,38,55), INK=Color.rgb(20,20,24), MUTED=Color.rgb(92,97,107), BACK=Color.rgb(245,246,248), LINE=Color.rgb(224,227,232);
+    private static final int RED=Color.rgb(191,38,55), INK=Color.rgb(20,20,24), MUTED=Color.rgb(92,97,107), BACK=Color.rgb(245,246,248), LINE=Color.rgb(213,216,221);
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ArrayList<Gateway> gateways=new ArrayList<>();
@@ -40,8 +40,6 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private final List<Runnable> homeConnectionUpdates=new ArrayList<>();
     private final Set<String> expandedServers=new HashSet<>();
     private LinearLayout homeIntro;
-    private Runnable quickConnectionUpdate;
-    private String homeQuickId="";
     private final Runnable connectionRefresh=this::refreshConnectionViews;
     private final Map<String,Integer> scrollPositions=new HashMap<>();
     private ScrollView pageScroll;
@@ -78,8 +76,8 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private androidx.viewpager2.widget.ViewPager2 quickPager;
     private QuickAdapter quickAdapter;
     private final Map<String,Runnable> quickUpdates=new HashMap<>();
-    private TextView quickPages;
     private final Set<String> faqOpen=new HashSet<>();
+    private String workspaceSetupId="";
     private String maintenanceSection="";
     private final Map<String,View> maintenanceBodies=new HashMap<>();
     private String pendingAction="";
@@ -147,10 +145,11 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         try { vault=new Vault(this);gateways=vault.read(); } catch(Exception e) { vaultFailed=true; message="Saved gateway data could not be unlocked. It has been preserved."; }
         DeploymentService.Session running=DeploymentService.current();
         if(running!=null)gateways=running.gateways;
-        if(state!=null){maintenanceSection=state.getString("maintenanceSection","");ArrayList<String> expandedFaq=state.getStringArrayList("faqOpen");if(expandedFaq!=null)faqOpen.addAll(expandedFaq);ArrayList<String> expanded=state.getStringArrayList("expandedServers");if(expanded!=null)expandedServers.addAll(expanded);Bundle positions=state.getBundle("scrollPositions");if(positions!=null)for(String key:positions.keySet())scrollPositions.put(key,positions.getInt(key));recoveryServerId=state.getString("recoveryServerId","");recoveryPurpose=state.getString("recoveryPurpose","");pendingNativeId=state.getString("pendingNativeId","");navigation.restore(state.getStringArrayList("navigation"));setupProtocol=state.getString("setupProtocol","ikev2");pendingServerId=state.getString("pendingServerId","");importProtocol=state.getString("importProtocol","ikev2");guideDocument=state.getString("guideDocument","app-guide.html");}tab=navigation.current();
+        if(state!=null){workspaceSetupId=state.getString("workspaceSetupId","");maintenanceSection=state.getString("maintenanceSection","");ArrayList<String> expandedFaq=state.getStringArrayList("faqOpen");if(expandedFaq!=null)faqOpen.addAll(expandedFaq);ArrayList<String> expanded=state.getStringArrayList("expandedServers");if(expanded!=null)expandedServers.addAll(expanded);Bundle positions=state.getBundle("scrollPositions");if(positions!=null)for(String key:positions.keySet())scrollPositions.put(key,positions.getInt(key));recoveryServerId=state.getString("recoveryServerId","");recoveryPurpose=state.getString("recoveryPurpose","");pendingNativeId=state.getString("pendingNativeId","");navigation.restore(state.getStringArrayList("navigation"));setupProtocol=state.getString("setupProtocol","ikev2");pendingServerId=state.getString("pendingServerId","");importProtocol=state.getString("importProtocol","ikev2");guideDocument=state.getString("guideDocument","app-guide.html");}tab=navigation.current();
         if(state!=null&&state.getBoolean("setupServerCheck")){navigation.go("Setup");tab="Setup";message="Server check interrupted. Your saved servers are available to check again.";}
         if(getIntent().getBooleanExtra("rookstride.progress",false)){navigation.go("Progress");tab="Progress";}
         String remembered=getSharedPreferences("rookstride-ui",0).getString("selected","");
+        if(state!=null)remembered=state.getString("openRecordId",remembered);
         for(Gateway n:gateways) if(n.get("id").equals(remembered)) selected=n;
         if(selected==null && !gateways.isEmpty()) selected=gateways.get(0);
         if(!gateways.isEmpty())getSharedPreferences("rookstride-ui",0).edit().putBoolean("hasSavedVpn",true).apply();
@@ -164,7 +163,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     @Override protected void onStart(){super.onStart();DeploymentService.observe(deploymentListener);deploymentChanged();}
     @Override protected void onPause(){pointerDown=false;touchReleasePending=false;touchGeneration++;resumed=false;statisticsEpoch++;handler.removeCallbacks(statisticsTick);super.onPause();}
     @Override protected void onStop(){DeploymentService.unobserve(deploymentListener);handler.removeCallbacks(progressTick);if(storyView!=null)OfflineStories.save(this,storyView.getUrl());super.onStop();}
-    @Override protected void onSaveInstanceState(Bundle state){state.putString("maintenanceSection",maintenanceSection);if(storyView!=null)OfflineStories.save(this,storyView.getUrl());state.putStringArrayList("faqOpen",new ArrayList<>(faqOpen));state.putStringArrayList("expandedServers",new ArrayList<>(expandedServers));state.putString("guideDocument",guideView!=null&&guideView.getUrl()!=null?documentName(guideView.getUrl()):guideDocument);state.putString("recoveryServerId",recoveryServerId);state.putString("recoveryPurpose",recoveryPurpose);state.putString("pendingNativeId",pendingNativeId);state.putStringArrayList("navigation",navigation.saved());state.putString("setupProtocol",setupProtocol);state.putString("pendingServerId",pendingServerId);state.putString("importProtocol",importProtocol);if(pageScroll!=null&&!scrollRestorePending)scrollPositions.put(renderedScrollKey,pageScroll.getScrollY());Bundle positions=new Bundle();for(Map.Entry<String,Integer> item:scrollPositions.entrySet())positions.putInt(item.getKey(),item.getValue());state.putBundle("scrollPositions",positions);state.putBoolean("setupServerCheck",setupCheckProgress!=null);super.onSaveInstanceState(state);}
+    @Override protected void onSaveInstanceState(Bundle state){if(selected!=null)state.putString("openRecordId",selected.get("id"));state.putString("workspaceSetupId",workspaceSetupId);state.putString("maintenanceSection",maintenanceSection);if(storyView!=null)OfflineStories.save(this,storyView.getUrl());state.putStringArrayList("faqOpen",new ArrayList<>(faqOpen));state.putStringArrayList("expandedServers",new ArrayList<>(expandedServers));state.putString("guideDocument",guideView!=null&&guideView.getUrl()!=null?documentName(guideView.getUrl()):guideDocument);state.putString("recoveryServerId",recoveryServerId);state.putString("recoveryPurpose",recoveryPurpose);state.putString("pendingNativeId",pendingNativeId);state.putStringArrayList("navigation",navigation.saved());state.putString("setupProtocol",setupProtocol);state.putString("pendingServerId",pendingServerId);state.putString("importProtocol",importProtocol);if(pageScroll!=null&&!scrollRestorePending)scrollPositions.put(renderedScrollKey,pageScroll.getScrollY());Bundle positions=new Bundle();for(Map.Entry<String,Integer> item:scrollPositions.entrySet())positions.putInt(item.getKey(),item.getValue());state.putBundle("scrollPositions",positions);state.putBoolean("setupServerCheck",setupCheckProgress!=null);super.onSaveInstanceState(state);}
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(intent.getBooleanExtra("rookstride.progress",false)){openScreen("Progress");}}
     @Override protected void onResume() {
         super.onResume();resumed=true;handler.removeCallbacks(statisticsTick);handler.post(statisticsTick);syncNativeProfiles();handler.removeCallbacks(progressTick);handler.post(progressTick);
@@ -321,10 +320,16 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private View messageBody(String message){LinearLayout content=form();content.addView(text(message,15,INK,false));return content;}
     private void error(Exception e) {
         if(isFinishing()||isDestroyed()) return;
+        if(e instanceof Ssh.PasswordExpired){
+            Ssh.PasswordExpired expired=(Ssh.PasswordExpired)e;
+            if(expired.canRenew()){renewalDialog(expired,null);return;}
+            e=new IOException(expired.getMessage()+" Use your server provider’s console to change it.");
+        }
+        final Exception failure=e;
         if(ConnectionDiagnosis.supported(e)){
             LinearLayout content=(LinearLayout)messageBody(ConnectionDiagnosis.detail(e)+"\n\n"+ConnectionDiagnosis.nextAction(e)+".");AlertDialog[] dialog={null};space(content,12);
             if(selected!=null&&!clientOnly(selected))fullButton(content,ConnectionDiagnosis.code(e).equals("ssh_sign_in_rejected")?"Server access":"Connection options",false,()->{dialog[0].dismiss();if(selected.isPair())choosePairSshRoute(selected);else editGateway(selected,"",true);});
-            fullButton(content,"Support report",false,()->{dialog[0].dismiss();reviewSupportReport(e);});dialog[0]=RookDialogs.builder(this).setTitle(ConnectionDiagnosis.title(e)).setView(content).setPositiveButton("Close",null).create();dialog[0].show();return;
+            fullButton(content,"Support report",false,()->{dialog[0].dismiss();reviewSupportReport(failure);});dialog[0]=RookDialogs.builder(this).setTitle(ConnectionDiagnosis.title(e)).setView(content).setPositiveButton("Close",null).create();dialog[0].show();return;
         }
         RookDialogs.builder(this).setTitle(t("Action needs attention")).setView(messageBody(e.getMessage()==null?t("The action could not finish."):RookText.detail(this,e.getMessage())))
             .setPositiveButton(t("Close"),null).setNeutralButton(t("Read guide"),(d,w)->openDocument("app-guide.html")).show();
@@ -397,7 +402,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         } else {
             ScrollView scroll=new ScrollView(this);pageScroll=scroll;renderedScrollKey=scrollKey();scroll.setSaveEnabled(false);scroll.setFocusableInTouchMode(true);scroll.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);scroll.setFillViewport(true); body=stack(); body.setPadding(dp(20),dp(16),dp(20),dp(24)); scroll.addView(body); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
             if(!Arrays.asList("Home","Servers","Stories","Routing","AppSettings").contains(tab))body.addView(contextNavigation());
-            if(tab.equals("FAQ"))faqScreen();else if(tab.equals("Progress"))progressScreen();else if(tab.equals("Home"))homeScreen();else if(tab.equals("Servers"))serversScreen();else if(tab.equals("Add"))addScreen();else if(tab.equals("Setup"))setupScreen();else if(tab.equals("Protocols"))protocolScreen();else if(tab.equals("Import"))importScreen();else if(tab.equals("Settings"))settingsScreen();else if(tab.equals("PairServer"))pairServerScreen();else if(tab.equals("ServerSettings"))serverSettingsScreen();else if(tab.equals("Administrators"))administratorsScreen();else if(tab.equals("AppSettings"))appSettingsScreen();else if(tab.equals("Stories"))journalScreen();else if(tab.equals("Activity"))activityScreen();else if(tab.equals("Routing"))routingScreen();else if(tab.equals("VPN"))gatewayScreen();else if(tab.equals("People"))peopleScreen();else connectionsScreen();
+            if(tab.equals("FAQ"))faqScreen();else if(tab.equals("Progress"))progressScreen();else if(tab.equals("Home"))homeScreen();else if(tab.equals("Servers"))serversScreen();else if(tab.equals("WorkspaceSetup"))workspaceSetupScreen();else if(tab.equals("Add"))addScreen();else if(tab.equals("Setup"))setupScreen();else if(tab.equals("Protocols"))protocolScreen();else if(tab.equals("Import"))importScreen();else if(tab.equals("Settings"))settingsScreen();else if(tab.equals("PairServer"))pairServerScreen();else if(tab.equals("ServerSettings"))serverSettingsScreen();else if(tab.equals("Administrators"))administratorsScreen();else if(tab.equals("AppSettings"))appSettingsScreen();else if(tab.equals("Stories"))journalScreen();else if(tab.equals("Activity"))activityScreen();else if(tab.equals("Routing"))routingScreen();else if(tab.equals("VPN"))gatewayScreen();else if(tab.equals("People"))peopleScreen();else connectionsScreen();
         }
         if(tab.equals("VPN")&&connectionControls!=null)root.addView(connectionControls);
         InstallationProgress completed=currentProgress();if(tab.equals("Progress")&&completed!=null&&completed.state.equals("complete"))completionActions(completed);
@@ -410,7 +415,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
             View indicator=new View(this);indicator.setBackgroundColor(active?RED:Color.TRANSPARENT);v.addView(indicator,new LinearLayout.LayoutParams(dp(28),dp(3)));space(v,6);
             ImageView icon=new ImageView(this);icon.setImageResource(icons[index++]);icon.setColorFilter(active?RED:MUTED);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);v.addView(icon,new LinearLayout.LayoutParams(dp(22),dp(22)));
             TextView label=text(item[1],12,active?RED:MUTED,active);label.setTag("bottom-label");label.setGravity(Gravity.CENTER);label.setMinLines(1);label.setMaxLines(1);label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);v.addView(label);
-            v.setForeground(touchFeedback(0));v.setOnClickListener(x->{if(tab.equals(destination))return;this.navigation.main(destination);tab=destination;message="";render();});
+            v.setForeground(touchFeedback(0));v.setOnClickListener(x->{if(tab.equals(destination))return;if(destination.equals("Servers")&&this.navigation.mainDestination().equals("Servers"))this.navigation.ancestor("Servers");else this.navigation.main(destination);tab=destination;message="";render();});
             navigation.addView(v,new LinearLayout.LayoutParams(0,-2,1));
         }
         root.addView(navigation); setContentView(root); ViewCompat.requestApplyInsets(root);
@@ -454,7 +459,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         LinearLayout words=stack();words.addView(title);words.addView(context);header.addView(words,new LinearLayout.LayoutParams(0,-2,1));return header;
     }
 
-    private String scrollKey(){return tab+":"+((tab.equals("Protocols")||tab.equals("PairServer"))?pendingServerId:Arrays.asList("VPN","Settings","ServerSettings","Administrators","People","Sessions").contains(tab)&&selected!=null?selected.get("id"):"");}
+    private String scrollKey(){if(tab.equals("WorkspaceSetup"))return tab+":"+workspaceSetupId;return tab+":"+((tab.equals("Protocols")||tab.equals("PairServer"))?pendingServerId:Arrays.asList("VPN","Settings","ServerSettings","Administrators","People","Sessions").contains(tab)&&selected!=null?selected.get("id"):"");}
     private LinearLayout brandHeader(){
         LinearLayout header=row();header.setTag("brand-header");header.setPadding(dp(16),dp(4),dp(12),dp(4));header.setBackgroundColor(Color.WHITE);
         ImageView mark=new ImageView(this);mark.setTag("brand-mark");mark.setImageResource(R.drawable.rook_mascot);mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);header.addView(mark,new LinearLayout.LayoutParams(dp(32),dp(32)));
@@ -484,11 +489,14 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
             crumb(trail,"Add VPN",()->{navigation.ancestor("Add");tab="Add";render();});
             if(tab.equals("Protocols"))crumb(trail,"Set up a VPN",()->{navigation.ancestor("Setup");tab="Setup";render();});
         }
-        if(tab.equals("PairServer")&&selected!=null&&selected.isPair())crumb(trail,"Double VPN",()->{navigation.ancestor("VPN");tab="VPN";render();});
+        Gateway pairContext=navigation.mainDestination().equals("Servers")&&selected!=null&&selected.isPair()?selected:null;
+        if(pairContext!=null&&Arrays.asList("PairServer","ServerSettings","VPN","People","Sessions").contains(tab)){
+            crumb(trail,workspaceName(pairContext),()->{navigation.root("Servers");openWorkspacePair(pairContext);});
+        }else if(tab.equals("PairServer")&&selected!=null&&selected.isPair())crumb(trail,"Double VPN",()->{navigation.ancestor("VPN");tab="VPN";render();});
         boolean protocol=selected!=null&&Arrays.asList("VPN","People","Sessions","Settings").contains(tab);
         if(selected!=null&&(protocol||tab.equals("ServerSettings"))&&!clientOnly(selected)&&!selected.isPair())crumb(trail,ServerProtocols.name(selected),()->{pendingServerId=selected.get("id");navigation.ancestor("Protocols");tab="Protocols";render();});
         if(protocol&&!tab.equals("VPN"))crumb(trail,SingleProtocols.from(selected.get("protocol")).title,()->{navigation.ancestor("VPN");tab="VPN";render();});
-        String name=tab.equals("People")?"VPN users":tab.equals("Sessions")?"Usage":tab.equals("Protocols")?pendingServer()==null?"Choose a protocol":ServerProtocols.name(pendingServer()):tab.equals("VPN")&&selected!=null?SingleProtocols.from(selected.get("protocol")).title:tab.equals("FAQ")?"Help & FAQ":tab.equals("PairServer")&&selected!=null?physicalName(selected.exit!=null&&selected.exit.get("id").equals(pendingServerId)?selected.exit:selected):tab.equals("Add")?"Add VPN":tab.equals("Setup")?"Set up a VPN":tab.equals("Import")?"Import VPN":tab.equals("Administrators")?"Administrators":tab.equals("ServerSettings")?"Maintenance":tab.equals("Progress")?progressContextLabel():tab.equals("Guide")?(guideDocument.equals("licenses.html")?"Licensing":"Guide"):tab.equals("Activity")?"Activity":"Settings";
+        String name=tab.equals("WorkspaceSetup")&&workspacePair()!=null?workspaceName(workspacePair()):tab.equals("People")?"VPN users":tab.equals("Sessions")?"Usage":tab.equals("Protocols")?pendingServer()==null?"Choose a protocol":ServerProtocols.name(pendingServer()):tab.equals("VPN")&&selected!=null?SingleProtocols.from(selected.get("protocol")).title:tab.equals("FAQ")?"Help & FAQ":tab.equals("PairServer")&&selected!=null?physicalName(selected.exit!=null&&selected.exit.get("id").equals(pendingServerId)?selected.exit:selected):tab.equals("Add")?"Add VPN":tab.equals("Setup")?"Set up a VPN":tab.equals("Import")?"Import VPN":tab.equals("Administrators")?"Administrators":tab.equals("ServerSettings")?"Maintenance":tab.equals("Progress")?progressContextLabel():tab.equals("Guide")?(guideDocument.equals("licenses.html")?"Licensing":"Guide"):tab.equals("Activity")?"Activity":"Settings";
         crumb(trail,name,null);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(12);scroll.setLayoutParams(lp);return scroll;
     }
     private void crumb(LinearLayout trail,String label,Runnable action){
@@ -649,18 +657,39 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         }
     }
 
+    private boolean newVpnInstallation(InstallationProgress progress){
+        return progress.kind.equals("pair")||progress.kind.equals("single")||progress.kind.equals("protocol");
+    }
     private void completedScreen(InstallationProgress p){
-        recordCompletion(p);Gateway target=null;for(Gateway node:gateways)if(node.get("id").equals(p.gatewayId))target=node;
-        String heading=maintenanceProgress(p)?"Maintenance complete":p.kind.equals("os")?"Ubuntu reinstalled":p.kind.equals("filter")?"Ad blocking ready":"VPN installed";
+        recordCompletion(p);
+        Gateway installed=PairNodes.find(gateways,p.gatewayId);
+        boolean fresh=newVpnInstallation(p);
+        String heading=maintenanceProgress(p)?"Maintenance complete":p.kind.equals("os")?"Ubuntu reinstalled":p.kind.equals("filter")?"Ad blocking ready":fresh?"VPN setup complete":"Setup complete";
         LinearLayout success=card();success.setTag("installation-complete");success.addView(completionHeader(heading));space(success,16);
-        if(target!=null){success.addView(text(clientOnly(target)?target.get("name"):ServerProtocols.name(target),15,INK,true));String address=quickAddress(target);if(!address.isEmpty()){space(success,4);success.addView(text(address,13,MUTED,false));}space(success,16);}
-        String next=maintenanceProgress(p)?p.phase:p.kind.equals("os")?"Choose a protocol to set up your VPN.":"Your connection is ready to open.";
-        success.addView(text(next,15,INK,false));space(success,16);success.addView(text(RookText.elapsed(this,p,System.currentTimeMillis()),13,MUTED,false));success.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        if(installed!=null){
+            success.addView(text(clientOnly(installed)?installed.get("name"):ServerProtocols.name(installed),15,INK,true));
+            String address=quickAddress(installed);if(!address.isEmpty()){space(success,4);success.addView(text(address,13,MUTED,false));}space(success,10);
+            if(fresh){success.addView(text(SingleProtocols.from(installed.get("protocol")).title,16,INK,true));space(success,8);}
+        }
+        String next=maintenanceProgress(p)?p.phase:p.kind.equals("os")?"Choose a protocol to set up your VPN.":fresh?"Server checks passed. Connect this device or export a profile for another device.":"Your connection is ready to open.";
+        success.addView(text(next,15,INK,false));space(success,8);success.addView(text(RookText.elapsed(this,p,System.currentTimeMillis()),13,MUTED,false));success.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        if(installed!=null&&fresh){
+            boolean connected=connectionActive(installed)||connectionTapPending(installed);
+            fullButton(body,connected?"View this connection":"Connect to this VPN",true,()->{
+                acknowledgeCompletion(p);openVpn(installed);
+                if(!connectionActive(installed)&&!connectionTapPending(installed))connectPhone(installed);
+            });
+            fullButton(body,"Export connection profile",false,()->shareSelectedConnection(installed));
+            fullButton(body,"Manage this setup",false,()->{acknowledgeCompletion(p);
+                navigation.root("Servers");tab="Servers";
+                Gateway pair=managementPair(installed);
+                if(pair!=null)openWorkspacePair(pair);else openServer(installed);});
+        }
     }
     private void completionActions(InstallationProgress p){
         LinearLayout actions=row();actions.setTag("completion-actions");actions.setPadding(dp(20),dp(10),dp(20),dp(10));actions.setBackgroundColor(Color.WHITE);Gateway target=null;for(Gateway node:gateways)if(node.get("id").equals(p.gatewayId))target=node;final Gateway installed=target;
-        if(installed!=null){Button open=browseButton(maintenanceProgress(p)?"Server tools":p.kind.equals("os")?"Set up VPN":"Open VPN",()->{acknowledgeCompletion(p);if(maintenanceProgress(p))openMaintenance(installed);else if(p.kind.equals("os"))serverProtocols(installed);else openVpn(installed);});actions.addView(open,new LinearLayout.LayoutParams(0,-2,1));}
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);if(installed!=null)lp.leftMargin=dp(12);Button done=browseButton("Done",()->{acknowledgeCompletion(p);navigation.root("Home");tab="Home";render();});done.setTextColor(Color.WHITE);done.setBackground(shape(RED,12));actions.addView(done,lp);root.addView(actions);
+        if(installed!=null&&!newVpnInstallation(p)){Button open=browseButton(maintenanceProgress(p)?"Server tools":p.kind.equals("os")?"Set up VPN":"Open VPN",()->{acknowledgeCompletion(p);if(maintenanceProgress(p))openMaintenance(installed);else if(p.kind.equals("os"))serverProtocols(installed);else openVpn(installed);});actions.addView(open,new LinearLayout.LayoutParams(0,-2,1));}
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);if(actions.getChildCount()>0)lp.leftMargin=dp(12);Button done=browseButton("Done",()->{acknowledgeCompletion(p);navigation.root("Home");tab="Home";render();});if(!newVpnInstallation(p)){done.setTextColor(Color.WHITE);done.setBackground(shape(RED,12));}actions.addView(done,lp);root.addView(actions);
     }
     private void gatewayPicker() {
         if(gateways.size()<2 && !demo) return;
@@ -734,15 +763,24 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     }
     private void recommendation(LinearLayout into,SingleProtocols protocol){
         if(protocol!=SingleProtocols.AWG&&protocol!=SingleProtocols.TRUSTTUNNEL)return;
-        TextView badge=text(protocol==SingleProtocols.AWG?"Suggested start":"HTTPS alternative",12,INK,true);badge.setPadding(dp(8),dp(4),dp(8),dp(4));badge.setBackground(shape(Color.rgb(239,242,246),6));into.addView(badge,new LinearLayout.LayoutParams(-2,-2));space(into,6);
+        boolean primary=protocol==SingleProtocols.AWG;
+        TextView badge=text(primary?"Recommended":"HTTPS alternative",12,primary?RED:INK,true);
+        badge.setPadding(dp(7),dp(3),dp(7),dp(3));
+        badge.setBackground(shape(primary?Color.rgb(250,233,235):Color.rgb(237,240,243),6));
+        into.addView(badge,new LinearLayout.LayoutParams(-2,-2));
     }
     private void setupProtocolCard(SingleProtocols protocol,String copy,Runnable choose){
-        View.OnClickListener select=v->{if(!busy&&!DeploymentService.active())choose.run();};
-        LinearLayout c=card();c.setPadding(dp(16),dp(10),dp(16),dp(12));LinearLayout.LayoutParams spacing=(LinearLayout.LayoutParams)c.getLayoutParams();spacing.bottomMargin=dp(10);c.setLayoutParams(spacing);
-        c.setFocusable(true);c.setClickable(true);c.setContentDescription("Choose "+protocol.title);c.setOnClickListener(select);c.setForeground(touchFeedback(16));
-        recommendation(c,protocol);LinearLayout heading=row();TextView name=text(protocol.title,18,INK,true);name.setOnClickListener(select);heading.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-        TextView details=text("Details",13,RED,true);details.setGravity(Gravity.CENTER);details.setMinWidth(dp(64));details.setMinimumHeight(dp(48));details.setContentDescription("Details about "+protocol.title);details.setFocusable(true);details.setClickable(true);details.setForeground(touchFeedback(8));details.setOnClickListener(v->protocolInfo(protocol));LinearLayout.LayoutParams detailParams=new LinearLayout.LayoutParams(-2,-2);detailParams.leftMargin=dp(8);heading.addView(details,detailParams);heading.setOnClickListener(select);c.addView(heading);
-        space(c,2);TextView summary=text(copy,13,MUTED,false);summary.setOnClickListener(select);c.addView(summary);space(c,6);TextView use=text(protocolUse(protocol),14,INK,false);use.setOnClickListener(select);c.addView(use);
+        LinearLayout c=card();
+        c.addView(text(protocol.title,17,INK,true));recommendation(c,protocol);
+        c.addView(text(copy,14,MUTED,false));c.addView(text(protocolUse(protocol),14,INK,false));
+        c.setFocusable(true);c.setContentDescription("Choose "+protocol.title);
+        c.setOnClickListener(v->{if(!busy&&!DeploymentService.active())choose.run();});
+        protocolDetailsButton(c,protocol);
+    }
+    private void protocolDetailsButton(LinearLayout card,SingleProtocols protocol){
+        Button details=button("Details",false,()->protocolInfo(protocol));
+        details.setTextColor(RED);details.setTextSize(13);details.setMinHeight(dp(48));details.setBackground(touchFeedback(8));
+        details.setContentDescription("Details about "+protocol.title);card.addView(details,new LinearLayout.LayoutParams(-1,-2));
     }
     private SwipeRevealLayout swipeCard(LinearLayout c,String label,Runnable action){
         int index=body.indexOfChild(c);android.view.ViewGroup.LayoutParams params=c.getLayoutParams();body.removeView(c);
@@ -797,28 +835,67 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         if(tab.equals("PairServer")){for(Runnable update:homeConnectionUpdates)update.run();return;}
         if(!tab.equals("Home")||homeIntro==null||homeIntro.getParent()!=body){render();return;}
         if(reordering){handler.postDelayed(connectionRefresh,100);return;}
-        Gateway quick=quickConnection();String id=quick==null?"":quick.get("id");
-        if(quickAdapter==null){if(!QuickConnections.list(gateways,quick,this::readyPhoneConnection).isEmpty())buildHomeIntro(quick);}else quickAdapter.update(QuickConnections.list(gateways,quick,this::readyPhoneConnection));
+        Gateway quick=quickConnection();
+        List<Gateway> options=QuickConnections.list(gateways,quick,this::readyPhoneConnection);
+        if(quickAdapter==null&&!options.isEmpty()||quickAdapter!=null&&options.isEmpty())buildHomeIntro(quick);
+        else if(quickAdapter!=null)quickAdapter.update(options);
         for(Runnable update:new ArrayList<>(quickUpdates.values()))update.run();
         for(Runnable update:homeConnectionUpdates)update.run();
     }
-    private void buildHomeIntro(Gateway quick){
-        homeQuickId=quick==null?"":quick.get("id");quickActiveId=quick!=null&&connectionActive(quick)?quick.get("id"):"";quickConnectionUpdate=null;quickUpdates.clear();quickPager=null;quickAdapter=null;homeIntro.removeAllViews();
-        LinearLayout list=body;body=homeIntro;
-        try{title("Your VPNs","");List<Gateway> options=QuickConnections.list(gateways,quick,this::readyPhoneConnection);if(!options.isEmpty()){
-            quickPager=new androidx.viewpager2.widget.ViewPager2(this);quickPager.setTag("quick-connection");quickAdapter=new QuickAdapter(options);quickPager.setAdapter(quickAdapter);quickPager.setOffscreenPageLimit(1);quickPager.setPageTransformer(new androidx.viewpager2.widget.MarginPageTransformer(dp(12)));homeIntro.addView(quickPager,new LinearLayout.LayoutParams(-1,quickCardHeight()));
-            quickPages=text("",12,MUTED,false);quickPages.setGravity(Gravity.CENTER);quickPages.setMinHeight(dp(22));homeIntro.addView(quickPages);quickPager.registerOnPageChangeCallback(new androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback(){@Override public void onPageSelected(int n){quickPages.setText(quickAdapter.nodes.size()>1?"Quick connections · "+(n+1)+" / "+quickAdapter.nodes.size():"Quick connection");}});
-            int index=0;for(int n=0;n<options.size();n++)if(quick!=null&&options.get(n).get("id").equals(quick.get("id")))index=n;quickPager.setCurrentItem(index,false);quickPages.setText(options.size()>1?"Quick connections · "+(index+1)+" / "+options.size():"Quick connection");
-        }else if(gateways.isEmpty())body.addView(text("Add a server or import a connection to get started.",15,MUTED,false));}finally{body=list;}
+    private void buildHomeIntro(Gateway activeOrRecent) {
+        quickActiveId=activeOrRecent!=null&&connectionActive(activeOrRecent)?activeOrRecent.get("id"):"";
+        quickUpdates.clear();
+        homeIntro.removeAllViews();
+        homeIntro.addView(text("This device",12,RED,true));
+        homeIntro.addView(text("VPN overview",compactUi()?26:30,INK,true));
+        space(homeIntro,12);
+        List<Gateway> options=QuickConnections.list(gateways,activeOrRecent,this::readyPhoneConnection);
+        quickPager=null;
+        quickAdapter=null;
+        if(options.isEmpty()){
+            if(gateways.isEmpty())homeIntro.addView(text("Add a server or import a connection to get started.",15,MUTED,false));
+            return;
+        }
+        quickPager=new androidx.viewpager2.widget.ViewPager2(this);
+        quickPager.setTag("quick-connection");
+        quickAdapter=new QuickAdapter(options);
+        quickPager.setAdapter(quickAdapter);
+        quickPager.setOffscreenPageLimit(1);
+        quickPager.setPageTransformer(new androidx.viewpager2.widget.MarginPageTransformer(dp(12)));
+        homeIntro.addView(quickPager,new LinearLayout.LayoutParams(-1,dp(300)));
+        quickPager.registerOnPageChangeCallback(new androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback(){
+            @Override public void onPageSelected(int index){scheduleQuickMeasurement();}
+        });
+        quickPager.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol)scheduleQuickMeasurement();});
+        if(activeOrRecent!=null){
+            for(int i=0;i<options.size();i++)if(options.get(i).get("id").equals(activeOrRecent.get("id"))){quickPager.setCurrentItem(i,false);break;}
+        }
+    }
+    // ViewPager2 requires MATCH_PARENT pages. Size it from the selected card at its
+    // real width, including large Android text, instead of guessing from a phone model.
+    private void scheduleQuickMeasurement() {
+        androidx.viewpager2.widget.ViewPager2 pager=quickPager;
+        if(pager==null)return;
+        pager.post(()->{
+            if(pager!=quickPager||quickAdapter==null||quickAdapter.nodes.isEmpty()||pager.getWidth()==0)return;
+            int index=pager.getCurrentItem();
+            if(index>=quickAdapter.nodes.size())return;
+            View page=pager.findViewWithTag("quick-card-"+quickAdapter.nodes.get(index).get("id"));
+            if(page==null)return;
+            int width=pager.getWidth()-2*dp(4);
+            page.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+            int height=page.getMeasuredHeight();
+            if(height>0&&pager.getLayoutParams().height!=height){ViewGroup.LayoutParams lp=pager.getLayoutParams();lp.height=height;pager.setLayoutParams(lp);}
+        });
     }
     private final class QuickHolder extends androidx.recyclerview.widget.RecyclerView.ViewHolder{final FrameLayout host;QuickHolder(FrameLayout host){super(host);this.host=host;}}
     private final class QuickAdapter extends androidx.recyclerview.widget.RecyclerView.Adapter<QuickHolder>{
         final ArrayList<Gateway> nodes=new ArrayList<>();QuickAdapter(List<Gateway> value){nodes.addAll(value);setHasStableIds(true);}
         public int getItemCount(){return nodes.size();}public long getItemId(int position){return nodes.get(position).get("id").hashCode();}
         public QuickHolder onCreateViewHolder(ViewGroup parent,int type){FrameLayout frame=new FrameLayout(RookstrideActivity.this);frame.setLayoutParams(new ViewGroup.LayoutParams(-1,-1));return new QuickHolder(frame);}
-        public void onBindViewHolder(QuickHolder holder,int position){holder.host.removeAllViews();holder.host.setPadding(dp(4),0,dp(4),0);holder.host.addView(quickCard(nodes.get(position),position),new FrameLayout.LayoutParams(-1,-1));}
+        public void onBindViewHolder(QuickHolder holder,int position){holder.host.removeAllViews();holder.host.setPadding(dp(4),0,dp(4),0);holder.host.addView(quickCard(nodes.get(position),position),new FrameLayout.LayoutParams(-1,-2));scheduleQuickMeasurement();}
         void update(List<Gateway> next){if(nodes.size()==next.size()){boolean same=true;for(int i=0;i<nodes.size();i++)same&=nodes.get(i).get("id").equals(next.get(i).get("id"));if(same){Gateway active=quickConnection();String activeId=active!=null&&connectionActive(active)?active.get("id"):"";if(!activeId.isEmpty()&&!activeId.equals(quickActiveId)){for(int i=0;i<nodes.size();i++)if(nodes.get(i).get("id").equals(activeId))quickPager.setCurrentItem(i,false);}quickActiveId=activeId;return;}}
-            if(quickPager.getScrollState()!=androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_IDLE)return;String current=nodes.isEmpty()?"":nodes.get(Math.min(quickPager.getCurrentItem(),nodes.size()-1)).get("id");Gateway active=quickConnection();String activeId=active!=null&&connectionActive(active)?active.get("id"):"";boolean newlyActive=!activeId.isEmpty()&&!activeId.equals(quickActiveId);quickActiveId=activeId;if(newlyActive)current=activeId;nodes.clear();nodes.addAll(next);quickUpdates.clear();notifyDataSetChanged();int index=0;for(int i=0;i<nodes.size();i++)if(nodes.get(i).get("id").equals(current))index=i;quickPager.setCurrentItem(index,false);quickPages.setText(nodes.size()>1?"Quick connections · "+(index+1)+" / "+nodes.size():"Quick connection");}
+            if(quickPager.getScrollState()!=androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_IDLE)return;String current=nodes.isEmpty()?"":nodes.get(Math.min(quickPager.getCurrentItem(),nodes.size()-1)).get("id");Gateway active=quickConnection();String activeId=active!=null&&connectionActive(active)?active.get("id"):"";boolean newlyActive=!activeId.isEmpty()&&!activeId.equals(quickActiveId);quickActiveId=activeId;if(newlyActive)current=activeId;nodes.clear();nodes.addAll(next);quickUpdates.clear();notifyDataSetChanged();int index=0;for(int i=0;i<nodes.size();i++)if(nodes.get(i).get("id").equals(current))index=i;quickPager.setCurrentItem(index,false);scheduleQuickMeasurement();}
     }
     private void updateConnectionAction(Button control,Gateway node){
         String action=connectionAction(node);if(!action.contentEquals(control.getText()))control.setText(action);
@@ -830,65 +907,140 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         int progress=(int)Math.ceil(control.getPaint().measureText("Disconnecting…"))+dp(50);
         return Math.max(dp(minimum),progress);
     }
-    private float spPixels(float size){return android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,size,getResources().getDisplayMetrics());}
-    private int quickContentWidth(){return Math.max(dp(80),dp(getResources().getConfiguration().screenWidthDp)-2*(dp(20)+dp(4)+dp(14)));}
-    private android.text.TextPaint quickPaint(int size,boolean bold){android.text.TextPaint paint=new android.text.TextPaint();paint.setTypeface(Typeface.create(bold?"sans-serif-medium":"sans-serif",bold?Typeface.BOLD:Typeface.NORMAL));paint.setTextSize(spPixels(size));return paint;}
-    private android.text.StaticLayout quickLayout(String value,int size,boolean bold,int width){return android.text.StaticLayout.Builder.obtain(value,0,value.length(),quickPaint(size,bold),Math.max(1,width)).setIncludePad(false).setLineSpacing(dp(3),1).build();}
-    private int quickMeasuredTextHeight(String value,int size,boolean bold,int width,int minimum,int maximum){
-        TextView measured=text(value,size,MUTED,bold);measured.setIncludeFontPadding(false);if(minimum>0)measured.setMinLines(minimum);if(maximum<Integer.MAX_VALUE){measured.setMaxLines(maximum);measured.setEllipsize(android.text.TextUtils.TruncateAt.END);}measured.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1,width),View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));return measured.getMeasuredHeight();
-    }
-    private int quickTextHeight(int size,boolean bold,int lines){StringBuilder sample=new StringBuilder("Ag");for(int i=1;i<lines;i++)sample.append("\nAg");return quickMeasuredTextHeight(sample.toString(),size,bold,quickContentWidth(),lines,lines);}
-    private int quickTitleLines(){int lines=1;for(Gateway node:QuickConnections.list(gateways,quickConnection(),this::readyPhoneConnection))lines=Math.max(lines,quickLayout(SingleProtocols.from(node.get("protocol")).title,18,true,quickContentWidth()).getLineCount());return lines;}
     private String quickAddress(Gateway node){
         String address=node.get("host");if(node.isPair())address+=" → "+node.exit.get("host");return address.isEmpty()?"Imported connection":address;
     }
-    private int quickAddressLines(){int lines=1;for(Gateway node:QuickConnections.list(gateways,quickConnection(),this::readyPhoneConnection))lines=Math.max(lines,Math.min(2,quickLayout(quickAddress(node),12,false,quickContentWidth()).getLineCount()));return lines;}
-    private android.text.TextPaint quickActionPaint(){android.text.TextPaint paint=new android.text.TextPaint();paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));paint.setTextSize(spPixels(14));return paint;}
-    private int quickActionWidth(){
-        android.text.TextPaint paint=quickActionPaint();int width=dp(108);
-        for(String label:new String[]{"Connect","Disconnect","Connecting…","Disconnecting…"})width=Math.max(width,(int)Math.ceil(paint.measureText(label))+dp(28+(label.endsWith("…")?26:0)));
-        return width;
-    }
-    private int quickActionHeight(){android.graphics.Paint.FontMetricsInt metrics=quickActionPaint().getFontMetricsInt();return Math.max(dp(48),metrics.bottom-metrics.top+dp(12));}
-    private boolean quickStackedActions(){return quickContentWidth()-quickActionWidth()-dp(12)<dp(80);}
-    private int quickWordsWidth(){return quickStackedActions()?quickContentWidth():quickContentWidth()-quickActionWidth()-dp(12);}
     private String quickStatusLabel(String state){
         switch(state){case "Connected":case "Disconnected":return state;case "Connecting…":case "Disconnecting…":return state;case "Checking web access…":return "Checking";case "VPN on · Check web access":return "Check internet";case "Connection failed":return "Failed";default:return "Check access";}
     }
-    private int quickStatusLines(){int lines=1;for(String value:new String[]{"Connected","Disconnected","Connecting…","Disconnecting…","Checking","Check internet","Failed","Check access"})lines=Math.max(lines,quickLayout(value,12,false,quickWordsWidth()).getLineCount());return lines;}
-    private int quickBadgeLines(){int lines=1;for(String value:new String[]{"Current connection","Recent · Favorite","Recent connection","Favorite"})lines=Math.max(lines,quickLayout(value,12,true,quickContentWidth()-dp(28)).getLineCount());return lines;}
-    private String quickServerLabel(Gateway node){String label=clientOnly(node)?node.get("name"):ServerProtocols.name(node);if(clientOnly(node)&&(label.isEmpty()||label.equalsIgnoreCase(SingleProtocols.from(node.get("protocol")).title)))label=node.get("vpnLogin").isEmpty()?"Shared connection":"VPN user "+node.get("vpnLogin");return label.equals(quickAddress(node))?"":label;}
-    private int quickRowHeight(){
-        int server=0;for(Gateway node:QuickConnections.list(gateways,quickConnection(),this::readyPhoneConnection)){String value=quickServerLabel(node);if(!value.isEmpty())server=Math.max(server,quickMeasuredTextHeight(value,13,false,quickWordsWidth(),0,2));}
-        int words=server+quickTextHeight(12,false,quickStatusLines());return quickStackedActions()?words+dp(10)+quickActionHeight():Math.max(quickActionHeight(),words);
+    private String quickServerLabel(Gateway node){
+        String name=clientOnly(node)||node.isPair()?node.get("name"):ServerProtocols.name(node);
+        if(clientOnly(node)&&(name.isEmpty()||name.equalsIgnoreCase(SingleProtocols.from(node.get("protocol")).title)))return "Shared connection";
+        return name.isEmpty()?quickAddress(node):name;
     }
-    private int quickCardHeight(){return dp(24+4+10)+Math.max(dp(28),quickTextHeight(12,true,quickBadgeLines()))+quickTextHeight(18,true,quickTitleLines())+quickTextHeight(12,false,quickAddressLines())+quickRowHeight();}
+    private LinearLayout quickNavigation(int position,int total){
+        LinearLayout navigation=row();
+        TextView count=text((position+1)+" / "+total,12,MUTED,true);
+        count.setTag("quick-page-count");
+        count.setSingleLine(true);
+        count.setGravity(Gravity.CENTER);
+        count.setContentDescription("Quick connection "+(position+1)+" of "+total);
+        ImageButton previous=iconControl(R.drawable.rook_back,"Previous quick connection",()->pageQuickBy(-1));
+        ImageButton next=iconControl(R.drawable.rook_forward,"Next quick connection",()->pageQuickBy(1));
+        previous.setColorFilter(INK);next.setColorFilter(INK);
+        navigation.addView(previous,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        navigation.addView(count);
+        navigation.addView(next,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        return navigation;
+    }
+    private void pageQuickBy(int delta){
+        if(quickPager==null||quickAdapter==null||quickAdapter.nodes.isEmpty())return;
+        int count=quickAdapter.nodes.size();
+        quickPager.setCurrentItem((quickPager.getCurrentItem()+count+delta)%count,motionEnabled());
+    }
     private View quickCard(Gateway node,int position){
-        LinearLayout quick=stack();quick.setTag("quick-card-"+node.get("id"));quick.setBackground(surface(16));quick.setPadding(dp(14),dp(12),dp(14),dp(12));quick.setContentDescription("Open "+SingleProtocols.from(node.get("protocol")).title+" settings");quick.setOnClickListener(v->openVpn(node));quick.setForeground(touchFeedback(16));
-        LinearLayout heading=row();TextView badge=text("",12,MUTED,true);badge.setTag("quick-connection-kind");badge.setIncludeFontPadding(false);badge.setMinLines(quickBadgeLines());badge.setMaxLines(quickBadgeLines());heading.addView(badge,new LinearLayout.LayoutParams(0,-2,1));
-        ImageView rook=new ImageView(this);rook.setTag("quick-rook");int[] poses={R.drawable.rook_map,R.drawable.rook_stage_prepare,R.drawable.rook_lantern,R.drawable.rook_builder,R.drawable.rook_wait};int pose=poses[position%poses.length];rook.setImageResource(pose);rook.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);heading.addView(rook,new LinearLayout.LayoutParams(dp(28),dp(28)));quick.addView(heading);
-        TextView name=text(SingleProtocols.from(node.get("protocol")).title,18,INK,true);name.setTag("quick-protocol-name");name.setIncludeFontPadding(false);name.setMinLines(quickTitleLines());name.setMaxLines(quickTitleLines());quick.addView(name);space(quick,4);
-        TextView address=text(quickAddress(node),12,MUTED,false);address.setTag("quick-server-address");address.setIncludeFontPadding(false);address.setTextDirection(View.TEXT_DIRECTION_LTR);address.setMinLines(quickAddressLines());address.setMaxLines(2);address.setEllipsize(android.text.TextUtils.TruncateAt.END);quick.addView(address);space(quick,10);
-        boolean stacked=quickStackedActions();LinearLayout line=stacked?stack():row(),words=stack();line.setTag("quick-action-row");String serverName=quickServerLabel(node);TextView server=text(serverName,13,INK,false);server.setIncludeFontPadding(false);server.setMaxLines(2);server.setEllipsize(android.text.TextUtils.TruncateAt.END);server.setContentDescription(serverName);if(!serverName.isEmpty())words.addView(server);
-        TextView status=text("",12,MUTED,false);status.setTag("quick-connection-status");status.setIncludeFontPadding(false);status.setMinLines(quickStatusLines());status.setMaxLines(quickStatusLines());words.addView(status);line.addView(words,stacked?new LinearLayout.LayoutParams(-1,0,1):new LinearLayout.LayoutParams(0,-2,1));
-        Button control=button("Connect",true,()->toggleConnection(node));control.setTag("quick-connection-control");control.setTextSize(14);control.setSingleLine(true);control.setPadding(dp(12),dp(6),dp(12),dp(6));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(quickActionWidth(),quickActionHeight());if(stacked){cp.gravity=Gravity.END;cp.topMargin=dp(10);}else cp.leftMargin=dp(12);line.addView(control,cp);quick.addView(line,new LinearLayout.LayoutParams(-1,quickRowHeight()));
-        Runnable update=()->{String state=connectionState(node),label=quickStatusLabel(state);boolean active=connectionActive(node),recent=getSharedPreferences("rookstride-ui",0).getString("lastConnectedId","").equals(node.get("id"));badge.setText(active?"Current connection":recent?node.data.optBoolean("favorite")?"Recent · Favorite":"Recent connection":"Favorite");badge.setTextColor(active?INK:MUTED);if(!label.contentEquals(status.getText()))status.setText(label);status.setContentDescription(state);rook.setImageResource(state.equals("Connected")?R.drawable.rook_celebrate:active?R.drawable.rook_wait:pose);updateConnectionAction(control,node);control.setContentDescription("Quick "+describeConnectionAction(node," "+SingleProtocols.from(node.get("protocol")).title+" on "+ServerProtocols.name(node))+". "+state);};quickUpdates.put(node.get("id"),update);update.run();return quick;
+        LinearLayout page=stack();
+        page.setTag("quick-card-"+node.get("id"));
+        page.setBackground(surface(16));
+        page.setPadding(dp(16),dp(14),dp(16),dp(14));
+        SingleProtocols protocol=SingleProtocols.from(node.isPair()?node.get("pairEntryProtocol"):node.get("protocol"));
+        page.setOnClickListener(v->openVpn(node));
+        page.setContentDescription("Open "+protocol.title+" settings");
+        page.setForeground(touchFeedback(16));
+        boolean narrow=getResources().getConfiguration().screenWidthDp/getResources().getConfiguration().fontScale<295;
+        LinearLayout heading=narrow?stack():row();
+        LinearLayout role=row();
+        role.addView(text(node.isPair()?"Double VPN":"Single VPN",12,MUTED,false));
+        ImageView rook=new ImageView(this);
+        rook.setTag("quick-rook");
+        int[] poses={R.drawable.rook_map,R.drawable.rook_stage_prepare,R.drawable.rook_lantern,R.drawable.rook_builder,R.drawable.rook_wait};
+        int pose=poses[position%poses.length];
+        rook.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams art=new LinearLayout.LayoutParams(dp(20),dp(20));art.setMarginStart(dp(6));
+        role.addView(rook,art);
+        heading.addView(role,narrow?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
+        TextView status=text("",12,MUTED,true);status.setTag("quick-connection-status");
+        status.setSingleLine(true);status.setBackground(surface(8));status.setPadding(dp(7),dp(3),dp(7),dp(3));
+        if(narrow){
+            heading.addView(status,new LinearLayout.LayoutParams(-2,-2));
+        }else{
+            // Preserve the label's available width as the connection changes state.
+            // The badge itself stays content-sized and aligned to the trailing edge.
+            FrameLayout statusLane=new FrameLayout(this);
+            int laneWidth=0;
+            for(String label:new String[]{"Connected","Disconnected","Connecting…","Disconnecting…","Checking","Check internet","Failed","Check access"})
+                laneWidth=Math.max(laneWidth,(int)Math.ceil(status.getPaint().measureText(label)));
+            FrameLayout.LayoutParams badgePosition=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.CENTER_VERTICAL);
+            statusLane.addView(status,badgePosition);
+            heading.addView(statusLane,new LinearLayout.LayoutParams(laneWidth+status.getPaddingLeft()+status.getPaddingRight(),-2));
+        }
+        page.addView(heading);space(page,5);
+        TextView setupName=text(quickServerLabel(node),21,INK,true);
+        setupName.setTag("quick-setup-name");page.addView(setupName);
+        space(page,4);
+        LinearLayout path=row();
+        TextView address=text(quickAddress(node),13,MUTED,false);
+        address.setTag("quick-server-address");address.setTextDirection(View.TEXT_DIRECTION_LTR);
+        path.addView(address,new LinearLayout.LayoutParams(-2,-2,1));
+        if(!node.isPair())path.addView(text("  →  Internet",13,MUTED,false));
+        page.addView(path,new LinearLayout.LayoutParams(-2,-2));
+        space(page,10);
+        View divider=new View(this);divider.setBackgroundColor(LINE);page.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
+        space(page,10);
+        TextView name=text(protocol.title,18,INK,true);name.setTag("quick-protocol-name");page.addView(name);
+        if(!node.get("vpnLogin").isEmpty())page.addView(text("Account · "+node.get("vpnLogin"),13,MUTED,false));
+        int total=quickAdapter.nodes.size();
+        LinearLayout summary=narrow&&total>1?stack():row();
+        TextView badge=text("",13,MUTED,false);badge.setTag("quick-connection-kind");
+        badge.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        badge.setMinHeight(dp(24));badge.setCompoundDrawablePadding(dp(7));
+        boolean separateNavigation=narrow&&total>1;
+        summary.addView(badge,separateNavigation?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
+        if(total>1){
+            LinearLayout.LayoutParams arrows=new LinearLayout.LayoutParams(-2,-2);
+            if(separateNavigation)arrows.gravity=Gravity.END;
+            summary.addView(quickNavigation(position,total),arrows);
+        }
+        page.addView(summary);
+        space(page,6);
+        Button control=button("Connect",true,()->toggleConnection(node));control.setTag("quick-connection-control");
+        control.setSingleLine(true);control.setTextSize(14);page.addView(control,new LinearLayout.LayoutParams(-1,-2));
+        android.graphics.drawable.Drawable star=getDrawable(R.drawable.rook_star).mutate();
+        star.setTint(MUTED);star.setBounds(0,0,dp(18),dp(18));
+        Runnable update=()->{
+            String state=connectionState(node),label=quickStatusLabel(state);
+            boolean active=connectionActive(node),recent=getSharedPreferences("rookstride-ui",0).getString("lastConnectedId","").equals(node.get("id"));
+            boolean favorite=node.data.optBoolean("favorite");
+            String kind=favorite?"Favorite":recent?"Recent connection":"";
+            // Keep the metadata line stable when an active login becomes recent.
+            if(!kind.contentEquals(badge.getText()))badge.setText(kind);
+            if((badge.getCompoundDrawablesRelative()[0]!=null)!=favorite)
+                badge.setCompoundDrawablesRelative(favorite?star:null,null,null,null);
+            badge.setContentDescription(favorite&&recent?"Recent connection, favorite":kind);
+            status.setText(label);status.setContentDescription(state);
+            rook.setImageResource(state.equals("Connected")?R.drawable.rook_celebrate:active?R.drawable.rook_wait:pose);
+            updateConnectionAction(control,node);
+            control.setContentDescription("Quick "+describeConnectionAction(node," "+protocol.title+" on "+quickServerLabel(node))+". "+state);
+        };
+        quickUpdates.put(node.get("id"),update);update.run();return page;
     }
     private static final class ServerDrag {final Gateway node;final View placeholder;ServerDrag(Gateway node,View placeholder){this.node=node;this.placeholder=placeholder;}}
     private boolean motionEnabled(){return android.provider.Settings.Global.getFloat(getContentResolver(),android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1)>0;}
     private void animateServerLayout(){if(motionEnabled()){android.transition.ChangeBounds change=new android.transition.ChangeBounds();change.setDuration(180);for(View view:serverRows.values())change.addTarget(view);android.transition.TransitionManager.beginDelayedTransition(body,change);}}
     private void orderServerViews(){
         int start=Integer.MAX_VALUE;for(View view:serverRows.values())start=Math.min(start,body.indexOfChild(view));if(start==Integer.MAX_VALUE)return;
-        animateServerLayout();for(Gateway server:homeServers()){View view=serverRows.get(server.get("id"));if(view!=null){body.removeView(view);body.addView(view,start++);}}
+        animateServerLayout();for(Gateway server:reorderableServers()){View view=serverRows.get(server.get("id"));if(view!=null){body.removeView(view);body.addView(view,start++);}}
         bindServerReorder();
     }
-    private List<Gateway> homeServers(){
-        List<Gateway> nodes=PairNodes.catalog(gateways);String raw=getSharedPreferences("rookstride-ui",0).getString("physicalServerOrder","[]");
+    private List<Gateway> reorderableServers(){return tab.equals("Servers")?workspaceSetups():homeServers();}
+    private List<Gateway> homeServers(){return savedServerOrder(PairNodes.catalog(gateways),"physicalServerOrder");}
+    private List<Gateway> savedServerOrder(List<Gateway> nodes,String key){
+        String raw=getSharedPreferences("rookstride-ui",0).getString(key,getSharedPreferences("rookstride-ui",0).getString("physicalServerOrder","[]"));
         try{JSONArray ids=new JSONArray(raw);Map<String,Integer> positions=new HashMap<>();for(int i=0;i<ids.length();i++)positions.put(ids.getString(i),i);nodes.sort(Comparator.comparingInt(n->positions.getOrDefault(n.get("id"),Integer.MAX_VALUE)));}catch(JSONException ignored){}return nodes;
     }
     private void moveServer(Gateway moved,Gateway target,boolean after){
-        List<Gateway> physical=homeServers();if(moved==target||!physical.remove(moved))return;int at=physical.indexOf(target);if(at<0)return;physical.add(at+(after?1:0),moved);
-        ServerOrder.move(gateways,moved,target,after);JSONArray ids=new JSONArray();for(Gateway n:physical)ids.put(n.get("id"));getSharedPreferences("rookstride-ui",0).edit().putString("physicalServerOrder",ids.toString()).apply();save();orderServerViews();
+        List<Gateway> physical=reorderableServers();if(moved==target||!physical.remove(moved))return;int at=physical.indexOf(target);if(at<0)return;physical.add(at+(after?1:0),moved);
+        ServerOrder.move(gateways,moved,target,after);JSONArray ids=new JSONArray();for(Gateway n:physical)ids.put(n.get("id"));getSharedPreferences("rookstride-ui",0).edit().putString(tab.equals("Servers")?"workspaceSetupOrder":"physicalServerOrder",ids.toString()).apply();save();orderServerViews();
     }
     private void scrollServers(View origin,float localY){
         if(pageScroll==null||serverRows.isEmpty())return;int[] at=new int[2],bounds=new int[2];origin.getLocationOnScreen(at);pageScroll.getLocationOnScreen(bounds);float y=at[1]+localY;
@@ -904,12 +1056,12 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     }
     private boolean dropServer(ServerDrag drag,float screenY){
         previewServerDrag(drag,screenY);int position=body.indexOfChild(drag.placeholder);Gateway previous=null,next=null;
-        for(Gateway server:homeServers()){View view=serverRows.get(server.get("id"));if(view==null||view==drag.placeholder)continue;int index=body.indexOfChild(view);if(index<position&&(previous==null||body.indexOfChild(serverRows.get(previous.get("id")))<index))previous=server;if(index>position&&(next==null||body.indexOfChild(serverRows.get(next.get("id")))>index))next=server;}
+        for(Gateway server:reorderableServers()){View view=serverRows.get(server.get("id"));if(view==null||view==drag.placeholder)continue;int index=body.indexOfChild(view);if(index<position&&(previous==null||body.indexOfChild(serverRows.get(previous.get("id")))<index))previous=server;if(index>position&&(next==null||body.indexOfChild(serverRows.get(next.get("id")))>index))next=server;}
         if(previous!=null)moveServer(drag.node,previous,true);else if(next!=null)moveServer(drag.node,next,false);else return false;
         return true;
     }
     private void bindServerReorder(){
-        List<Gateway> servers=homeServers();for(int i=0;i<servers.size();i++){Gateway server=servers.get(i);SwipeRevealLayout wrapper=(SwipeRevealLayout)serverRows.get(server.get("id"));if(wrapper==null)continue;final int index=i;View card=wrapper.getChildAt(1);
+        List<Gateway> servers=reorderableServers();for(int i=0;i<servers.size();i++){Gateway server=servers.get(i);SwipeRevealLayout wrapper=(SwipeRevealLayout)serverRows.get(server.get("id"));if(wrapper==null)continue;final int index=i;View card=wrapper.getChildAt(1);
             wrapper.reorderWith(()->{if(busy||DeploymentService.active())return;card.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);reordering=true;ServerDrag drag=new ServerDrag(server,wrapper);if(card.startDragAndDrop(null,new View.DragShadowBuilder(card),drag,0)){activeDrag=drag;card.setActivated(true);card.setVisibility(View.INVISIBLE);GradientDrawable gap=shape(Color.rgb(255,238,238),16);gap.setStroke(dp(2),RED,dp(6),dp(5));wrapper.setBackground(gap);wrapper.setTag("server-insertion-space");}else reordering=false;},index>0?()->moveServer(server,servers.get(index-1),false):null,index+1<servers.size()?()->moveServer(server,servers.get(index+1),true):null);
         }
     }
@@ -934,7 +1086,24 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private void homeScreen(){
         serverRows.clear();homeConnectionUpdates.clear();body.setOnDragListener(this::handleServerDrag);
         homeIntro=stack();body.addView(homeIntro);buildHomeIntro(quickConnection());
-        if(!gateways.isEmpty()||getSharedPreferences("rookstride-ui",0).getBoolean("hasSavedVpn",false)){fullButton(body,"Add VPN",false,()->openScreen("Add"));space(body,10);}
+        boolean returning=!gateways.isEmpty()||getSharedPreferences("rookstride-ui",0).getBoolean("hasSavedVpn",false);
+        if(returning){
+            space(body,12);
+            Button add=button("Add VPN",false,()->openScreen("Add"));
+            android.graphics.drawable.Drawable plus=getDrawable(R.drawable.rook_add).mutate();
+            plus.setTint(RED);plus.setBounds(0,0,dp(20),dp(20));
+            add.setCompoundDrawablesRelative(plus,null,null,null);
+            add.setCompoundDrawablePadding(dp(8));
+            // Native Buttons pin a leading drawable to the padding. Center the icon
+            // and its label together while retaining the whole button as one target.
+            add.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+                if(r-l<=0||r-l==or-ol)return;
+                int content=plus.getBounds().width()+add.getCompoundDrawablePadding()+(int)Math.ceil(android.text.Layout.getDesiredWidth(add.getText(),add.getPaint()));
+                int inset=Math.max(dp(12),(r-l-content)/2);
+                add.setPaddingRelative(inset,dp(5),inset,dp(5));
+            });
+            body.addView(add,new LinearLayout.LayoutParams(-1,-2));
+        }
         int shown=0;
         for(Gateway server:homeServers()){
             Gateway pair=PairNodes.owner(gateways,server);boolean standalone=clientOnly(server);
@@ -944,16 +1113,18 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
             boolean pairedRoute=pair!=null&&PairNodes.role(pair,server).equals("entry")&&pairReady;
             List<Gateway> independent=pair==null?Collections.emptyList():independentConnections(server);
             if(!standalone&&(server.data.optBoolean("adminAccess")||pair!=null&&!pairedRoute&&independent.isEmpty()||pair==null&&installed.isEmpty()))continue;
-            shown++;
-            String name=standalone?server.get("name"):pair==null?ServerProtocols.name(server):physicalName(server);
+            if(shown++==0){space(body,14);body.addView(text("Saved VPN setups",17,INK,true));space(body,8);}
+            String physical=pair==null?ServerProtocols.name(server):physicalName(server);
+            boolean onlyPair=pairedRoute&&independent.isEmpty();
+            String name=standalone?server.get("name"):onlyPair?workspaceName(pair):physical;
             LinearLayout c=card();c.setPadding(dp(16),dp(12),dp(12),dp(12));LinearLayout r=row();TextView nameView=text(name,18,INK,true);r.addView(nameView,new LinearLayout.LayoutParams(0,-2,1));
             Runnable manage=()->{if(standalone){openVpn(server);return;}navigation.main("Servers");tab="Servers";if(pair!=null)openPairServer(pair,server);else openServer(server);};
-            ImageButton settings=iconControl(R.drawable.rook_settings,standalone?"Connection settings for "+name:"Manage "+name,manage);settings.setTag("server-management");settings.setColorFilter(MUTED);r.addView(settings,new LinearLayout.LayoutParams(dp(48),dp(48)));c.addView(r);
-            if(pair!=null){space(c,6);TextView badge=text("Double VPN · "+(PairNodes.role(pair,server).equals("entry")?"Entry":"Exit"),13,MUTED,false);badge.setTag("pair-role-"+PairNodes.role(pair,server));c.addView(badge);}
-            if(!standalone&&!name.equalsIgnoreCase(server.get("host"))){space(c,4);c.addView(text(server.get("host"),13,MUTED,false));}
+            ImageButton settings=iconControl(R.drawable.rook_settings,standalone?"Connection settings for "+name:"Manage "+physical,manage);settings.setTag("server-management");settings.setColorFilter(MUTED);r.addView(settings,new LinearLayout.LayoutParams(dp(48),dp(48)));c.addView(r);
+            if(pair!=null){space(c,6);TextView badge=text(onlyPair?"Double VPN":"Double VPN · "+(PairNodes.role(pair,server).equals("entry")?"Entry":"Exit"),13,MUTED,false);badge.setTag("pair-role-"+PairNodes.role(pair,server));c.addView(badge);}
+            if(!standalone&&!onlyPair&&!name.equalsIgnoreCase(server.get("host"))){space(c,4);c.addView(text(server.get("host"),13,MUTED,false));}
             c.setFocusable(true);c.setClickable(true);c.setContentDescription("Open "+name);c.setForeground(touchFeedback(16));
             if(!standalone){
-                String preference="connectionsExpanded:"+server.get("id");boolean expanded=getSharedPreferences("rookstride-ui",0).getBoolean(preference,true);
+                String preference="connectionsExpanded:"+server.get("id");boolean expanded=getSharedPreferences("rookstride-ui",0).getBoolean(preference,quickAdapter==null);
                 if(expanded)expandedServers.add(server.get("id"));else expandedServers.remove(server.get("id"));
                 TextView disclosure=text("",13,MUTED,false);disclosure.setMinHeight(dp(48));disclosure.setGravity(Gravity.CENTER_VERTICAL);disclosure.setTag("connection-disclosure-"+server.get("id"));disclosure.setFocusable(true);disclosure.setBackground(touchFeedback(8));c.addView(disclosure,new LinearLayout.LayoutParams(-1,dp(48)));
                 LinearLayout connections=stack();connections.setTag("server-connections-"+server.get("id"));c.addView(connections);
@@ -969,25 +1140,153 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
             SwipeRevealLayout wrapper=swipeCard(c,name,()->{if(pair!=null)removeSavedVpn(pair);else if(standalone)removeSavedVpn(server);else removeSavedServer(server);});serverDrag(wrapper,c,server);
         }
         bindServerReorder();
-        if(gateways.isEmpty()&&!getSharedPreferences("rookstride-ui",0).getBoolean("hasSavedVpn",false))addOptions();
-        else if(shown==0){empty("No VPN connections yet. Set up a VPN or import access shared with you.");if(!gateways.isEmpty())fullButton(body,"Open your servers",false,()->{navigation.main("Servers");tab="Servers";render();});}
+        if(!returning){space(body,12);addOptions();}
+        else if(shown==0)empty("No VPN connections yet. Set up a VPN or import access shared with you.");
+    }
+    private List<Gateway> workspaceSetups(){
+        List<Gateway> setups=new ArrayList<>();
+        for(Gateway candidate:gateways){
+            if(clientOnly(candidate))continue;
+            if(candidate.isPair()||candidate.data.optBoolean("adminAccess")){
+                setups.add(candidate);
+            }else if(PairNodes.owner(gateways,candidate)==null){
+                boolean present=false;
+                for(Gateway existing:setups){
+                    if(!existing.isPair()&&!existing.data.optBoolean("adminAccess")&&PairNodes.same(existing,candidate)){
+                        present=true;
+                        break;
+                    }
+                }
+                if(!present)setups.add(candidate);
+            }
+        }
+        return savedServerOrder(setups,"workspaceSetupOrder");
+    }
+    private String workspaceName(Gateway setup){
+        String name=setup.isPair()?setup.get("name"):ServerProtocols.name(setup);
+        return name.isEmpty()?setup.get("host"):name;
+    }
+    private void openWorkspacePair(Gateway pair){
+        workspaceSetupId=pair.get("id");
+        openScreen("WorkspaceSetup");
+    }
+    private Gateway workspacePair(){
+        for(Gateway setup:gateways)if(setup.isPair()&&!clientOnly(setup)&&!setup.data.optBoolean("adminAccess")&&setup.get("id").equals(workspaceSetupId))return setup;
+        return null;
+    }
+    private void workspacePairProtocols(Gateway pair){
+        String[] choices={"Entry · "+SingleProtocols.from(pair.get("pairEntryProtocol")).title,
+                "Exit · "+SingleProtocols.from(pair.get("pairExitProtocol")).title};
+        RookDialogs.builder(this).setTitle("Protocols").setItems(choices,(dialog,index)->
+                openPairServer(pair,index==0?pair:pair.exit)).setNegativeButton("Cancel",null).show();
+    }
+    private void workspaceUsers(List<Gateway> accounts){
+        if(accounts.size()==1){openUsers(accounts.get(0));return;}
+        String[] choices=new String[accounts.size()];
+        for(int i=0;i<choices.length;i++){
+            Gateway node=accounts.get(i);
+            choices[i]=SingleProtocols.from(node.get("protocol")).title+
+                    (node.get("vpnLogin").isEmpty()?"":" · "+node.get("vpnLogin"));
+        }
+        RookDialogs.builder(this).setTitle("Choose a connection").setItems(choices,(dialog,index)->
+                openUsers(accounts.get(index))).setNegativeButton("Cancel",null).show();
+    }
+    private void workspaceSetupScreen(){
+        Gateway current=workspacePair();
+        if(current==null){empty("This saved setup is no longer available.");fullButton(body,"View all setups",false,()->{navigation.root("Servers");tab="Servers";render();});return;}
+        final Gateway selectedSetup=current;
+        title(workspaceName(current),"Double VPN");
+        LinearLayout routeCard=card();
+        routeCard.setTag("workspace-route");
+        pairMemberRow(routeCard,current,true);
+        pairMemberRow(routeCard,current,false);
+        LinearLayout tools=stack();
+        body.addView(tools);
+        List<String> labels=new ArrayList<>();
+        List<Integer> icons=new ArrayList<>();
+        List<Runnable> actions=new ArrayList<>();
+        labels.add("Overview");icons.add(R.drawable.rook_nav_vpns);actions.add(()->openVpn(selectedSetup));
+        labels.add("Protocols");icons.add(R.drawable.rook_shield);actions.add(()->workspacePairProtocols(selectedSetup));
+        if(readyPhoneConnection(current)){
+            labels.add("Users and profiles");icons.add(R.drawable.rook_users);actions.add(()->openUsers(selectedSetup));
+        }
+        labels.add("Maintenance");icons.add(R.drawable.rook_settings);actions.add(()->openMaintenance(selectedSetup));
+        int columns=getResources().getConfiguration().screenWidthDp/getResources().getConfiguration().fontScale>=330?2:1;
+        LinearLayout line=null;
+        for(int i=0;i<labels.size();i++){
+            if(i%columns==0){
+                line=row();
+                line.setBaselineAligned(false);
+                tools.addView(line);
+                if(i>0)line.setPadding(0,dp(8),0,0);
+            }
+            moduleAction(line,labels.get(i),icons.get(i),actions.get(i));
+        }
+        space(body,12);
     }
     private void serversScreen(){
-        homeIntro=null;serverRows.clear();homeConnectionUpdates.clear();body.setOnDragListener(this::handleServerDrag);
-        title("Your servers","Install VPNs, manage users and maintain your VPS.");
+        homeIntro=null;
+        serverRows.clear();
+        homeConnectionUpdates.clear();
+        body.setOnDragListener(this::handleServerDrag);
+        List<Gateway> setups=workspaceSetups();
+        title("Servers",setups.isEmpty()?"":"Which setup do you want to manage?");
+        for(Gateway setup:setups)workspaceListCard(setup);
+        bindServerReorder();
+        if(setups.isEmpty())empty("No managed servers yet. Add a VPS using the administrator sign-in from your provider. Imported VPN connections stay in VPNs.");
         fullButton(body,"Add server",true,()->serverDetails("manage"));
         fullButton(body,"Open owner access",false,this::chooseOwnerAccess);
-        if(!gateways.isEmpty()) fullButton(body,"Save owner access",false,this::saveOwnerAccess);
-        if(!collectionSetups().isEmpty()) fullButton(body,"Share VPN connections",false,()->chooseCollectionSetup(Collections.emptyList()));
-        space(body,14);int shown=0;
-        for(Gateway server:homeServers()){
-            if(clientOnly(server))continue;shown++;Gateway pair=PairNodes.owner(gateways,server);String name=pair==null?ServerProtocols.name(server):physicalName(server);
-            LinearLayout c=card();c.setTag("managed-server-"+server.get("id"));c.setPadding(dp(16),dp(12),dp(12),dp(12));LinearLayout heading=row();heading.addView(text(name,18,INK,true),new LinearLayout.LayoutParams(0,-2,1));
-            Runnable manage=()->{if(pair!=null)openPairServer(pair,server);else openServer(server);};ImageButton action=iconControl(R.drawable.rook_settings,"Manage "+name,manage);action.setTag("server-management");action.setColorFilter(MUTED);heading.addView(action,new LinearLayout.LayoutParams(dp(48),dp(48)));c.addView(heading);if(!name.equalsIgnoreCase(server.get("host")))c.addView(text(server.get("host"),13,MUTED,false));space(c,8);
-            String summary;if(pair!=null){String role=PairNodes.role(pair,server);summary="Double VPN · "+(role.equals("entry")?"Entry server":"Exit server");}else if(server.data.optBoolean("adminAccess"))summary="Shared administrator access";else{int count=ServerProtocols.installed(gateways,server).size();summary=count==0?"No VPNs installed":count+" installed protocol"+(count==1?"":"s");}
-            c.addView(text(summary,13,MUTED,false));c.setContentDescription("Manage server "+name);c.setFocusable(true);c.setClickable(true);c.setForeground(touchFeedback(16));c.setOnClickListener(v->manage.run());SwipeRevealLayout wrapper=swipeCard(c,name,()->{if(pair!=null)removeSavedVpn(pair);else removeSavedServer(server);});serverDrag(wrapper,c,server);
+        if(!gateways.isEmpty())fullButton(body,"Save owner access",false,this::saveOwnerAccess);
+        if(!collectionSetups().isEmpty())fullButton(body,"Share VPN connections",false,()->chooseCollectionSetup(Collections.emptyList()));
+    }
+    private void workspaceListCard(Gateway setup){
+        boolean shared=setup.data.optBoolean("adminAccess"),pair=setup.isPair()&&!shared;
+        String name=workspaceName(setup);
+        LinearLayout c=card();c.setPadding(dp(16),dp(8),dp(12),dp(8));
+        c.setTag((pair?"workspace-setup-":"managed-server-")+setup.get("id"));
+        Runnable open=()->{if(shared)openAdministrators(setup);else if(pair)openWorkspacePair(setup);else openServer(setup);};
+        String summary=shared?"Shared administrator access":pair?"Double VPN":
+                ServerProtocols.installed(gateways,setup).isEmpty()?"No VPNs installed":"Single VPN";
+        LinearLayout header=row(),labels=stack();labels.addView(text(name,18,INK,true));labels.addView(text(summary,13,MUTED,false));
+        if(!pair&&!name.equalsIgnoreCase(setup.get("host")))labels.addView(text(setup.get("host"),13,MUTED,false));
+        header.setMinimumHeight(dp(54));header.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+        ImageButton arrow=iconControl(R.drawable.rook_forward,(pair?"Open setup ":"Manage ")+name,open);arrow.setColorFilter(MUTED);
+        arrow.setTag("server-management");header.addView(arrow,new LinearLayout.LayoutParams(dp(48),dp(48)));c.addView(header);
+        c.setContentDescription(pair?"Manage setup "+name:"Manage server "+name);
+        c.setFocusable(true);c.setForeground(touchFeedback(16));c.setOnClickListener(v->open.run());
+        if(pair){
+            // The route and its touch targets follow the saved pair, even when two setups have similar aliases.
+            header.setOnClickListener(v->open.run());
+            pairMemberRow(c,setup,true);pairMemberRow(c,setup,false);
         }
-        bindServerReorder();if(shown==0)empty("No managed servers yet. Add a VPS using the administrator sign-in from your provider. Imported VPN connections stay in VPNs.");
+        SwipeRevealLayout wrapper=swipeCard(c,name,()->{if(pair)removeSavedVpn(setup);else removeSavedServer(setup);});
+        serverDrag(wrapper,c,setup);
+    }
+    private void pairMemberRow(LinearLayout card,Gateway pair,boolean entry){
+        Gateway member=entry?pair:pair.exit;
+        String name=physicalName(member),role=entry?"Entry server":"Exit server";
+        Runnable open=()->openPairServer(pair,member);
+        LinearLayout item=row();item.setMinimumHeight(dp(64));
+        item.setTag("managed-server-"+member.get("id"));
+        item.setContentDescription(role+" in "+workspaceName(pair)+": "+name);item.setFocusable(true);item.setBackground(touchFeedback(8));item.setOnClickListener(v->open.run());
+        View rail=new View(this){
+            final android.graphics.Paint ink=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas canvas){
+                float x=getWidth()/2f,y=getHeight()/2f;
+                ink.setColor(RED);ink.setStrokeWidth(dp(2));ink.setStyle(android.graphics.Paint.Style.STROKE);
+                canvas.drawLine(x,entry?y+dp(4):0,x,entry?getHeight():y-dp(4),ink);
+                canvas.drawCircle(x,y,dp(4),ink);
+                if(entry){float bottom=getHeight()-dp(2);canvas.drawLine(x-dp(3),bottom-dp(3),x,bottom,ink);canvas.drawLine(x+dp(3),bottom-dp(3),x,bottom,ink);}
+            }
+        };
+        rail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        item.addView(rail,new LinearLayout.LayoutParams(dp(26),-1));
+        LinearLayout labels=stack();labels.setPadding(dp(6),dp(6),0,dp(6));
+        labels.addView(text(role,15,INK,true));labels.addView(text(name,14,MUTED,false));
+        if(!name.equalsIgnoreCase(member.get("host")))labels.addView(text(member.get("host"),13,MUTED,false));
+        item.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+        ImageButton arrow=iconControl(R.drawable.rook_forward,"Manage "+name,open);
+        arrow.setColorFilter(MUTED);arrow.setTag("server-management");item.addView(arrow,new LinearLayout.LayoutParams(dp(48),dp(48)));card.addView(item);
     }
     private void homeProtocolShortcut(LinearLayout parent,Gateway connection,Gateway server,SingleProtocols protocol,boolean pair){
         View divider=new View(this);divider.setBackgroundColor(LINE);parent.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
@@ -997,7 +1296,21 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         java.util.function.Supplier<Gateway> current=()->connection!=null?connection:ServerProtocols.find(gateways,server,protocol.id);
         Runnable settings=()->{Gateway node=current.get();if(node!=null)openVpn(node);else{pendingServerId=server.get("id");selectProtocol(protocol);}};
         line.setFocusable(true);line.setClickable(true);line.setForeground(touchFeedback(12));line.setContentDescription(pair?"Open Double VPN settings":"Open "+protocol.title+" settings on "+ServerProtocols.name(server));line.setOnClickListener(v->settings.run());
-        LinearLayout heading=row();heading.setMinimumHeight(dp(48));heading.setOnClickListener(v->settings.run());LinearLayout labels=stack();labels.addView(name);if(compact){state.setMinHeight(dp(40));labels.addView(state,new LinearLayout.LayoutParams(-1,dp(40)));}heading.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout heading=row();heading.setMinimumHeight(dp(48));heading.setOnClickListener(v->settings.run());LinearLayout labels=stack();
+        Gateway favoriteTarget=current.get();
+        if(favoriteTarget!=null){
+            boolean favorite=favoriteTarget.data.optBoolean("favorite");
+            ImageButton star=iconControl(favorite?R.drawable.rook_star_filled:R.drawable.rook_star,
+                    (favorite?"Remove from favorites: ":"Add to favorites: ")+protocol.title,()->{
+                try{
+                    favoriteTarget.data.put("favorite",!favoriteTarget.data.optBoolean("favorite"));
+                    save();render();
+                }catch(Exception e){error(e);}
+            });
+            star.setTag("shortcut-favorite-"+favoriteTarget.get("id"));star.setColorFilter(favorite?RED:MUTED);
+            heading.addView(star,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        }
+        labels.addView(name);if(compact){state.setMinHeight(dp(40));labels.addView(state,new LinearLayout.LayoutParams(-1,dp(40)));}heading.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
         Button details=button("Details",false,()->protocolInfo(protocol));details.setTextColor(MUTED);details.setTextSize(13);details.setMinWidth(dp(64));details.setPadding(dp(8),0,dp(8),0);details.setBackground(touchFeedback(8));details.setContentDescription("Details about "+protocol.title);heading.addView(details,new LinearLayout.LayoutParams(-2,dp(48)));line.addView(heading);
         Button control=button("Connect",true,()->{Gateway node=current.get();if(node!=null)toggleConnection(node);else protocolAction(server,protocol,true);});control.setTextSize(13);control.setSingleLine(true);control.setPadding(dp(10),dp(5),dp(10),dp(5));
         ImageButton manage=iconControl(R.drawable.rook_settings,"Settings for "+protocol.title,settings);manage.setColorFilter(MUTED);
@@ -1014,17 +1327,38 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         long latest=server.data.optLong("checkedAt");for(Gateway node:gateways)if(ServerProtocols.sameServer(server,node))latest=Math.max(latest,node.data.optLong("checkedAt"));
         latest=Math.max(latest,getSharedPreferences("rookstride-ui",0).getLong("inspectAttempt:"+server.get("id"),0));long age=System.currentTimeMillis()-latest;return latest==0||age<0||age>=30*60*1000;
     }
-    private void addScreen(){title("Add a VPN","");addOptions();}
+    private void addScreen(){body.addView(text("Workspace",12,RED,true));title("Add a VPN","");addOptions();}
     private void addOptions(){
-        actionCard("Set up a VPN","Install on your server",()->{pendingServerId="";openScreen("Setup");});
-        actionCard("Import a VPN","Use a profile you already have",()->openScreen("Import"));
-        actionCard("Manage a server","Connect with administrator access",()->serverDetails("manage"));
-        fullButton(body,"Open owner access",false,this::chooseOwnerAccess);
+        LinearLayout choices=card();
+        choices.addView(text("How are you adding a VPN?",15,INK,true));
+        workspaceChoice(choices,"I received a VPN file","Import a VPN",R.drawable.rook_shield,()->openScreen("Import"));
+        workspaceChoice(choices,"I have a server (VPS)","Set up a VPN",R.drawable.rook_nav_vpns,()->{pendingServerId="";openScreen("Setup");});
+        workspaceChoice(choices,"I have an owner access file","Open owner access",R.drawable.rook_key,this::chooseOwnerAccess);
+        fullButton(body,"Manage a server",false,()->serverDetails("manage"));
         fullButton(body,"Accept administrator invitation",false,()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),PICK_ADMIN_INVITATION));
+    }
+    private void workspaceChoice(LinearLayout parent,String name,String detail,int icon,Runnable action){
+        View divider=new View(this);divider.setBackgroundColor(LINE);
+        parent.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
+        LinearLayout option=row();option.setMinimumHeight(dp(64));option.setPadding(0,dp(8),0,dp(8));
+        option.setFocusable(true);option.setEnabled(!busy&&!DeploymentService.active());
+        option.setForeground(touchFeedback(8));option.setOnClickListener(v->{if(!busy&&!DeploymentService.active())action.run();});
+        option.setContentDescription(name+". "+detail);
+        option.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(View view,android.view.accessibility.AccessibilityNodeInfo info){super.onInitializeAccessibilityNodeInfo(view,info);info.setClassName(Button.class.getName());}
+        });
+        ImageView symbol=new ImageView(this);symbol.setImageResource(icon);symbol.setColorFilter(INK);symbol.setBackground(shape(BACK,9));symbol.setPadding(dp(7),dp(7),dp(7),dp(7));
+        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        option.addView(symbol,new LinearLayout.LayoutParams(dp(32),dp(32)));
+        LinearLayout words=stack();words.addView(text(name,15,INK,true));words.addView(text(detail,13,MUTED,false));
+        LinearLayout.LayoutParams copy=new LinearLayout.LayoutParams(0,-2,1);copy.setMarginStart(dp(10));option.addView(words,copy);
+        ImageView arrow=new ImageView(this);arrow.setImageResource(R.drawable.rook_forward);arrow.setColorFilter(MUTED);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        option.addView(arrow,new LinearLayout.LayoutParams(dp(16),dp(16)));parent.addView(option);
     }
     private void setupScreen(){
         title("Set up a VPN","Choose your setup");
-        actionCard("Single-server VPN","Install your VPN on one VPS",()->{pendingServerId="";openScreen("Protocols");});
+        actionCard("Single VPN","Use one server you control",()->{if(newPairDraft()){pendingServerId="";pairDraft.put("mode","single");showPairStep();}});
         actionCard("Double VPN","Send traffic through two servers · also called a two-hop VPN",this::addPair);
     }
     private Gateway pendingServer(){for(Gateway node:gateways)if(node.get("id").equals(pendingServerId))return node;return null;}
@@ -1036,6 +1370,8 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         LinearLayout actions=stackActions?stack():row();Button refresh=button("Refresh",false,()->inspect(server));controlIcon(refresh,R.drawable.rook_refresh);actions.addView(refresh,stackActions?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
         Button maintenance=button("Maintenance",false,()->openMaintenance(server));maintenance.setTag("server-maintenance");controlIcon(maintenance,R.drawable.rook_settings);LinearLayout.LayoutParams mp=stackActions?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1);if(stackActions)mp.topMargin=dp(10);else mp.leftMargin=dp(10);actions.addView(maintenance,mp);body.addView(actions);space(body,14);
         if(!server.get("checked").isEmpty()){body.addView(text("Checked "+server.get("checked"),12,MUTED,false));space(body,12);}
+        List<Gateway> accounts=independentConnections(server);
+        if(accounts.size()>1)fullButton(body,"Users and profiles",false,()->workspaceUsers(accounts));
         Set<String> installed=ServerProtocols.installed(gateways,server);body.addView(text("VPN protocols",18,INK,true));space(body,10);
         if(installed.isEmpty())empty("No VPN protocols installed. Add one to start connecting and sharing access.");
         for(SingleProtocols protocol:ServerProtocols.ordered(installed,true)){
@@ -1048,9 +1384,12 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         else fullButton(body,"Open server maintenance",false,()->openMaintenance(server));
     }
     private void chooseAdditionalProtocol(Gateway server){
-        List<SingleProtocols> available=ServerProtocols.ordered(ServerProtocols.installed(gateways,server),false);LinearLayout choices=form();
-        for(SingleProtocols protocol:available)fullButton(choices,protocol.title,false,()->{if(editor!=null)editor.dismiss();pendingServerId=server.get("id");selectProtocol(protocol);});
-        editor=RookDialogs.builder(this).setTitle("Add protocol").setView(scrolling(choices)).setNegativeButton("Cancel",null).create();editor.show();
+        LinearLayout choices=form();
+        final AlertDialog dialog=RookDialogs.builder(this).setTitle("Add protocol").setView(scrolling(choices)).setNegativeButton("Cancel",null).create();
+        protocolGrid(choices,"",ServerProtocols.installed(gateways,server),protocol->{
+            dialog.dismiss();pendingServerId=server.get("id");selectProtocol(protocol);
+        });
+        editor=dialog;dialog.show();
     }
     private void openMaintenance(Gateway server){selected=server;openScreen("ServerSettings");}
     private void serverTools(Gateway server){fullButton(body,"Server maintenance",false,()->openMaintenance(server));}
@@ -1123,8 +1462,13 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         if(changed){save();if(tab.equals("Home"))render();}
     }
     private void serverDetails(String intent){if(intent.equals("manage"))setupProtocol="ikev2";editGateway(null,intent);}
+    private List<Gateway> ownerRecords(){
+        List<Gateway> owned=new ArrayList<>();
+        for(Gateway candidate:gateways)if(!clientOnly(candidate)&&!candidate.data.optBoolean("adminAccess"))owned.add(candidate);
+        return owned;
+    }
     private List<Gateway> savedSetupServers(){
-        List<Gateway> result=new ArrayList<>();for(Gateway server:PairNodes.catalog(gateways))if(!clientOnly(server)&&!server.data.optBoolean("adminAccess")&&!server.get("host").isEmpty())result.add(server);return result;
+        List<Gateway> result=new ArrayList<>();for(Gateway server:PairNodes.catalog(ownerRecords()))if(!server.get("host").isEmpty())result.add(server);return result;
     }
     private void chooseSingleServer(){
         LinearLayout choices=form();AlertDialog chooser=RookDialogs.builder(this).setTitle("Choose a saved server").setView(scrolling(choices)).setNegativeButton("Cancel",null).create();
@@ -1155,7 +1499,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private void shareSelectedConnection(Gateway node){
         if(otherProtocol(node)&&new NativeProfileStore(this).exists(node.get("id"))){exportSavedNative(node);return;}
         String login=node.get("vpnLogin");if(login.isEmpty()){openUsers(node);return;}
-        command(node,json("action","profile","login",login,"name",node.get("name")),this::shareProtocolProfile,"Connection prepared");
+        command(node,sharingProfileRequest(node,login,node.get("name")),response->shareProtocolProfile(node,login,response),"Connection prepared");
     }
     private void openUsers(Gateway node){
         selected=node;openScreen("People");
@@ -1240,7 +1584,9 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private void serverSettingsScreen(){
         Gateway server=selected;if(server==null||clientOnly(server)){empty("Choose a managed server first.");return;}
         boolean pair=server.isPair();title("Maintenance",pair?server.get("name"):ServerProtocols.name(server));maintenanceBodies.clear();
-        String pending=server.data.has("pairedOsOperation")?"cleanup":server.data.has("entryMigration")||server.data.has("lifecycleOperation")?"route":server.data.has("engineUpdate")||server.data.has("helperUpdate")?"checks":"";
+        boolean confirmExit=pair&&exitNeedsConfirmation(server);
+        if(confirmExit)exitConfirmationCard(server);
+        String pending=server.data.has("pairedOsOperation")?"cleanup":server.data.has("entryMigration")||(server.data.has("lifecycleOperation")&&!confirmExit)?"route":server.data.has("engineUpdate")||server.data.has("helperUpdate")?"checks":"";
         if(!pending.isEmpty()){LinearLayout status=card();status.addView(text("A server change needs review",16,INK,true));space(status,6);status.addView(text("Continue the saved operation or review its recovery options.",14,MUTED,false));fullButton(status,"Review change",false,()->{maintenanceSection=server.get("id")+":"+pending;render();});}
 
         LinearLayout access=maintenanceGroup(server,"access","Access & administrators",pair?"Server sign-in, relay and shared management":"Server sign-in and shared management");
@@ -1296,14 +1642,51 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         if(!server.isPair()){fullButton(into,"Recognize an existing Double VPN",false,()->chooseAdoptionExit(server));return;}
         JSONObject update=server.data.optJSONObject("helperUpdate");if(update==null)fullButton(into,"Review management helper update",false,()->pairRead(server,"Reviewing management helper versions",()->MaintenanceUpdates.review(server,()->getAssets().open("gateway_bundle.zip"),this::pairReadProgress),review->reviewHelperUpdate(server,review)));else if(update.optString("state").equals("accepting")){fullButton(into,"Resume helper update acceptance",false,()->startHelperUpdate(server,"accept",null));}else if(update.optString("state").equals("rolling-back")){fullButton(into,"Resume helper update rollback",false,()->startHelperUpdate(server,"rollback",null));}else if(update.optString("state").equals("verified")){fullButton(into,"Accept helper update after client check",false,()->confirm("Accept the helper update?","Confirm that existing clients still connect, browse and use the expected exit and filtering. This closes the helper rollback window.",()->startHelperUpdate(server,"accept",null)));fullButton(into,"Roll back management helper update",false,()->confirm("Roll back management helpers?","Restore the previous helper revisions. VPN identity and accounts are retained; sessions may reconnect.",()->startHelperUpdate(server,"rollback",null)));}else fullButton(into,"Resume management helper update",false,()->startHelperUpdate(server,"apply",null));
     }
-    private void appendTopologyActions(LinearLayout into,Gateway server){
-        fullButton(into,"Inspect both servers",false,()->pairRead(server,"Inspecting both servers",()->LifecycleController.inspect(server,()->getAssets().open("gateway_bundle.zip"),this::pairReadProgress),result->{server.data.remove("deploymentInventory");try{server.data.put("deploymentInventory",result).put("deploymentRevision",result.optInt("revision"));save();}catch(Exception e){error(e);}reviewPairInventory(server,result,null);}));
+    private boolean exitNeedsConfirmation(Gateway server){
         JSONObject operation=server.data.optJSONObject("lifecycleOperation");
-        if(operation!=null){String state=operation.optString("state");into.addView(text("Exit replacement · "+state.replace('-', ' '),13,RED,true));if(state.equals("active")||state.equals("cutover")||state.equals("awaiting-client-check")||state.equals("switched")){fullButton(into,"Accept replacement after client check",false,()->confirm("Accept the new exit?","Confirm that your unchanged VPN clients can browse, DNS and ad blocking work, and disconnecting the exit blocks traffic. This finishes the rollback window.",()->startLifecycle(server,"accept",null)));fullButton(into,"Roll back to the previous exit",false,()->confirm("Roll back the exit?","Return to the previous exit while it remains available. Existing connections may reconnect.",()->startLifecycle(server,"rollback",null)));}else fullButton(into,"Resume exit replacement",false,()->resumeLifecycle(server));}
-        else if(PairController.modern(server))fullButton(into,"Replace exit server",false,()->replacementServerForm(server));
-        JSONObject entryMove=server.data.optJSONObject("entryMigration");if(entryMove!=null){if(entryMove.optString("state").equals("awaiting-endpoint-switch")){boolean newAddress=entryMove.optBoolean("new_address");into.addView(text(newAddress?"The new entry is ready. Test its updated connection before retiring the original entry.":"Entry ready: move "+(server.get("vpnServer").isEmpty()?server.get("host"):server.get("vpnServer"))+" to "+entryMove.optString("candidate_public_ip")+" and test an unchanged saved client.",14,INK,false));JSONObject updated=entryMove.optJSONObject("updated_profile");if(newAddress&&updated!=null){fullButton(into,"Share updated entry connection",false,()->shareProtocolProfile(updated));fullButton(into,"Test updated connection on this phone",false,()->testReplacementEntry(server,updated));}fullButton(into,"Verify & finish entry replacement",false,()->confirm("Finish entry replacement?",newAddress?"Confirm that an updated VPN connection works at the new entry address. Existing users must update their connections. The old route is retired after verification.":"Confirm that you moved the existing endpoint and tested an unchanged VPN client. Rookstride verifies the endpoint again before retiring the old route.",()->startEntryMigration(server,"accept",null,false)));fullButton(into,"Roll back entry replacement",false,()->confirm("Restore the original entry?",newAddress?"Keep using the original entry address. Rookstride verifies it before stopping the candidate.":"First point the existing endpoint back to the original server. Rookstride verifies it before restoring the route and stopping the candidate.",()->startEntryMigration(server,"rollback",null,false)));}else fullButton(into,"Resume entry replacement",false,()->startEntryMigration(server,"stage",null,entryMove.optBoolean("endpoint_transfer")));}
-        else if(PairController.modern(server))fullButton(into,"Replace entry server",false,()->replacementServerForm(server,true));
-        if(PairController.modern(server)){fullButton(into,"Save owner recovery package",false,()->pairRead(server,"Reading owner recovery material",()->OwnerRecovery.capture(server,()->getAssets().open("gateway_bundle.zip"),this::pairReadProgress),archive->recoveryPassword(server,archive)));fullButton(into,"Check recovery package",false,()->pickRecovery(server,"check"));long saved=server.data.optLong("recoveryExportedAt");into.addView(text(saved>0?"Last recovery export: "+android.text.format.DateFormat.getDateFormat(this).format(new Date(saved)):"No owner recovery package exported from this phone",12,MUTED,false));}
+        return operation!=null&&Arrays.asList("active","cutover","awaiting-client-check","switched").contains(operation.optString("state"));
+    }
+    private void exitConfirmationCard(Gateway server){
+        LinearLayout panel=card();
+        panel.setTag("exit-confirmation");
+        panel.addView(text("Confirm your new exit",18,INK,true));
+        space(panel,6);panel.addView(text("Test this Double VPN on a device before keeping the new exit.",15,MUTED,false));
+        fullButton(panel,"Keep new exit",true,()->RookDialogs.builder(this).setTitle("Keep the new exit?")
+                .setMessage("Check that an existing device can browse, DNS and ad blocking work, and traffic stops if the exit disconnects. Keeping the new exit ends the option to restore the previous exit here.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Keep new exit",(dialog,which)->startLifecycle(server,"accept",null)).show());
+        Button restore=button("Restore previous exit",false,()->RookDialogs.builder(this).setTitle("Restore the previous exit?")
+                .setMessage("The previous server must still be available. Devices may briefly reconnect.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Restore previous exit",(dialog,which)->startLifecycle(server,"rollback",null)).show());
+        LinearLayout.LayoutParams restoreSize=new LinearLayout.LayoutParams(-1,-2);restoreSize.topMargin=dp(8);panel.addView(restore,restoreSize);
+        space(panel,8);panel.addView(text("You can switch back until you confirm if the previous server is available.",13,MUTED,false));
+        fullButton(body,"Check both servers",false,()->checkBothServers(server));
+        if(PairController.modern(server)){
+            if(!server.data.has("entryMigration"))
+                fullButton(body,"Replace entry server",false,()->replacementServerForm(server,true));
+            LinearLayout backup=maintenanceGroup(server,"backup","Backup and recovery","Save or check a recovery file.");
+            recoveryFileActions(backup,server);
+        }
+    }
+    private void checkBothServers(Gateway server){
+        pairRead(server,"Inspecting both servers",()->LifecycleController.inspect(server,()->getAssets().open("gateway_bundle.zip"),this::pairReadProgress),result->{server.data.remove("deploymentInventory");try{server.data.put("deploymentInventory",result).put("deploymentRevision",result.optInt("revision"));save();}catch(Exception e){error(e);}reviewPairInventory(server,result,null);});
+    }
+    private void recoveryFileActions(LinearLayout into,Gateway server){
+        fullButton(into,"Save owner recovery package",false,()->pairRead(server,"Reading owner recovery material",()->OwnerRecovery.capture(server,()->getAssets().open("gateway_bundle.zip"),this::pairReadProgress),archive->recoveryPassword(server,archive)));fullButton(into,"Check recovery package",false,()->pickRecovery(server,"check"));long saved=server.data.optLong("recoveryExportedAt");into.addView(text(saved>0?"Last recovery export: "+android.text.format.DateFormat.getDateFormat(this).format(new Date(saved)):"No owner recovery package exported from this phone",12,MUTED,false));
+    }
+    private void appendTopologyActions(LinearLayout into,Gateway server){
+        if(!exitNeedsConfirmation(server))fullButton(into,"Check both servers",false,()->checkBothServers(server));
+        JSONObject operation=server.data.optJSONObject("lifecycleOperation");
+        if(operation==null){
+            if(PairController.modern(server))fullButton(into,"Replace exit server",false,()->replacementServerForm(server));
+        }else if(!exitNeedsConfirmation(server)){
+            fullButton(into,"Resume exit replacement",false,()->resumeLifecycle(server));
+        }
+        JSONObject entryMove=server.data.optJSONObject("entryMigration");if(entryMove!=null){if(entryMove.optString("state").equals("awaiting-endpoint-switch")){boolean newAddress=entryMove.optBoolean("new_address"),fresh=entryMove.optBoolean("fresh_entry");into.addView(text(fresh?"The new entry is ready. Import and test its new VPN profile before finishing.":newAddress?"The new entry is ready. Test its updated connection before retiring the original entry.":"Entry ready: move "+(server.get("vpnServer").isEmpty()?server.get("host"):server.get("vpnServer"))+" to "+entryMove.optString("candidate_public_ip")+" and test an unchanged saved client.",14,INK,false));JSONObject updated=entryMove.optJSONObject("updated_profile");if(newAddress&&updated!=null){fullButton(into,"Share updated entry connection",false,()->shareProtocolProfile(server,server.get("vpnLogin"),updated));fullButton(into,"Test updated connection on this phone",false,()->testReplacementEntry(server,updated));}fullButton(into,"Verify & finish entry replacement",false,()->confirm("Finish entry replacement?",fresh?"Confirm that the new device profile connects and browses through the surviving exit. Give users new profiles from this entry.":newAddress?"Confirm that an updated VPN connection works at the new entry address. Existing users must update their connections. The old route is retired after verification.":"Confirm that you moved the existing endpoint and tested an unchanged VPN client. Rookstride verifies the endpoint again before retiring the old route.",()->startEntryMigration(server,"accept",null,false)));if(fresh){if(!entryMove.optBoolean("recording_revision"))fullButton(into,"Cancel staged entry",false,()->confirm("Pause the new entry?", "The replacement will stop serving VPN traffic. The saved Double VPN entry stays as it was.",()->startEntryMigration(server,"rollback",null,false)));}else fullButton(into,"Roll back entry replacement",false,()->confirm("Restore the original entry?",newAddress?"Keep using the original entry address. Rookstride verifies it before stopping the candidate.":"First point the existing endpoint back to the original server. Rookstride verifies it before restoring the route and stopping the candidate.",()->startEntryMigration(server,"rollback",null,false)));}else fullButton(into,"Resume entry replacement",false,()->startEntryMigration(server,"stage",null,entryMove.optBoolean("endpoint_transfer")));}
+        else if(PairController.modern(server)){
+            if(!exitNeedsConfirmation(server))fullButton(into,"Replace entry server",false,()->replacementServerForm(server,true));
+            fullButton(into,"Move entry and keep users",false,()->replacementServerForm(server,true,true));
+        }
+        if(PairController.modern(server)&&!exitNeedsConfirmation(server))recoveryFileActions(into,server);
 
     }
     private void reviewHelperUpdate(Gateway pair,JSONObject review){
@@ -1315,10 +1698,34 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private interface PairRead {JSONObject read()throws Exception;}
     private void pairReadProgress(String phase){handler.post(()->{if(!isDestroyed()&&!isFinishing()){message=phase;render();}});}
     private void pairRead(Gateway pair,String label,PairRead read,Done done){
+        pairRead(pair,label,read,done,pair,pair.exit);
+    }
+    private void pairRead(Gateway pair,String label,PairRead read,Done done,Gateway... required){
+        pairRead(pair,label,read,done,false,required);
+    }
+    private void pairRead(Gateway pair,String label,PairRead read,Done done,boolean resumeCheck,Gateway... required){
         if(busy||DeploymentService.active())return;
-        if(!hasAuth(pair)){passwordDialog(pair,()->pairRead(pair,label,read,done));return;}
-        if(pair.exit!=null&&!hasAuth(pair.exit)){passwordDialog(pair.exit,()->pairRead(pair,label,read,done));return;}
-        busy=true;message=label;render();executor.execute(()->{try{JSONObject result=read.read();handler.post(()->{if(isDestroyed()||isFinishing())return;busy=false;message="";done.finish(result);render();});}catch(Exception e){handler.post(()->{if(isDestroyed()||isFinishing())return;busy=false;message="";render();if(e instanceof PairController.TrustNeeded){PairController.TrustNeeded trust=(PairController.TrustNeeded)e;trust(trust.node,trust.issue,()->pairRead(pair,label,read,done));}else if(e instanceof Ssh.HostTrust)trust(pair,(Ssh.HostTrust)e,()->pairRead(pair,label,read,done));else error(e);});}});
+        Runnable retry=()->pairRead(pair,label,read,done,resumeCheck,required);
+        for(Gateway node:required)if(node!=null&&!hasAuth(node)){passwordDialog(node,retry);return;}
+        busy=true;message=label;render();
+        executor.execute(()->{
+            try{
+                JSONObject result=read.read();
+                handler.post(()->{if(isDestroyed()||isFinishing())return;busy=false;message="";done.finish(result);render();});
+            }catch(Exception e){
+                handler.post(()->{
+                    if(isDestroyed()||isFinishing())return;
+                    busy=false;message="";render();
+                    if(e instanceof PairController.TrustNeeded){
+                        PairController.TrustNeeded needed=(PairController.TrustNeeded)e;
+                        trust(needed.node,needed.issue,retry);
+                    }else if(e instanceof Ssh.HostTrust)trust(pair,(Ssh.HostTrust)e,retry);
+                    else if(e instanceof Ssh.PasswordExpired&&((Ssh.PasswordExpired)e).canRenew())
+                        renewalDialog((Ssh.PasswordExpired)e,resumeCheck?retry:null,required);
+                    else error(e);
+                });
+            }
+        });
     }
     private void chooseAdoptionExit(Gateway entry){
         ArrayList<Gateway> choices=new ArrayList<>();for(Gateway node:homeServers())if(!clientOnly(node)&&!node.data.optBoolean("adminAccess")&&!PairNodes.same(entry,node))choices.add(node);
@@ -1332,14 +1739,55 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         if(exit!=null)dialog.setNegativeButton("Close",null).setPositiveButton("Add existing Double VPN",(d,w)->{try{Gateway probe=PairNodes.copy(entry);probe.exit=exit;pairRead(probe,"Attaching existing Double VPN",()->LifecycleController.adopt(entry,exit,()->getAssets().open("gateway_bundle.zip"),this::pairReadProgress,()->vault.write(gateways)),result->{try{PairNodes.attach(gateways,entry);vault.write(gateways);openVpn(entry);}catch(Exception e){error(e);}});}catch(Exception e){error(e);}});else dialog.setPositiveButton("Close",null);dialog.show();
     }
     private void replacementServerForm(Gateway pair){replacementServerForm(pair,false);}
-    private void replacementServerForm(Gateway pair,boolean entryMode){
-        LinearLayout f=form();f.addView(text(entryMode?"Prepare a fresh entry while keeping the exit and VPN users. Keep the existing address if you can transfer it, or use a new address and update users’ connections.":"Use a fresh server for the new exit. Entry accounts and client profiles stay. The old exit remains available for rollback until you accept the change.",14,INK,false));
+    private void replacementServerForm(Gateway pair,boolean entryMode){replacementServerForm(pair,entryMode,false);}
+    private void replacementServerForm(Gateway pair,boolean entryMode,boolean preserveUsers){
+        LinearLayout f=form();
+        String explanation=preserveUsers
+            ?"Move the entry and keep its existing users. Both current servers must be reachable to copy their settings."
+            :entryMode?"Use the surviving exit and a fresh entry. Create new device profiles for your users after switching."
+            :"Use the surviving entry and a fresh exit. Existing entry users and VPN profiles stay.";
+        f.addView(text(explanation,14,INK,false));
         EditText address=field(f,"Replacement server address","",false),login=field(f,"Administrator login","root",false),password=field(f,"Server password (SSH)","",true),port=field(f,"SSH port","22",false);port.setInputType(InputType.TYPE_CLASS_NUMBER);
         CheckBox remember=new CheckBox(this);remember.setText("Save server access on this phone");remember.setChecked(rememberServerAccess());remember.setMinHeight(dp(48));f.addView(remember);
-        CheckBox newAddress=new CheckBox(this);newAddress.setText("Use a new VPN address; users will update their connections");newAddress.setMinHeight(dp(48));if(entryMode)f.addView(newAddress);
-        CheckBox transfer=new CheckBox(this);transfer.setText("I can transfer the exact IP address used by existing clients");transfer.setMinHeight(dp(48));if(entryMode)f.addView(transfer);newAddress.setOnCheckedChangeListener((view,checked)->{transfer.setEnabled(!checked);if(checked)transfer.setChecked(false);});
-        AlertDialog dialog=RookDialogs.builder(this).setTitle(entryMode?"Replace entry server":"Replace exit server").setView(scrolling(f)).setNegativeButton("Cancel",null).setPositiveButton("Check server",null).create();dialog.show();secure(dialog);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{Gateway candidate=new Gateway();String host=address.getText().toString().trim(),user=login.getText().toString().trim();int sshPort=Integer.parseInt(port.getText().toString().trim());if(!InputRules.host(host)||!InputRules.username(user)||!InputRules.port(sshPort)||password.length()==0)throw new IOException("Enter the replacement address, administrator login, password and SSH port.");candidate.set("host",host);candidate.set("name",host);candidate.set("serverName",host);candidate.set("admin",user);candidate.data.put("port",sshPort).put("remember",remember.isChecked()).put("saveAccessChosen",true);candidate.sshPassword=password.getText().toString();if(PairNodes.same(pair,candidate)||PairNodes.same(pair.exit,candidate))throw new IOException("Choose a third server, separate from the current entry and exit.");dialog.dismiss();if(demo){demoNotice();return;}pairRead(pair,"Checking replacement server",()->{try(Ssh ssh=PairSsh.connectNode(candidate,entryMode?pair.exit:pair,this::pairReadProgress)){JSONObject probe=ssh.probe();String machine=probe.optString("machine");if(!machine.matches("[a-f0-9]{64}"))throw new IOException("The replacement server identity could not be verified");candidate.set("machine",machine);return probe;}},probe->{if(entryMode)reviewEntryReplacement(pair,candidate,probe,transfer.isChecked(),newAddress.isChecked());else reviewExitReplacement(pair,candidate,probe);});}catch(Exception e){address.setError(e.getMessage());}});
+        CheckBox newAddress=new CheckBox(this);newAddress.setText("Use a new VPN address; users will update their connections");newAddress.setMinHeight(dp(48));if(preserveUsers)f.addView(newAddress);
+        CheckBox transfer=new CheckBox(this);transfer.setText("I can transfer the exact IP address used by existing clients");transfer.setMinHeight(dp(48));if(preserveUsers)f.addView(transfer);newAddress.setOnCheckedChangeListener((view,checked)->{transfer.setEnabled(!checked);if(checked)transfer.setChecked(false);});
+        AlertDialog dialog=RookDialogs.builder(this).setTitle(preserveUsers?"Move entry and keep users":entryMode?"Replace entry server":"Replace exit server").setView(scrolling(f)).setNegativeButton("Cancel",null).setPositiveButton("Check server",null).create();dialog.show();secure(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try{
+                Gateway candidate=new Gateway();
+                String host=address.getText().toString().trim(),user=login.getText().toString().trim();
+                int sshPort=Integer.parseInt(port.getText().toString().trim());
+                if(!InputRules.host(host)||!InputRules.username(user)||!InputRules.port(sshPort)||password.length()==0)throw new IOException("Enter the replacement address, administrator login, password and SSH port.");
+                candidate.set("host",host);candidate.set("name",host);candidate.set("serverName",host);candidate.set("admin",user);
+                candidate.data.put("port",sshPort).put("remember",remember.isChecked()).put("saveAccessChosen",true);
+                candidate.sshPassword=password.getText().toString();
+                if(PairNodes.same(pair,candidate)||PairNodes.same(pair.exit,candidate))throw new IOException("Choose a third server, separate from the current entry and exit.");
+                dialog.dismiss();if(demo){demoNotice();return;}
+                Gateway retained=entryMode?pair.exit:pair;
+                pairRead(pair,"Checking replacement server",()->{
+                    JSONObject probe;
+                    if(preserveUsers){
+                        try(Ssh ssh=PairSsh.connectNode(candidate,retained,this::pairReadProgress)){
+                            probe=LifecycleController.checkNewServer(ssh,entryMode);
+                        }
+                    }else{
+                        probe=LifecycleController.checkReplacement(pair,candidate,entryMode,()->getAssets().open("gateway_bundle.zip"),this::pairReadProgress);
+                    }
+                    candidate.set("machine",probe.getString("machine"));return probe;
+                },probe->{
+                    if(preserveUsers)reviewEntryReplacement(pair,candidate,probe,transfer.isChecked(),newAddress.isChecked());
+                    else if(entryMode)reviewEntryRecovery(pair,candidate,probe);
+                    else reviewExitReplacement(pair,candidate,probe);
+                },true,preserveUsers?new Gateway[]{pair,pair.exit,candidate}:new Gateway[]{retained,candidate});
+            }catch(Exception e){address.setError(e.getMessage());}
+        });
+    }
+    private void reviewEntryRecovery(Gateway pair,Gateway candidate,JSONObject probe){
+        try{UbuntuCompatibility.require(probe,true);}catch(Exception e){error(e);return;}
+        RookDialogs.builder(this).setTitle("Replace the entry server?")
+            .setMessage("The existing exit stays in use. The new entry starts with fresh VPN access. Add your users again and give them new VPN profiles.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Prepare new entry",(d,w)->startEntryMigration(pair,"stage-recovery",candidate,false,true)).show();
     }
     private void reviewEntryReplacement(Gateway pair,Gateway candidate,JSONObject probe,boolean transfer,boolean newAddress){
         try{UbuntuCompatibility.require(probe,true);JSONObject preview=EntryMigrationController.preview(pair,candidate,transfer,newAddress);LinearLayout f=form();f.addView(text("Current entry: "+pair.get("host"),14,INK,false));f.addView(text("Replacement entry: "+candidate.get("host"),15,INK,true));f.addView(text("Exit stays: "+pair.exit.get("host"),14,INK,false));space(f,12);f.addView(text("Saved client endpoint: "+preview.getString("endpoint"),15,INK,true));space(f,10);f.addView(text(preview.getString("reason"),14,preview.optBoolean("supported")?INK:RED,false));
@@ -1350,8 +1798,11 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private void startEntryMigration(Gateway pair,String action,Gateway provided,boolean transfer){startEntryMigration(pair,action,provided,transfer,false);}
     private void startEntryMigration(Gateway pair,String action,Gateway provided,boolean transfer,boolean newAddress){
         if(busy||DeploymentService.active())return;Gateway candidate=provided;try{if(candidate==null){JSONObject recorded=pair.data.getJSONObject("entryMigration");candidate=new Gateway(recorded.getJSONObject("candidate"));transfer=recorded.optBoolean("endpoint_transfer");newAddress=recorded.optBoolean("new_address");}}catch(Exception e){error(e);return;}final Gateway target=candidate;final boolean transferable=transfer;final boolean changedAddress=newAddress;
-        if(!hasAuth(pair)){passwordDialog(pair,()->startEntryMigration(pair,action,target,transferable,changedAddress));return;}if(!hasAuth(pair.exit)){passwordDialog(pair.exit,()->startEntryMigration(pair,action,target,transferable,changedAddress));return;}if(!hasAuth(target)){passwordDialog(target,()->startEntryMigration(pair,action,target,transferable,changedAddress));return;}
-        try{DeploymentService.launch(this,pair,gateways,"lifecycle-entry",json("action",action,"endpoint_transfer",transferable,"new_address",changedAddress),pair.data.has("entryMigration"),target);openScreen("Progress");}catch(Exception e){error(e);}
+        JSONObject recorded=pair.data.optJSONObject("entryMigration");
+        boolean fresh=action.equals("stage-recovery")||recorded!=null&&recorded.optBoolean("fresh_entry");
+        if(!fresh&&!hasAuth(pair)){passwordDialog(pair,()->startEntryMigration(pair,action,target,transferable,changedAddress));return;}if(!hasAuth(pair.exit)){passwordDialog(pair.exit,()->startEntryMigration(pair,action,target,transferable,changedAddress));return;}if(!hasAuth(target)){passwordDialog(target,()->startEntryMigration(pair,action,target,transferable,changedAddress));return;}
+        String nextAction=fresh&&action.equals("stage")?"stage-recovery":action;
+        try{DeploymentService.launch(this,pair,gateways,"lifecycle-entry",json("action",nextAction,"endpoint_transfer",transferable,"new_address",changedAddress),pair.data.has("entryMigration"),target);openScreen("Progress");}catch(Exception e){error(e);}
     }
     private void testReplacementEntry(Gateway pair,JSONObject response){
         try{ConnectionExport profile=ConnectionExport.fromResponse(response);Gateway test=new Gateway();test.set("protocol",profile.protocol);test.set("name","Replacement entry test · "+SingleProtocols.from(profile.protocol).title);test.set("vpnLogin",PasswordSignIn.login(response));JSONObject operation=pair.data.getJSONObject("entryMigration");test.set("host",operation.getJSONObject("candidate").getString("host"));test.data.put("clientOnly",true);test.data.put("rememberVpn",true);String secret="";
@@ -1362,12 +1813,19 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     }
     private void reviewExitReplacement(Gateway pair,Gateway candidate,JSONObject probe){
         try{UbuntuCompatibility.require(probe,true);}catch(Exception e){error(e);return;}
-        LinearLayout f=form();f.addView(text("Entry stays: "+pair.get("host"),15,INK,true));f.addView(text("Old exit: "+pair.exit.get("host"),14,MUTED,false));f.addView(text("New exit: "+candidate.get("host"),15,INK,true));space(f,12);f.addView(text("Keeps entry users, listener and client profiles. Prepares the new exit, checks isolated routing and DNS, then switches the guarded route. Internet sessions may reconnect. You can roll back while the old exit remains available.",14,INK,false));space(f,10);f.addView(text("After switching, verify real client traffic and filtering before accepting the replacement.",14,RED,true));
+        LinearLayout f=form();f.addView(text("Entry stays: "+pair.get("host"),15,INK,true));f.addView(text("Old exit: "+pair.exit.get("host"),14,MUTED,false));f.addView(text("New exit: "+candidate.get("host"),15,INK,true));space(f,12);f.addView(text("Your entry users and VPN profiles stay. The new exit starts with Standard ad blocking. Rookstride checks routing and DNS before switching. Rollback is available if the previous exit can be reached.",14,INK,false));space(f,10);f.addView(text("After switching, verify real client traffic and filtering before accepting the replacement.",14,RED,true));
         RookDialogs.builder(this).setTitle("Review exit replacement").setView(scrolling(f)).setNegativeButton("Cancel",null).setPositiveButton("Prepare & switch exit",(d,w)->startLifecycle(pair,"replace",candidate)).show();
     }
     private void startLifecycle(Gateway pair,String action,Gateway candidate){
         if(busy||DeploymentService.active())return;
-        if(!hasAuth(pair)){passwordDialog(pair,()->startLifecycle(pair,action,candidate));return;}if(pair.exit!=null&&!hasAuth(pair.exit)){passwordDialog(pair.exit,()->startLifecycle(pair,action,candidate));return;}if(candidate!=null&&!hasAuth(candidate)){passwordDialog(candidate,()->startLifecycle(pair,action,candidate));return;}
+        if(!hasAuth(pair)){passwordDialog(pair,()->startLifecycle(pair,action,candidate));return;}
+        if(action.equals("rollback")&&candidate==null){try{
+            JSONObject operation=pair.data.getJSONObject("lifecycleOperation");
+            if(operation.optString("previous_exit_ip").isEmpty()){
+                startLifecycle(pair,action,new Gateway(operation.getJSONObject("previous")));return;
+            }
+        }catch(Exception e){error(e);return;}}
+        if(candidate!=null&&!hasAuth(candidate)){passwordDialog(candidate,()->startLifecycle(pair,action,candidate));return;}
         try{DeploymentService.launch(this,pair,gateways,"lifecycle-exit",json("action",action),pair.data.has("lifecycleOperation"),candidate);openScreen("Progress");}catch(Exception e){error(e);}
     }
     private void resumeLifecycle(Gateway pair){try{JSONObject operation=pair.data.getJSONObject("lifecycleOperation");Gateway candidate=new Gateway(operation.getJSONObject("candidate"));startLifecycle(pair,"replace",candidate);}catch(Exception e){error(e);}}
@@ -1747,7 +2205,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private void scopedUsage(Gateway node,JSONObject object){withSsh(node,"Reading usage in your scope",ssh->AdminAccessController.request(ssh,json("operation","usage.read","object_id",object.optString("id"),"parameters",new JSONObject())),report->{LinearLayout f=form();f.addView(text("Operational estimates for the VPN users in your scope. Session and counter generations may restart; these are not billing records.",14,MUTED,false));JSONArray connections=report.optJSONArray("connections");if(connections==null||connections.length()==0)f.addView(text("No usage samples available in this scope.",14,INK,false));if(connections!=null)for(int i=0;i<connections.length();i++){JSONObject row=connections.optJSONObject(i);if(row==null)continue;space(f,12);f.addView(text(row.optString("user"),16,INK,true));f.addView(text("↑ "+formatBytes(row.optLong("upload"))+"  ↓ "+formatBytes(row.optLong("download")),14,INK,false));f.addView(text(row.optString("counter_scope")+" · generation "+row.optString("generation"),12,MUTED,false));}RookDialogs.builder(this).setTitle("Scoped VPN usage").setView(scrolling(f)).setPositiveButton("Close",null).show();},"");}
     private void reviewRemoveAdministration(Gateway node){withSsh(node,"Reviewing administrator sharing removal",ssh->AdminAccessController.request(ssh,json("operation","module.removal-plan")),plan->{RookDialogs.builder(this).setTitle("Remove administrator sharing?").setMessage("Remove the generated administrator accounts and invitation credentials on this server. Ordinary VPN users, VPN profiles and owner SSH access remain. This action is separate from revoking a VPN account.").setNegativeButton("Cancel",null).setPositiveButton("Remove sharing",(d,w)->withSsh(node,"Removing administrator sharing",ssh->AdminAccessController.request(ssh,json("operation","module.remove","token",plan.optString("token"),"confirmation","REMOVE ADMINISTRATION","expected_revision",plan.optLong("revision"))),result->{node.data.remove("adminEnabled");node.data.remove("adminSnapshot");save();render();},"Administrator sharing removed")).show();},"");}
     private void scopedUsers(Gateway node,JSONObject object){withSsh(node,"Reading scoped VPN users",ssh->AdminAccessController.request(ssh,json("operation","users.list","object_id",object.optString("id"),"parameters",new JSONObject())),result->{
-        LinearLayout f=form();JSONObject state=node.data.optJSONObject("adminSnapshot");if(adminCapability(state,"users.create"))fullButton(f,"Add VPN user",true,()->scopedAddUser(node,object));JSONArray users=result.optJSONArray("users");if(users==null||users.length()==0)f.addView(text("No VPN users in your current scope.",14,MUTED,false));if(users!=null)for(int i=0;i<users.length();i++){JSONObject user=users.optJSONObject(i);if(user==null)continue;f.addView(text(user.optString("person",user.optString("login")),17,INK,true));f.addView(text(user.optString("login"),13,MUTED,false));if(adminCapability(state,"users.profile"))fullButtonFor("share-scoped:"+node.get("id")+":"+object.optString("id")+":"+user.optString("login"),f,"Share VPN connection",false,()->withSsh(node,"Preparing VPN connection",ssh->AdminAccessController.request(ssh,json("operation","users.profile","object_id",object.optString("id"),"parameters",json("login",user.optString("login")))),profile->shareScopedProfile(node,object,profile),""));if(adminCapability(state,"users.update"))fullButton(f,"Edit VPN user",false,()->scopedEditUser(node,object,user));if(adminCapability(state,"users.revoke"))fullButton(f,"Revoke VPN user",false,()->confirm("Revoke this VPN user?","Only this VPN account is revoked. Administrator authority is unchanged.",()->scopedMutation(node,object,"users.revoke",json("login",user.optString("login")))));space(f,12);}RookDialogs.builder(this).setTitle("VPN users · "+SingleProtocols.from(object.optString("protocol")).title).setView(scrolling(f)).setPositiveButton("Close",null).show();
+        LinearLayout f=form();JSONObject state=node.data.optJSONObject("adminSnapshot");if(adminCapability(state,"users.create"))fullButton(f,"Add VPN user",true,()->scopedAddUser(node,object));JSONArray users=result.optJSONArray("users");if(users==null||users.length()==0)f.addView(text("No VPN users in your current scope.",14,MUTED,false));if(users!=null)for(int i=0;i<users.length();i++){JSONObject user=users.optJSONObject(i);if(user==null)continue;f.addView(text(user.optString("person",user.optString("login")),17,INK,true));f.addView(text(user.optString("login"),13,MUTED,false));if(adminCapability(state,"users.profile"))fullButtonFor("share-scoped:"+node.get("id")+":"+object.optString("id")+":"+user.optString("login"),f,"Share VPN connection",false,()->withSsh(node,"Preparing VPN connection",ssh->AdminAccessController.request(ssh,json("operation","users.profile","object_id",object.optString("id"),"parameters",json("login",user.optString("login")))),profile->shareScopedProfile(node,object,user.optString("login"),profile),""));if(adminCapability(state,"users.update"))fullButton(f,"Edit VPN user",false,()->scopedEditUser(node,object,user));if(adminCapability(state,"users.revoke"))fullButton(f,"Revoke VPN user",false,()->confirm("Revoke this VPN user?","Only this VPN account is revoked. Administrator authority is unchanged.",()->scopedMutation(node,object,"users.revoke",json("login",user.optString("login")))));space(f,12);}RookDialogs.builder(this).setTitle("VPN users · "+SingleProtocols.from(object.optString("protocol")).title).setView(scrolling(f)).setPositiveButton("Close",null).show();
     },"");}
     private void scopedMutation(Gateway node,JSONObject object,String action,JSONObject parameters){scopedMutation(node,object,action,parameters,false);}
     private void scopedMutation(Gateway node,JSONObject object,String action,JSONObject parameters,boolean restartReviewed){
@@ -1999,7 +2457,9 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         busy=true;message=work;if(!pendingModule.isEmpty())moduleWaitStarted=SystemClock.elapsedRealtime();if(installationCheck&&node.get("setupIntent").equals("install")&&!node.isPair())beginSetupCheck(node,false,()->inspect(node));else render();
         executor.execute(()->{
             try(AdminConnection connection=AdminConnection.open(node,managementPair(node),phase->handler.post(()->{message=phase;render();}))) {JSONObject result=task.run(connection.ssh);handler.post(()->{if(isDestroyed()||isFinishing())return;busy=false;if(installationCheck&&setupCheckNode==node&&setupCheckProgress!=null){setupCheckProgress.finished=System.currentTimeMillis();setupCheckProgress.state="review";setupCheckProgress.phase="Review any existing VPN software before continuing.";}pendingModule="";pendingAction="";pendingActionKey="";message=completed.equals("Server refreshed")?serverCheckSummary(node,result):completed;if(!completed.isEmpty())recordActivity(completed.equals("Server refreshed")?"Server checked":completed,node);done.finish(result);render();});}
-            catch(Exception e) {handler.post(()->{if(isDestroyed()||isFinishing())return;busy=false;if(installationCheck&&setupCheckNode==node&&setupCheckProgress!=null){setupCheckProgress.finished=System.currentTimeMillis();setupCheckProgress.state="needs-attention";setupCheckProgress.phase="Check the server address and administrator access, then try the check again.";}pendingModule="";pendingAction="";pendingActionKey="";closeNewUserDialog();message="";if(!(e instanceof Ssh.HostTrust)&&collectionState.share.phase.startsWith("read-"))collectionState.share.phase="failed";render();if(e instanceof Ssh.HostTrust)trust(node,(Ssh.HostTrust)e,()->withSsh(node,work,task,done,completed,installationCheck));else{recordActivity("Server action failed",node);error(e);}});}
+            catch(Exception e) {handler.post(()->{if(isDestroyed()||isFinishing())return;busy=false;if(installationCheck&&setupCheckNode==node&&setupCheckProgress!=null){setupCheckProgress.finished=System.currentTimeMillis();setupCheckProgress.state="needs-attention";setupCheckProgress.phase="Check the server address and administrator access, then try the check again.";}pendingModule="";pendingAction="";pendingActionKey="";closeNewUserDialog();message="";if(!(e instanceof Ssh.HostTrust)&&collectionState.share.phase.startsWith("read-"))collectionState.share.phase="failed";render();if(e instanceof Ssh.HostTrust)trust(node,(Ssh.HostTrust)e,()->withSsh(node,work,task,done,completed,installationCheck));else if(e instanceof Ssh.PasswordExpired&&((Ssh.PasswordExpired)e).canRenew())
+                    renewalDialog((Ssh.PasswordExpired)e,installationCheck?()->withSsh(node,work,task,done,completed,true):null,node,node.sshRelay);
+                else{recordActivity("Server action failed",node);error(e);}});}
         });
     }
     private String serverCheckSummary(Gateway node,JSONObject result){
@@ -2013,8 +2473,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         String action=request.optString("action"),event=action.equals("status")?"Protocol refreshed":action.equals("profile")?"Connection prepared":action.equals("add-user")?"VPN account created":action.equals("edit-user")?"VPN account updated":action.equals("remove-user")?"VPN account deleted":action.equals("reset-plan")?"Removal review ready":action.equals("reset-apply")?"Protocol removed":action.equals("adguard")?(request.has("level")||request.has("enabled")?"Ad blocking updated":"Ad blocking checked"):"Server updated";
         if(completion!=null)event=completion;
         String work=action.equals("status")&&tab.equals("People")?"Loading VPN users":t("Updating ")+node.get("name");
-        if(!otherProtocol(node)&&action.equals("profile"))try{request.put("server",vpnAddress(node)).put("port",node.data.optInt("vpnPort",500));}catch(JSONException e){error(e);return;}
-        if(otherProtocol(node))try{request.put("protocol",node.get("protocol"));withSsh(node,work,ssh->{try(InputStream bundle=getAssets().open("single_bundle.zip")){return ssh.single(bundle,request);}},done,event);}catch(Exception e){error(e);}else withSsh(node,work,ssh->ssh.admin(request),done,event);
+        withSsh(node,work,ssh->userRequest(ssh,node,request),done,event);
     }
 
     private JSONObject readServerInventory(Ssh ssh) throws Exception {
@@ -2271,8 +2730,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
             draft.step=0;draft.phase="read-users";dialog.dismiss();readCollectionUsers();});
     }
     private void collectionRead(Gateway node,JSONObject request,String work,Done done){
-        if(!otherProtocol(node)&&request.optString("action").equals("profile"))try{request.put("server",vpnAddress(node)).put("port",node.data.optInt("vpnPort",500));}catch(Exception e){collectionState.share.phase="failed";error(e);return;}
-        withSsh(node,work,ssh->{if(otherProtocol(node)){request.put("protocol",node.get("protocol"));try(InputStream bundle=getAssets().open("single_bundle.zip")){return ssh.single(bundle,request);}}return ssh.admin(request);},done,"");
+        withSsh(node,work,ssh->userRequest(ssh,node,request),done,"");
     }
     private void readCollectionUsers(){
         try{Gateway node=collectionNode();collectionState.share.phase="read-users";
@@ -2310,7 +2768,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private String collectionDisplayName(Gateway node){return ConnectionCollectionProfiles.displayName(node.get("protocol"),collectionState.share.login,ServerProtocols.name(node));}
     private void readCollectionProfile(){
         try{Gateway node=collectionNode();ConnectionCollectionState.ShareDraft draft=collectionState.share;if(draft.login.isEmpty())throw new IOException("Choose a VPN user first.");draft.phase="read-profile";
-            collectionRead(node,json("action","profile","login",draft.login,"name",draft.login),"Preparing selected connection · "+SingleProtocols.from(node.get("protocol")).title,response->{
+            collectionRead(node,sharingProfileRequest(node,draft.login,draft.login),"Preparing selected connection · "+SingleProtocols.from(node.get("protocol")).title,response->{
                 if(!draft.active())return;try{JSONObject entry=ConnectionCollectionProfiles.complete(response,draft.login,collectionKnownPassword(node,draft.login),collectionDisplayName(node));appendCollectionProfile(entry);}
                 catch(ConnectionCollectionProfiles.PasswordRequired required){draft.pendingProfile=response;draft.phase="password";collectionPassword();}
                 catch(Exception e){draft.clear();error(e);}
@@ -2330,27 +2788,45 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         if(draft.step<draft.protocols.size()){draft.phase="read-users";readCollectionUsers();}
         else{draft.phase="prepare";collectionState.prepareExport(getApplicationContext(),draft.profiles);}
     }
-    private void shareProtocolProfile(JSONObject profile){shareProtocolProfile(selected,profile);}
-    private void shareProtocolProfile(Gateway source,JSONObject profile){
-        try{String login=PasswordSignIn.login(profile),password=source!=null&&login.equals(source.get("vpnLogin"))?source.vpnPassword:"";if(password.isEmpty()&&source!=null)password=newUserShare.recent.get(source.get("id"),source.get("serverInstance"),login);sharePreparedProfile(profile,login,password);}catch(Exception e){error(e);}
+    private void shareProtocolProfile(JSONObject profile){shareProtocolProfile(selected,"",profile);}
+    private ConnectionExport namedExport(JSONObject profile,Gateway source,String login)throws Exception{
+        ConnectionExport result=ConnectionExport.fromResponse(profile);
+        return source==null?result:result.forAccount(ServerProtocols.name(source),login);
     }
-    private void shareScopedProfile(Gateway source,JSONObject object,JSONObject profile){
-        try{String login=PasswordSignIn.login(profile);sharePreparedProfile(profile,login,newUserShare.recent.get(source.get("id"),object.optString("id"),login));}catch(Exception e){error(e);}
+    private String checkedExportAccount(JSONObject profile,String requested)throws Exception{
+        String provided=PasswordSignIn.login(profile);
+        if(!provided.isEmpty()&&!requested.isEmpty()&&!provided.equals(requested))throw new IOException("The profile is for a different VPN user. Reload the selected account.");
+        return provided.isEmpty()?requested:provided;
     }
-    private void sharePreparedProfile(JSONObject profile,String login,String password){
-        try{JSONObject prepared=PasswordSignIn.withKnownPassword(profile,login,password);String details=PasswordSignIn.share(prepared,password);
-            if(details!=null){signInShareMenu(ConnectionExport.fromResponse(prepared),details);return;}
-            if(PasswordSignIn.passwordBased(prepared)){shareExistingPassword(prepared,login);return;}
-            connectionExportMenu(ConnectionExport.fromResponse(prepared));
+    private void shareProtocolProfile(Gateway source,String account,JSONObject profile){
+        try{
+            String login=checkedExportAccount(profile,account),password=source!=null&&login.equals(source.get("vpnLogin"))?source.vpnPassword:"";
+            if(password.isEmpty()&&source!=null)password=newUserShare.recent.get(source.get("id"),source.get("serverInstance"),login);
+            sharePreparedProfile(source,profile,login,password);
         }catch(Exception e){error(e);}
     }
-    private void shareExistingPassword(JSONObject profile,String login){
+    private void shareScopedProfile(Gateway source,JSONObject object,String account,JSONObject profile){
+        try{String login=checkedExportAccount(profile,account);sharePreparedProfile(source,profile,login,newUserShare.recent.get(source.get("id"),object.optString("id"),login));}catch(Exception e){error(e);}
+    }
+    private void sharePreparedProfile(Gateway source,JSONObject profile,String login,String password){
+        try{JSONObject prepared=PasswordSignIn.withKnownPassword(profile,login,password);String details=PasswordSignIn.share(prepared,password);
+            if(details!=null){signInShareMenu(namedExport(prepared,source,login),details);return;}
+            if(PasswordSignIn.passwordBased(prepared)){shareExistingPassword(source,prepared,login);return;}
+            connectionExportMenu(namedExport(prepared,source,login));
+        }catch(Exception e){error(e);}
+    }
+    private void shareExistingPassword(Gateway source,JSONObject profile,String login){
         LinearLayout f=form();f.addView(text(login+" · "+SingleProtocols.from(PasswordSignIn.protocol(profile)).title,16,INK,true));space(f,8);EditText secret=field(f,"Existing VPN password","",true);f.addView(text("Adds the password to shared details. Does not change it on the server.",14,MUTED,false));
-        AlertDialog dialog=RookDialogs.builder(this).setTitle("Include the VPN password").setView(scrolling(f)).setNegativeButton("Cancel",null).setNeutralButton("File without password",(d,w)->{try{connectionExportMenu(ConnectionExport.fromResponse(profile));}catch(Exception e){error(e);}}).setPositiveButton("Continue",null).create();dialog.show();secure(dialog);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String password=secret.getText().toString();if(!InputRules.vpnPassword(password)){secret.setError("Enter the existing VPN password");return;}dialog.dismiss();sharePreparedProfile(profile,login,password);});
+        AlertDialog dialog=RookDialogs.builder(this).setTitle("Include the VPN password").setView(scrolling(f)).setNegativeButton("Cancel",null).setNeutralButton("File without password",(d,w)->{try{connectionExportMenu(namedExport(profile,source,login));}catch(Exception e){error(e);}}).setPositiveButton("Continue",null).create();dialog.show();secure(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String password=secret.getText().toString();if(!InputRules.vpnPassword(password)){secret.setError("Enter the existing VPN password");return;}dialog.dismiss();sharePreparedProfile(source,profile,login,password);});
     }
     private void exportSavedNative(Gateway node){
-        try{JSONObject saved=new NativeProfileStore(this).read(node.get("id"));ConnectionExport export=ConnectionExport.fromStored(node.get("id"),saved);String details=null;try{details=PasswordSignIn.share(new JSONObject(saved.getString("content")),node.vpnPassword);}catch(JSONException ignored){}if(details!=null)signInShareMenu(export,details);else connectionExportMenu(export);}catch(Exception e){error(e);}
+        try{
+            JSONObject saved=new NativeProfileStore(this).read(node.get("id"));
+            ConnectionExport export=ConnectionExport.fromStored(node.get("id"),saved).forAccount(ServerProtocols.name(node),node.get("vpnLogin"));
+            String details=null;try{details=PasswordSignIn.share(new JSONObject(saved.getString("content")),node.vpnPassword);}catch(JSONException ignored){}
+            if(details!=null)signInShareMenu(export,details);else connectionExportMenu(export);
+        }catch(Exception e){error(e);}
     }
     private void signInShareMenu(ConnectionExport profile,String details){
         RookDialogs.builder(this).setTitle("Share VPN access").setItems(new String[]{"Share sign-in details","Copy sign-in details","Share connection file","Save connection file"},(d,w)->{try{if(w==0)startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,details),"Share VPN sign-in"));else if(w==1)copyConnection(details,"VPN sign-in","Sign-in details copied");else if(w==2)shareConnectionFile(profile);else saveProtocolProfile(profile.pending());}catch(Exception e){error(e);}}).setNegativeButton("Cancel",null).show();
@@ -2435,6 +2911,89 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private LinearLayout advanced(LinearLayout parent){LinearLayout content=stack();content.setVisibility(View.GONE);Button options=fullButton(parent,"Connection options",false,()->{boolean open=content.getVisibility()!=View.VISIBLE;content.setVisibility(open?View.VISIBLE:View.GONE);});options.setContentDescription("Connection options: optional name, ports and private key");parent.addView(content);return content;}
     private ScrollView scrolling(LinearLayout f) {return RookDialogs.scrolling(this,f);}
     private void secure(AlertDialog dialog) {if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);}
+    private void renewalDialog(Ssh.PasswordExpired expired,Runnable next,Gateway... drafts){
+        if(busy||DeploymentService.active())return;
+        Gateway account=expired.account();
+        LinearLayout form=form();
+        form.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        form.setFocusableInTouchMode(true);form.requestFocus();
+        form.addView(text(account.get("admin")+"@"+account.get("host")+":"+account.port(),15,INK,true));
+        space(form,8);
+        TextView state=text("This server requires a new SSH password before it can continue. Keep the new password somewhere safe before applying it.",14,MUTED,false);
+        form.addView(state);
+        EditText password=field(form,"New SSH password","",true);
+        LinearLayout confirmationForm=stack();
+        form.addView(confirmationForm);
+        EditText confirmation=field(confirmationForm,"Confirm new SSH password","",true);
+        Button generate=fullButton(confirmationForm,"Generate password",false,()->{
+            String generated=UUID.randomUUID().toString().replace("-","")+"aA7!";
+            password.setText(generated);
+            confirmation.setText(generated);
+            password.setError(null);
+            confirmation.setError(null);
+        });
+        AlertDialog dialog=RookDialogs.builder(this).setTitle("Change expired SSH password").setView(scrolling(form))
+            .setNegativeButton("Cancel",null).setPositiveButton("Change password",null).create();
+        dialog.show();secure(dialog);
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        dialog.setOnDismissListener(d->{password.setText("");confirmation.setText("");});
+        Button submit=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Button cancel=dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        submit.setOnClickListener(v->{
+            String replacement=password.getText().toString();
+            if(!Ssh.validRenewalPassword(replacement)||replacement.equals(account.sshPassword)){
+                password.setError("Use a different password with 12 to 127 printable ASCII characters.");return;
+            }
+            if(!replacement.equals(confirmation.getText().toString())){
+                confirmation.setError("The passwords must match.");return;
+            }
+            busy=true;
+            android.view.inputmethod.InputMethodManager keyboard=getSystemService(android.view.inputmethod.InputMethodManager.class);
+            if(keyboard!=null)keyboard.hideSoftInputFromWindow(password.getWindowToken(),0);
+            password.setEnabled(false);confirmation.setEnabled(false);generate.setEnabled(false);
+            dialog.setCancelable(false);dialog.setCanceledOnTouchOutside(false);
+            submit.setEnabled(false);cancel.setEnabled(false);
+            state.setText("Changing the SSH password and verifying a new sign-in…");
+            executor.execute(()->{
+                Exception result=null;
+                try{Ssh.renewPassword(expired,replacement);}catch(Exception failure){result=failure;}
+                Exception failure=result;
+                handler.post(()->{
+                    if(isDestroyed()||isFinishing())return;
+                    busy=false;
+                    boolean verified=failure==null;
+                    if(verified){
+                        ArrayList<Gateway> records=new ArrayList<>(gateways);
+                        records.addAll(Arrays.asList(drafts));
+                        ServerAccess.updateVerifiedPassword(records,account,replacement);
+                        try{
+                            if(vaultFailed)throw new IOException();
+                            vault.write(gateways);
+                            state.setText("The new password was verified. Use the eye button to reveal it.");
+                        }catch(Exception saveFailure){
+                            state.setText("The new password was verified, but could not be saved on this phone. Reveal it and keep a copy.");
+                        }
+                    }else if(failure instanceof Ssh.RenewalUnverified){
+                        state.setText(failure.getMessage());
+                    }else{
+                        state.setText("Rookstride could not complete the password change. Check the server in your provider console.");
+                    }
+                    confirmation.setText("");
+                    confirmationForm.setVisibility(View.GONE);
+                    password.setEnabled(true);
+                    if(password.getTransformationMethod()==null)
+                        form.findViewWithTag("password-visibility-New SSH password").performClick();
+                    password.setKeyListener(null);
+                    password.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+                    cancel.setVisibility(View.GONE);
+                    dialog.setCancelable(true);
+                    submit.setText(verified&&next!=null?"Continue":"Done");submit.setEnabled(true);
+                    submit.setOnClickListener(w->{dialog.dismiss();if(verified&&next!=null)next.run();});
+                    render();
+                });
+            });
+        });
+    }
     private void passwordDialog(Gateway node,Runnable next) {
         LinearLayout f=form();f.setFocusableInTouchMode(true);f.requestFocus();f.addView(text(node.get("admin")+"@"+node.get("host"),15,INK,true));space(f,6);f.addView(text("Use the administrator password from your VPS provider. This signs in to the server over SSH.",14,MUTED,false));
         EditText p=field(f,"Server administrator password or key passphrase","",true);CheckBox remember=new CheckBox(this);remember.setText("Save server access on this phone");remember.setTextSize(14);remember.setMinHeight(dp(48));remember.setChecked(shouldRemember(node));f.addView(remember);f.addView(text("Stored encrypted so Refresh, users and server controls work next time.",13,MUTED,false));
@@ -2496,7 +3055,12 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         if(request==SAVE_RECOVERY){finishRecoveryExport(result,data);return;}
         if(request==PICK_RECOVERY&&result==RESULT_OK&&data!=null){try(InputStream input=getContentResolver().openInputStream(data.getData())){byte[] envelope=read(input,2*1024*1024);Gateway target=null;for(Gateway node:gateways)if(node.get("id").equals(recoveryServerId))target=node;if(target==null)throw new IOException("Choose the matching saved Double VPN again.");decryptRecovery(target,envelope,recoveryPurpose);}catch(Exception e){error(e);}return;}
         if(request==PICK_ADMIN_INVITATION&&result==RESULT_OK&&data!=null){try(InputStream input=getContentResolver().openInputStream(data.getData())){reviewAdminInvitation(AdminAccess.parseInvitation(new String(read(input,65536),StandardCharsets.UTF_8)));}catch(Exception e){error(e);}return;}
-        if(request==PICK_KEY && result==RESULT_OK && data!=null && keyField!=null)try(InputStream in=getContentResolver().openInputStream(data.getData())){keyField.setText(new String(read(in,65536),StandardCharsets.UTF_8));}catch(Exception e){error(e);}
+        if(request==PICK_KEY && result==RESULT_OK && data!=null)try(InputStream in=getContentResolver().openInputStream(data.getData())){
+            String value=new String(read(in,65536),StandardCharsets.UTF_8);
+            String role=pairDraft.open?pairDraft.get("keyPickerRole",""):"";
+            if(role.equals("entry")||role.equals("exit")){pairDraft.put(role+"Key",value);pairDraft.put("keyPickerRole","");if(pairWizard!=null)pairWizard.dismiss();showPairStep();}
+            else if(keyField!=null)keyField.setText(value);
+        }catch(Exception e){error(e);}
     }
     private final java.util.Map<EditText,String> passwordWarnings=new java.util.WeakHashMap<>();
     private boolean acceptPasswordAdvice(EditText field, Runnable again){
@@ -2555,19 +3119,49 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     private EditText pairField(LinearLayout target,String key,String label,String fallback,boolean secret){EditText input=field(target,label,pairDraft.get(key,fallback),secret);input.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){pairDraft.put(key,s.toString());}public void afterTextChanged(android.text.Editable s){}});return input;}
     private void choosePairServer(String role){
         LinearLayout choices=form();AlertDialog chooser=RookDialogs.builder(this).setTitle("Choose a saved server").setView(scrolling(choices)).setNegativeButton("Cancel",null).create();boolean any=false;String other=pairDraft.get((role.equals("entry")?"exit":"entry")+"Saved","");
-        for(Gateway node:PairNodes.catalog(gateways))if(!clientOnly(node)&&!node.get("host").isEmpty()&&!node.get("id").equals(other)){
+        for(Gateway node:savedSetupServers())if(!node.get("id").equals(other)){
             any=true;Button option=button(physicalName(node)+"\n"+node.get("host"),false,()->{});option.setTag("saved-pair-server-"+node.get("id"));choices.addView(option,new LinearLayout.LayoutParams(-1,-2));space(choices,8);
             option.setOnClickListener(view->{draftServer(role,node);chooser.dismiss();if(pairWizard!=null)pairWizard.dismiss();showPairStep();});
         }
         if(!any)choices.addView(text("No other saved servers. Add the new server’s address below.",14,MUTED,false));
         chooser.show();
     }
-    private void pairChoices(LinearLayout f,boolean entry){
+    private void pairChoices(LinearLayout form,boolean entry){
+        protocolGrid(form,entry?pairDraft.entry:pairDraft.exit,Collections.emptySet(),protocol->{
+            String id=protocol.id;
+            if(entry){
+                if(!id.equals(pairDraft.entry))pairDraft.put("vpnPort",pairDraft.get("mode","double").equals("single")&&protocol!=SingleProtocols.IKEV2?"":Integer.toString(protocol.port));
+                pairDraft.entry=id;
+            }else{
+                if(!id.equals(pairDraft.exit))pairDraft.put("tunnelPort",Integer.toString(id.equals("awg")?443:protocol.port));
+                pairDraft.exit=id;
+            }
+        });
+    }
+    private void protocolGrid(LinearLayout form,String selectedId,Set<String> installed,java.util.function.Consumer<SingleProtocols> selected){
         ArrayList<LinearLayout> cards=new ArrayList<>();ArrayList<RadioButton> radios=new ArrayList<>();
-        for(SingleProtocols choice:setupProtocols()){String id=choice.id;
-            SingleProtocols protocol=SingleProtocols.from(id);LinearLayout c=stack();c.setPadding(dp(14),dp(10),dp(14),dp(14));c.setTag("pair-choice-"+id);recommendation(c,protocol);RadioButton option=new RadioButton(this);option.setText(protocol.title);option.setTag(id);option.setMinHeight(dp(48));option.setButtonTintList(android.content.res.ColorStateList.valueOf(RED));LinearLayout heading=row();heading.addView(option,new LinearLayout.LayoutParams(0,-2,1));Button details=button("Details",false,()->protocolInfo(protocol));details.setTextColor(MUTED);details.setTextSize(13);details.setMinWidth(dp(64));details.setMinHeight(dp(48));details.setPadding(dp(8),0,dp(8),0);details.setBackground(touchFeedback(8));details.setContentDescription("Details about "+protocol.title);heading.addView(details,new LinearLayout.LayoutParams(-2,dp(48)));c.addView(heading);TextView copy=text(protocolUse(protocol),13,MUTED,false);copy.setPadding(dp(8),0,dp(4),0);c.addView(copy);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);f.addView(c,lp);cards.add(c);radios.add(option);
-            Runnable choose=()->{if(entry){boolean changed=!id.equals(pairDraft.entry);pairDraft.entry=id;if(changed)pairDraft.put("vpnPort",Integer.toString(protocol.port));}else{boolean changed=!id.equals(pairDraft.exit);pairDraft.exit=id;if(changed)pairDraft.put("tunnelPort",Integer.toString(id.equals("awg")?443:protocol.port));}for(int i=0;i<cards.size();i++)stylePairChoice(cards.get(i),radios.get(i),(entry?pairDraft.entry:pairDraft.exit).equals(radios.get(i).getTag()));};
-            heading.setOnClickListener(view->choose.run());c.setFocusable(true);c.setClickable(true);c.setOnClickListener(view->choose.run());copy.setOnClickListener(view->choose.run());option.setOnClickListener(view->choose.run());stylePairChoice(c,option,id.equals(entry?pairDraft.entry:pairDraft.exit));
+        boolean columns=getResources().getConfiguration().screenWidthDp/getResources().getConfiguration().fontScale>=360;
+        LinearLayout line=null;
+        for(SingleProtocols protocol:setupProtocols()){
+            String id=protocol.id;boolean deployed=installed.contains(id);
+            if(!columns||cards.size()%2==0){
+                line=row();line.setBaselineAligned(false);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(line,lp);
+            }
+            LinearLayout c=stack();c.setPadding(dp(10),dp(8),dp(10),dp(6));c.setTag("pair-choice-"+id);
+            LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-1,1);
+            if(columns&&cards.size()%2==1)cp.leftMargin=dp(8);line.addView(c,cp);
+            RadioButton option=new RadioButton(this);option.setText(protocol.title);option.setTag(id);option.setMinHeight(dp(48));option.setButtonTintList(android.content.res.ColorStateList.valueOf(RED));c.addView(option);
+            if(deployed)c.addView(text("Already installed",13,MUTED,true));else recommendation(c,protocol);space(c,4);
+            TextView copy=text(protocolUse(protocol),13,MUTED,false);c.addView(copy,new LinearLayout.LayoutParams(-1,-2,1));protocolDetailsButton(c,protocol);cards.add(c);radios.add(option);
+            if(deployed){
+                option.setEnabled(false);c.setBackground(shape(Color.rgb(241,243,245),12));continue;
+            }
+            Runnable choose=()->{
+                for(int i=0;i<cards.size();i++)if(radios.get(i).isEnabled())stylePairChoice(cards.get(i),radios.get(i),id.equals(radios.get(i).getTag()));
+                selected.accept(protocol);
+            };
+            c.setFocusable(true);c.setOnClickListener(v->choose.run());copy.setOnClickListener(v->choose.run());option.setOnClickListener(v->choose.run());stylePairChoice(c,option,id.equals(selectedId));
         }
     }
     private void stylePairChoice(LinearLayout card,RadioButton radio,boolean selected){radio.setChecked(selected);GradientDrawable background=shape(selected?Color.rgb(255,245,245):Color.WHITE,12);background.setStroke(dp(selected?2:1),selected?RED:Color.rgb(215,215,224));card.setBackground(background);card.setForeground(touchFeedback(12));card.setContentDescription(radio.getText()+ (selected?", selected":""));}
@@ -2575,27 +3169,136 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         LinearLayout f=form();EditText login=field(f,"VPN user name",pairDraft.get("login","this-phone"),false),password=field(f,"VPN password",pairDraft.get("password",""),true);
         AlertDialog d=RookDialogs.builder(this).setTitle("VPN user settings").setView(f).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.show();secure(d);d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{if(!InputRules.username(login.getText().toString())||!InputRules.vpnPassword(password.getText().toString())){password.setError("Use a nonempty password, up to 127 UTF-8 bytes.");return;}if(!acceptPasswordAdvice(password,()->d.getButton(AlertDialog.BUTTON_POSITIVE).performClick()))return;pairDraft.put("login",login.getText().toString());pairDraft.put("password",password.getText().toString());d.dismiss();});
     }
+    private void setupServerFields(LinearLayout form,String role,boolean single){
+        boolean entry=role.equals("entry");
+        String label=single?"Server":entry?"Entry VPS":"Exit VPS";
+        LinearLayout box=stack();box.setBackground(surface(14));box.setPadding(dp(14),dp(12),dp(14),dp(12));form.addView(box);
+        box.addView(text(label,18,INK,true));Button saved=fullButton(box,"Choose a saved server",false,()->choosePairServer(role));saved.setTag(role+"-choose-saved");
+        pairField(box,role+"Host",label+" address","",false);pairField(box,role+"User","SSH username","root",false);
+        pairField(box,role+"Password","Server administrator password","",true).setTag(role+"-password");
+        CheckBox remember=new CheckBox(this);remember.setTag(role+"-remember");remember.setText("Save administrator password on this device");
+        remember.setMinHeight(dp(48));remember.setChecked(Boolean.parseBoolean(pairDraft.get(role+"Remember",Boolean.toString(pairDraft.remember))));
+        remember.setOnCheckedChangeListener((button,checked)->pairDraft.put(role+"Remember",Boolean.toString(checked)));box.addView(remember);
+        LinearLayout extra=advanced(box);pairField(extra,role+"Port","SSH port","22",false).setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText key=pairField(extra,role+"Key","Private key (optional)","",true);key.setSingleLine(false);
+        fullButton(extra,"Choose key file",false,()->{keyField=key;pairDraft.put("keyPickerRole",role);startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),PICK_KEY);});
+    }
+    private void validateSetupServer(String role)throws IOException{
+        String name=role.equals("entry")?"first":"exit",host=pairDraft.get(role+"Host","").trim();
+        boolean validPort=false;try{validPort=InputRules.port(Integer.parseInt(pairDraft.get(role+"Port","22")));}catch(NumberFormatException ignored){}
+        if(!InputRules.host(host)||!InputRules.username(pairDraft.get(role+"User","root"))||!validPort)
+            throw new IOException("Check the "+name+" server address, SSH username and port.");
+        if(pairDraft.get(role+"Password","").isEmpty()&&pairDraft.get(role+"Key","").isEmpty())
+            throw new IOException("Enter the administrator password or SSH key for the "+name+" server.");
+    }
     private void showPairStep(){
-        if(isFinishing()||isDestroyed()||!pairDraft.open)return;LinearLayout f=form();final int step=pairDraft.step;
-        f.addView(text("Step "+(step+1)+" of 5",13,RED,true));space(f,8);ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(5);bar.setProgress(step+1);bar.setProgressTintList(android.content.res.ColorStateList.valueOf(RED));f.addView(bar,new LinearLayout.LayoutParams(-1,dp(8)));space(f,16);
-        String[] headings={"Phone → first server","First server → exit server","Entry server","Exit server","Review your Double VPN"};f.addView(text(headings[step],21,INK,true));space(f,8);
-        if(step<2){f.addView(text(step==0?"Choose how your phone connects to the first server.":"Choose how the first server connects to the exit. Websites see the exit server’s address.",14,MUTED,false));space(f,12);pairChoices(f,step==0);}
-        else if(step<4){String role=step==2?"entry":"exit";f.addView(text("Choose a saved server or enter a new one. Existing VPN software can be removed after you review it.",14,MUTED,false));fullButton(f,"Choose a saved server",false,()->choosePairServer(role));
-            pairField(f,role+"Host",step==2?"Entry VPS address":"Exit VPS address","",false);pairField(f,role+"Password","Server administrator password","",true);LinearLayout extra=advanced(f);pairField(extra,role+"User","Administrator name","root",false);pairField(extra,role+"Port","SSH port","22",false);pairField(extra,role+"Key","Private key (optional)","",true).setSingleLine(false);CheckBox remember=new CheckBox(this);remember.setText("Save administrator passwords on this phone");remember.setChecked(Boolean.parseBoolean(pairDraft.get(role+"Remember",Boolean.toString(pairDraft.remember))));remember.setOnCheckedChangeListener((b,on)->pairDraft.put(role+"Remember",Boolean.toString(on)));f.addView(remember);
-        }else{f.addView(text(SingleProtocols.from(pairDraft.entry).title+" → "+SingleProtocols.from(pairDraft.exit).title,17,INK,true));space(f,12);f.addView(text("Entry: "+pairDraft.get("entryHost","")+"\nExit: "+pairDraft.get("exitHost",""),14,INK,false));space(f,12);f.addView(text("Rookstride checks both servers, reviews existing VPNs before replacing them, then installs and verifies the new route. Ad blocking runs on the exit.",14,MUTED,false));fullButton(f,"Swap entry and exit servers",false,()->{pairDraft.swapServers();if(pairWizard!=null)pairWizard.dismiss();showPairStep();});
-            LinearLayout extra=advanced(f);pairField(extra,"name","VPN name","My Double VPN",false);pairField(extra,"vpnPort","Phone VPN port",Integer.toString(SingleProtocols.from(pairDraft.entry).port),false);pairField(extra,"tunnelPort","Exit VPN port",pairDraft.exit.equals("awg")?"443":Integer.toString(SingleProtocols.from(pairDraft.exit).port),false);if(PasswordSignIn.supported(pairDraft.entry))fullButton(extra,"VPN user settings",false,this::pairUserSettings);
-            f.addView(text("Server connection",15,INK,true));RadioGroup relay=new RadioGroup(this);f.addView(relay);for(String id:new String[]{"auto","direct","entry-via-exit","exit-via-entry"}){RadioButton option=new RadioButton(this);option.setId(View.generateViewId());option.setTag(id);option.setText(id.equals("auto")?"Automatic · use the reachable server if needed":id.equals("direct")?"Direct only":id.equals("entry-via-exit")?"Manage entry through exit":"Manage exit through entry");relay.addView(option);option.setChecked(id.equals(pairDraft.get("relay","auto")));}relay.setOnCheckedChangeListener((group,id)->pairDraft.put("relay",(String)group.findViewById(id).getTag()));
+        if(isFinishing()||isDestroyed()||!pairDraft.open)return;
+        boolean single=pairDraft.get("mode","double").equals("single");
+        final int step=pairDraft.step,last=single?2:3;
+        LinearLayout f=form();f.addView(text("Step "+(step+1)+" of "+(last+1),13,RED,true));space(f,6);
+        ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(last+1);bar.setProgress(step+1);bar.setProgressTintList(android.content.res.ColorStateList.valueOf(RED));f.addView(bar,new LinearLayout.LayoutParams(-1,dp(6)));space(f,14);
+        if(step==0){
+            f.addView(text("Server access",21,INK,true));space(f,10);setupServerFields(f,"entry",single);
+            if(!single){
+                fullButton(f,"⇅  Swap entry and exit",false,()->{pairDraft.swapServers();pairWizard.dismiss();showPairStep();});
+                setupServerFields(f,"exit",false);
+            }
+        }else if(step<last){
+            boolean entry=step==1;
+            f.addView(text(single?"Choose a protocol":entry?"Entry protocol":"Exit protocol",21,INK,true));
+            f.addView(text(single?"How your device connects to your server.":entry?"How your device connects to the entry server.":"How the entry server connects to the exit server.",14,MUTED,false));space(f,12);pairChoices(f,entry);
+        }else{
+            f.addView(text("Confirm setup",21,INK,true));space(f,8);
+            f.addView(text(SingleProtocols.from(pairDraft.entry).title+(single?"":" → "+SingleProtocols.from(pairDraft.exit).title),17,INK,true));
+            f.addView(text(single?pairDraft.get("entryHost",""):"Entry: "+pairDraft.get("entryHost","")+"\nExit: "+pairDraft.get("exitHost",""),14,MUTED,false));space(f,10);
+            f.addView(text(single?"Rookstride checks this server and installs the selected protocol if it is available. If this VPN is already installed, its connection opens.":"Rookstride checks both servers, reviews existing VPNs before replacing them, then installs and verifies the new route. Ad blocking runs on the exit.",14,MUTED,false));
+            if(!single)fullButton(f,"Swap entry and exit servers",false,()->{pairDraft.swapServers();pairWizard.dismiss();showPairStep();});
+            LinearLayout extra=advanced(f);pairField(extra,"name","VPN name",single?"":"My Double VPN",false);
+            String defaultPort=single&&!pairDraft.entry.equals("ikev2")?"":Integer.toString(SingleProtocols.from(pairDraft.entry).port);
+            pairField(extra,"vpnPort","VPN port",defaultPort,false).setHint("Automatic");
+            if(!single){
+                pairField(extra,"tunnelPort","Exit VPN port",pairDraft.exit.equals("awg")?"443":Integer.toString(SingleProtocols.from(pairDraft.exit).port),false);
+                if(PasswordSignIn.supported(pairDraft.entry))fullButton(extra,"VPN user settings",false,this::pairUserSettings);
+                f.addView(text("Server connection",15,INK,true));RadioGroup relay=new RadioGroup(this);f.addView(relay);for(String id:new String[]{"auto","direct","entry-via-exit","exit-via-entry"}){RadioButton option=new RadioButton(this);option.setId(View.generateViewId());option.setTag(id);option.setText(id.equals("auto")?"Automatic · use the reachable server if needed":id.equals("direct")?"Direct only":id.equals("entry-via-exit")?"Manage entry through exit":"Manage exit through entry");relay.addView(option);option.setChecked(id.equals(pairDraft.get("relay","auto")));}relay.setOnCheckedChangeListener((group,id)->pairDraft.put("relay",(String)group.findViewById(id).getTag()));
+            }
         }
-        ScrollView scroll=scrolling(f);scroll.setVerticalScrollBarEnabled(true);scroll.setScrollbarFadingEnabled(false);AlertDialog d=RookDialogs.builder(this).setTitle("Double VPN").setView(scroll).setNegativeButton("Cancel",(a,w)->pairDraft.clear()).setPositiveButton(step==4?"Install":"Next",null).setNeutralButton(step>0?"Back":null,null).create();pairWizard=d;d.setCanceledOnTouchOutside(false);d.setOnCancelListener(a->pairDraft.clear());d.show();if(step==2||step==3)secure(d);
-        d.getOnBackPressedDispatcher().addCallback(d,new androidx.activity.OnBackPressedCallback(true){public void handleOnBackPressed(){if(step>0){pairDraft.step--;d.dismiss();showPairStep();}else{pairDraft.clear();d.dismiss();}}});if(step>0)d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view->{pairDraft.step--;d.dismiss();showPairStep();});
+        ScrollView scroll=scrolling(f);scroll.setVerticalScrollBarEnabled(true);scroll.setScrollbarFadingEnabled(false);
+        AlertDialog d=RookDialogs.builder(this).setTitle(single?"Single VPN":"Double VPN").setView(scroll).setNegativeButton("Cancel",(a,w)->pairDraft.clear()).setPositiveButton(step==last?(single?"Check and install":"Install"):"Next",null).setNeutralButton(step>0?"Back":null,null).create();
+        pairWizard=d;d.setCanceledOnTouchOutside(false);d.setOnCancelListener(a->pairDraft.clear());d.show();if(step==0)secure(d);
+        Runnable previous=()->{if(step>0)pairDraft.step--;else pairDraft.clear();d.dismiss();if(pairDraft.open)showPairStep();};
+        d.getOnBackPressedDispatcher().addCallback(d,new androidx.activity.OnBackPressedCallback(true){public void handleOnBackPressed(){previous.run();}});
+        if(step>0)d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view->previous.run());
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{try{
-            if(step==2||step==3){String role=step==2?"entry":"exit",host=pairDraft.get(role+"Host","").trim();if(!InputRules.host(host)||!InputRules.username(pairDraft.get(role+"User","root"))||!InputRules.port(Integer.parseInt(pairDraft.get(role+"Port","22"))))throw new IOException("Check the server address and administrator.");if(pairDraft.get(role+"Password","").isEmpty()&&pairDraft.get(role+"Key","").isEmpty())throw new IOException("Enter the administrator password.");if(step==3&&host.equals(pairDraft.get("entryHost","")))throw new IOException("Use two different servers.");}
-            if(step<4){android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);if(d.getCurrentFocus()!=null&&ime!=null)ime.hideSoftInputFromWindow(d.getCurrentFocus().getWindowToken(),0);pairDraft.step++;d.dismiss();showPairStep();return;}
+            if(step==0){
+                validateSetupServer("entry");
+                if(!single){validateSetupServer("exit");if(pairDraft.get("entryHost","").trim().equalsIgnoreCase(pairDraft.get("exitHost","").trim()))throw new IOException("Use two different servers.");}
+            }
+            if(step<last){android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);if(d.getCurrentFocus()!=null&&ime!=null)ime.hideSoftInputFromWindow(d.getCurrentFocus().getWindowToken(),0);pairDraft.step++;d.dismiss();showPairStep();return;}
+            if(single){finishSingleWorkspaceSetup(d);return;}
             Gateway a=pairDraftNode("entry"),b=pairDraftNode("exit");if(PairNodes.same(a,b))throw new IOException("Use two different servers.");a.exit=b;a.set("name",pairDraft.get("name","My Double VPN"));a.set("pairId",PairController.newId());a.set("pairEngine","native-v2");a.set("vpnLogin",pairDraft.get("login","this-phone"));a.vpnPassword=pairDraft.get("password","");a.data.put("rememberVpn",true);a.set("pairEntryProtocol",pairDraft.entry);a.set("pairExitProtocol",pairDraft.exit);a.set("protocol",pairDraft.entry);a.set("accessMode",PasswordSignIn.supported(pairDraft.entry)?pairDraft.get("accessMode","password"):"");b.set("protocol",pairDraft.exit);int vp=Integer.parseInt(pairDraft.get("vpnPort",Integer.toString(SingleProtocols.from(pairDraft.entry).port))),tp=Integer.parseInt(pairDraft.get("tunnelPort",pairDraft.exit.equals("awg")?"443":Integer.toString(SingleProtocols.from(pairDraft.exit).port)));if(!InputRules.port(vp)||!InputRules.port(tp)||!InputRules.vpnPassword(a.vpnPassword)||pairDraft.exit.equals("ikev2")&&tp!=500)throw new IOException("Check the optional ports and VPN user settings.");a.data.put("vpnPort",vp);a.data.put("tunnelPort",tp);a.data.put("pairStatistics",true);a.data.put("pairNeedsPreparation",true);a.set("sshRoute",pairDraft.get("relay","auto"));a.configureRelay();PairController.request(a,"entry");pairDraft.clear();d.dismiss();reviewPairChange(a,false);
         }catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}});
     }
+    private void finishSingleWorkspaceSetup(AlertDialog dialog)throws Exception{
+        SingleProtocols protocol=SingleProtocols.from(pairDraft.entry);
+        Gateway access=pairDraftNode("entry");
+        List<Gateway> owners=ownerRecords();
+        Gateway existingPair=PairNodes.owner(owners,access);
+        if(existingPair!=null){
+            pairDraft.clear();dialog.dismiss();
+            for(Gateway separate:independentConnections(access)){
+                if(protocol.id.equals(separate.get("protocol"))&&separatePairVpn(separate)){openVpn(separate);return;}
+            }
+            openPairServer(existingPair,PairNodes.same(existingPair,access)?existingPair:existingPair.exit);return;
+        }
+        String proposed=pairDraft.get("name","").trim();
+        if(proposed.length()>80)throw new IOException("Use a server name of 1–80 characters.");
+        String setting=pairDraft.get("vpnPort",protocol==SingleProtocols.IKEV2?"500":"").trim();
+        int port=setting.isEmpty()?protocol.port:Integer.parseInt(setting);
+        if(!InputRules.port(port)||protocol==SingleProtocols.IKEV2&&port!=500&&port!=4500)throw new IOException("Check the VPN port.");
+        Gateway node=ServerProtocols.find(owners,access,protocol.id);
+        if(node==null){
+            Gateway known=access;
+            for(Gateway candidate:owners)if(ServerProtocols.sameServer(candidate,access)&&!candidate.get("fingerprint").isEmpty()){known=candidate;break;}
+            node=ServerProtocols.create(known,protocol);gateways.add(node);owners.add(node);
+        }
+        if(node.get("fingerprint").isEmpty()&&!access.get("fingerprint").isEmpty()){
+            node.set("fingerprint",access.get("fingerprint"));node.set("sshKeyType",access.get("sshKeyType"));
+        }
+        node.sshPassword=access.sshPassword;node.privateKey=access.privateKey;
+        node.set("admin",access.get("admin"));
+        ServerAccess.remember(owners,node,access.remember());
+        if(!proposed.isEmpty())ServerProtocols.rename(owners,node,proposed);
+        selected=node;demo=false;pairDraft.clear();dialog.dismiss();
+        if(ServerProtocols.installed(owners,node).contains(protocol.id)){node.set("setupIntent","");save();openVpn(node);return;}
+        if(!setting.isEmpty()||!node.data.has("lastVpnPorts")||!node.data.getJSONObject("lastVpnPorts").has(protocol.id)){
+            node.data.put("vpnPort",port);node.data.put("vpnPortAuto",protocol!=SingleProtocols.IKEV2&&setting.isEmpty());
+        }
+        if(protocol==SingleProtocols.IKEV2)applyPhonePort(node,node.data.optInt("vpnPort",port));
+        node.set("setupIntent","install");save();openScreen("VPN");inspect(node);
+    }
     private Gateway pairDraftNode(String role)throws Exception{
-        Gateway saved=PairNodes.find(gateways,pairDraft.get(role+"Saved",""));String host=pairDraft.get(role+"Host","").trim();int port=Integer.parseInt(pairDraft.get(role+"Port","22"));Gateway node=saved!=null&&saved.get("host").equals(host)&&saved.port()==port?PairNodes.copy(saved):new Gateway();String physical=saved==null?host:physicalName(saved);PairNodes.clearConnection(node);node.exit=null;node.set("serverName",physical);node.set("name",physical);node.set("host",host);node.set("admin",pairDraft.get(role+"User","root"));node.data.put("port",port);node.sshPassword=pairDraft.get(role+"Password","");node.privateKey=pairDraft.get(role+"Key","");node.data.put("remember",Boolean.parseBoolean(pairDraft.get(role+"Remember",Boolean.toString(pairDraft.remember))));node.data.put("saveAccessChosen",true);return node;
+        Gateway saved=PairNodes.find(gateways,pairDraft.get(role+"Saved",""));
+        String host=pairDraft.get(role+"Host","").trim();
+        int port=Integer.parseInt(pairDraft.get(role+"Port","22"));
+        boolean chosen=saved!=null&&!clientOnly(saved)&&!saved.data.optBoolean("adminAccess")&&saved.get("host").equalsIgnoreCase(host)&&saved.port()==port;
+        Gateway node=chosen?PairNodes.copy(saved):new Gateway();
+        String physical=chosen?physicalName(saved):host,user=pairDraft.get(role+"User","root");
+        boolean remember=Boolean.parseBoolean(pairDraft.get(role+"Remember",Boolean.toString(pairDraft.remember)));
+        // A matching saved SSH identity applies to manual entry too. Only the host pin
+        // is public across authority scopes. Tasks, keys and credentials stay separate.
+        for(Gateway root:gateways)for(Gateway candidate:root.isPair()?Arrays.asList(root,root.exit):Collections.singletonList(root)){
+            if(clientOnly(candidate)||candidate.port()!=port||!host.equalsIgnoreCase(candidate.get("host")))continue;
+            String pin=candidate.get("fingerprint");
+            if(!pin.isEmpty()){
+                if(!node.get("fingerprint").isEmpty()&&!pin.equals(node.get("fingerprint")))throw new IOException("Saved SSH identities disagree for this address. Verify its host key before continuing.");
+                node.set("fingerprint",pin);
+                if(!candidate.get("sshKeyType").isEmpty())node.set("sshKeyType",candidate.get("sshKeyType"));
+            }
+            if(pairDraft.get(role+"Remember","").isEmpty()&&!candidate.data.optBoolean("adminAccess")&&user.equals(candidate.get("admin"))&&candidate.data.optBoolean("saveAccessChosen")&&!candidate.remember())remember=false;
+        }
+        PairNodes.clearConnection(node);node.exit=null;node.set("serverName",physical);node.set("name",physical);node.set("host",host);node.set("admin",user);node.data.put("port",port);
+        node.sshPassword=pairDraft.get(role+"Password","");node.privateKey=pairDraft.get(role+"Key","");
+        node.data.put("remember",remember);node.data.put("saveAccessChosen",true);return node;
     }
     private void reviewedNodeSummary(LinearLayout into,Gateway node,String role,JSONObject review){
         space(into,12);into.addView(text(role+" · "+physicalName(node),17,INK,true));into.addView(text(node.get("host"),13,MUTED,false));JSONArray protocols=review.optJSONArray("protocols");ArrayList<String> names=new ArrayList<>();if(protocols!=null)for(int i=0;i<protocols.length();i++)names.add(SingleProtocols.from(protocols.optString(i)).title);into.addView(text(review.optString("kind").equals("fresh")?"No installed Rookstride VPNs to remove":String.join(", ",names)+(review.optBoolean("filtering")?" · ad blocking":""),14,INK,false));
@@ -2691,14 +3394,21 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
             newUserDialog=d;d.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);d.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);d.setCancelable(false);loadingButton(d.getButton(AlertDialog.BUTTON_POSITIVE),RED);createUserAndShare(node,request,user,secret);
         });
     }
+    private JSONObject sharingProfileRequest(Gateway node,String login,String name){
+        if(otherProtocol(node))return json("action","profile","login",login);
+        if(clientOnly(node)||node.data.optBoolean("adminAccess"))return json("action","profile","login",login,"name",name);
+        return json("action","profile","login",login,"name",name,"include_vpn_password",true);
+    }
     private JSONObject userRequest(Ssh ssh,Gateway node,JSONObject request)throws Exception{
         if(otherProtocol(node)){request.put("protocol",node.get("protocol"));try(InputStream bundle=getAssets().open("single_bundle.zip")){return ssh.single(bundle,request);}}
         if(request.optString("action").equals("profile"))request.put("server",vpnAddress(node)).put("port",node.data.optInt("vpnPort",500));
+        if(request.optBoolean("include_vpn_password"))
+            return ssh.ownerIkeProfile(request,()->getAssets().open("gateway_bundle.zip"));
         return ssh.admin(request);
     }
     private void loadCreatedProfile(Ssh ssh,Gateway node)throws Exception{
         JSONObject scoped=newUserShare.scopedObject;
-        JSONObject profile=scoped==null?userRequest(ssh,node,json("action","profile","login",newUserShare.login,"name",newUserShare.login,"server",vpnAddress(node))):AdminAccessController.request(ssh,json("operation","users.profile","object_id",scoped.optString("id"),"parameters",json("login",newUserShare.login)));
+        JSONObject profile=scoped==null?userRequest(ssh,node,sharingProfileRequest(node,newUserShare.login,newUserShare.login)):AdminAccessController.request(ssh,json("operation","users.profile","object_id",scoped.optString("id"),"parameters",json("login",newUserShare.login)));
         profile=PasswordSignIn.withKnownPassword(profile,newUserShare.login,newUserShare.password);
         ConnectionExport.fromResponse(profile);newUserShare.profile=profile;newUserShare.failureCode="";newUserShare.failureDetail="";
         if(scoped==null)try{newUserShare.snapshot=userRequest(ssh,node,json("action","status"));}catch(Exception ignored){/* Sharing remains available if usage/status is temporarily unavailable. */}
@@ -2745,7 +3455,7 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
         },result->{message="";restoreCreatedUserShare();},"");
     }
     private void showCreatedUserShare(){
-        try{ConnectionExport profile=ConnectionExport.fromResponse(newUserShare.profile);String signIn=PasswordSignIn.share(newUserShare.profile,newUserShare.password);LinearLayout f=form();f.addView(text(newUserShare.login+" · "+SingleProtocols.from(profile.protocol).title,16,INK,true));space(f,12);f.addView(text(signIn!=null?(profile.protocol.equals("ikev2")&&newUserShare.profile.optJSONObject("remote")!=null&&newUserShare.profile.optJSONObject("remote").has("cert")?"Share the sign-in details and connection file. This VPN uses a private server certificate, included in the file.":"Share the server address, username and password, or use a profile file."):profile.protocol.equals("ikev2")?"Import this .sswan file in strongSwan, then use the VPN username and password. It includes the server certificate needed to verify this VPN.":"Anyone with this connection can use the VPN. Share it with someone you trust.",14,MUTED,false));
+        try{ConnectionExport profile=namedExport(newUserShare.profile,PairNodes.find(gateways,newUserShare.nodeId),newUserShare.login);String signIn=PasswordSignIn.share(newUserShare.profile,newUserShare.password);LinearLayout f=form();f.addView(text(newUserShare.login+" · "+SingleProtocols.from(profile.protocol).title,16,INK,true));space(f,12);f.addView(text(signIn!=null?(profile.protocol.equals("ikev2")&&newUserShare.profile.optJSONObject("remote")!=null&&newUserShare.profile.optJSONObject("remote").has("cert")?"Share the sign-in details and connection file. This VPN uses a private server certificate, included in the file.":"Share the server address, username and password, or use a profile file."):profile.protocol.equals("ikev2")?"Import this .sswan file in strongSwan, then use the VPN username and password. It includes the server certificate needed to verify this VPN.":"Anyone with this connection can use the VPN. Share it with someone you trust.",14,MUTED,false));
             if(signIn!=null)fullButton(f,"Share sign-in details",true,()->startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,signIn),"Share VPN sign-in")));
             fullButton(f,"Share connection file",signIn==null,()->{try{shareConnectionFile(profile);}catch(Exception e){error(e);}});
             if(signIn!=null)fullButton(f,"Copy sign-in details",false,()->copyConnection(signIn,"VPN sign-in","Sign-in details copied"));
@@ -2780,14 +3490,16 @@ public final class RookstrideActivity extends AppCompatActivity implements VpnSt
     }
     private void closeNewUserDialog(){if(newUserDialog!=null){newUserDialog.dismiss();newUserDialog=null;}}
     private void shareUserAccess(Gateway node,JSONObject user){
-        if(demo){demoNotice();return;}String login=user.optString("login");if(otherProtocol(node))command(node,json("action","profile","login",login),profile->shareProtocolProfile(node,profile),"");else command(node,json("action","profile","login",login,"name",node.get("name")+" · "+user.optString("device")),profile->shareProtocolProfile(node,profile),"");
+        if(demo){demoNotice();return;}
+        String login=user.optString("login");
+        command(node,sharingProfileRequest(node,login,node.get("name")+" · "+user.optString("device")),profile->shareProtocolProfile(node,login,profile),"");
     }
     private void userActions(Gateway node,JSONObject user) {
         String login=user.optString("login");
-        if(otherProtocol(node)){RookDialogs.builder(this).setTitle(login).setItems(new String[]{"Share connection","Use on this phone","Delete account"},(d,w)->{if(w==0)command(node,json("action","profile","login",login),profile->shareProtocolProfile(node,profile),"Connection prepared");else if(w==1)fetchForPhone(node,login);else removeUser(node,user);}).show();return;}
+        if(otherProtocol(node)){RookDialogs.builder(this).setTitle(login).setItems(new String[]{"Share connection","Use on this phone","Delete account"},(d,w)->{if(w==0)command(node,json("action","profile","login",login),profile->shareProtocolProfile(node,login,profile),"Connection prepared");else if(w==1)fetchForPhone(node,login);else removeUser(node,user);}).show();return;}
         RookDialogs.builder(this).setTitle(user.optString("person")+" · "+user.optString("device")).setItems(new String[]{"Share connection",t("Use on this phone"),t("Change password"),t("Revoke this login")},(d,w)->{
             if(demo){demoNotice();return;}
-            if(w==0)command(node,json("action","profile","login",login,"name",node.get("name")+" · "+user.optString("device")),profile->shareProtocolProfile(node,profile),"Connection prepared");
+            if(w==0)command(node,sharingProfileRequest(node,login,node.get("name")+" · "+user.optString("device")),profile->shareProtocolProfile(node,login,profile),"Connection prepared");
             else if(w==1)fetchForPhone(node,login);
             else if(w==2)changePassword(node,user);
             else confirm(t("Revoke ")+login+"?",t("New logins will be denied and current sessions for this login will be disconnected. Other devices sharing it lose access too."),()->command(node,json("action","remove-user","login",login),r->{newUserShare.recent.forget(node.get("id"),node.get("serverInstance"),login);if(!r.optString("warning").isEmpty())RookDialogs.builder(this).setTitle(t("Login revoked")).setMessage(r.optString("warning")).setPositiveButton(t("Close"),null).show();inspect(node);}));

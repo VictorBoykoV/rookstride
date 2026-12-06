@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha7"><img src="https://img.shields.io/badge/prerelease-0.4.0--alpha7-ee3038?style=flat-square" alt="0.4.0-alpha7 prerelease"></a>
+  <a href="https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha14"><img src="https://img.shields.io/badge/prerelease-0.4.0--alpha14-ee3038?style=flat-square" alt="0.4.0-alpha14 prerelease"></a>
   <img src="https://img.shields.io/badge/interface-English-7058d9?style=flat-square" alt="English interface">
   <img src="https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square" alt="Android 8 and later">
   <img src="https://img.shields.io/badge/server-Ubuntu%20LTS-e95420?style=flat-square" alt="Ubuntu LTS">
@@ -36,15 +36,14 @@ See the [device guide](https://rookstride.com/connect) for supported clients and
 profile formats. The website offers a browser demo, a public VPN workspace and
 assistant setup. [Rookstride website](https://rookstride.com) · [VPN workspace](https://web.rookstride.com/) · [Assistant setup](https://rookstride.com/agents)
 
-**Android 0.4.0-alpha7** requires Android 8 or later. ARM64 is the recommended
+**Android 0.4.0-alpha14** requires Android 8 or later. ARM64 is the recommended
 download for most Android phones.
 
-- [Download the signed ARM64 APK (69.6 MB)](https://github.com/VictorBoykoV/rookstride/releases/download/v0.4.0-alpha7/rookstride-0.4.0-alpha7-arm64.apk)
-- [Universal APK for supported 32-bit ARM and x86_64 devices](https://github.com/VictorBoykoV/rookstride/releases/download/v0.4.0-alpha7/rookstride-0.4.0-alpha7-universal.apk)
-- [Release notes, checksums and corresponding source](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha7)
+- [Download the signed ARM64 APK (69.6 MB)](https://github.com/VictorBoykoV/rookstride/releases/download/v0.4.0-alpha14/rookstride-0.4.0-alpha14-arm64.apk)
+- [Universal APK for supported 32-bit ARM and x86_64 devices](https://github.com/VictorBoykoV/rookstride/releases/download/v0.4.0-alpha14/rookstride-0.4.0-alpha14-universal.apk)
+- [Release notes, checksums and corresponding source](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha14)
 
-The signed release upgraded alpha6 in place on an Android 9 emulator and
-reopened an AmneziaWG Double VPN on two test VPSs. See the
+Alpha14 brings the route, account and connection controls together on the VPNs screen. Open Servers to manage a named setup or select its entry or exit. In VPN users, owners can share a supported IKEv2 profile with the selected user’s current VPN password. See the
 [current release test scope](docs/TESTING.md) and
 [Ubuntu compatibility](docs/UBUNTU-COMPATIBILITY.md) for your chosen method.
 
@@ -115,18 +114,17 @@ The Android app connects directly to your servers. Administrator SSH access
 stays separate from the VPN profiles you share.
 
 <p>
-  <img src="brand/screenshots/alpha6/saved-vpn.png" width="230" alt="Saved AmneziaWG 3.1 connection with Connect, VPN users and Logs">
-  <img src="brand/screenshots/alpha6/double-vpn-check.png" width="230" alt="Double VPN preflight checking the saved entry and exit servers">
-  <img src="brand/screenshots/alpha6/ikev2-usage.png" width="230" alt="IKEv2 usage shows monthly totals and live session traffic separately">
+  <img src="brand/screenshots/alpha14/vpn-overview.png" width="225" alt="One connection card with the route, account and Disconnect action">
+  <img src="brand/screenshots/alpha14/servers.png" width="225" alt="Named setups with separate entry and exit server rows">
+  <img src="brand/screenshots/alpha14/exit-confirmation.png" width="225" alt="Double VPN maintenance with Keep new exit and Restore previous exit actions">
 </p>
 
-Screens from the exact signed 0.4.0-alpha6 app on an Android 8 emulator using
-example servers and users. [Screenshot provenance and test scope](docs/TESTING.md)
+The signed alpha14 universal APK is shown with example setups on Android 8 and 9 emulators. [Screenshot provenance and test scope](docs/TESTING.md#android-040-alpha14)
 
 ## Quick start
 
 1. Install the APK from a release whose checksum and signing certificate you have verified. Android may ask you to allow installation from your download app.
-2. From **VPNs**, choose **Set up a VPN** and pick a single server or Double VPN. Select a connection method and use a saved server or enter your VPS details. Root or passwordless sudo is required.
+2. From **VPNs**, tap **Add VPN**, choose the server setup option, then select Single VPN or Double VPN. Select a connection method and use a saved server or enter your VPS details. Root or passwordless sudo is required.
 3. Compare each presented SSH fingerprint with the provider console before approving it. Choose a fresh, eligible VPS for a new installation.
 4. Review the installation plan, create the first VPN login and approve setup. Use the progress shortcut to return to the job while browsing the app.
 5. Open the saved VPN and tap **Connect**, or open **VPN users** to grant access and export a compatible configuration.

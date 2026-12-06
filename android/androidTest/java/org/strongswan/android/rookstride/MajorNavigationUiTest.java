@@ -34,9 +34,61 @@ public class MajorNavigationUiTest {
  @After public void restore()throws Exception{vault.write(previous);pins.write(previousPins);context.getSharedPreferences("rookstride-deployment",0).edit().putString("progress",progress).commit();}
  private Object field(RookstrideActivity a,String name){try{Field f=a.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(a);}catch(Exception e){throw new AssertionError(e);}}
  private void call(RookstrideActivity a,String name,Class<?>[] types,Object...args){try{Method m=a.getClass().getDeclaredMethod(name,types);m.setAccessible(true);m.invoke(a,args);}catch(Exception e){throw new AssertionError(e);}}
+ @Test public void workspacePickerRetainsThePairAndOpensItsExactExit()throws Exception{
+  Gateway first=workspacePair("Home VPN","a"),second=workspacePair("Team VPN","b");
+  vault.write(new ArrayList<>(Arrays.asList(first,second,server)));
+  try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
+   onView(withContentDescription("Servers")).perform(click());
+   onView(withTagValue(is((Object)"workspace-route"))).check(doesNotExist());
+   ScreenshotProof.save(context,"workspace-setup-list");
+   onView(withText("Choose a setup")).check(doesNotExist());
+   onView(allOf(withText("Exit server"),isDescendantOfA(withTagValue(is((Object)("workspace-setup-"+second.get("id"))))))).perform(scrollTo()).check(matches(isDisplayed()));
+   onView(withContentDescription("Manage "+second.exit.get("host"))).perform(scrollTo(),click());
+   screen.recreate();
+   screen.onActivity(a->{assertEquals(second.get("id"),((Gateway)field(a,"selected")).get("id"));assertEquals(second.exit.get("id"),field(a,"pendingServerId"));});
+   androidx.test.espresso.Espresso.pressBack();
+   onView(withContentDescription("Open setup Team VPN")).perform(scrollTo(),click());
+   screen.recreate();
+   onView(withTagValue(is((Object)"workspace-route"))).check(matches(isDisplayed()));
+   onView(withContentDescription("Protocols")).perform(scrollTo(),click());
+   onView(withText(org.hamcrest.Matchers.startsWith("Exit · "))).perform(click());
+   screen.onActivity(a->{assertEquals(second.get("id"),((Gateway)field(a,"selected")).get("id"));assertEquals(second.exit.get("id"),field(a,"pendingServerId"));});
+   androidx.test.espresso.Espresso.pressBack();
+   onView(withContentDescription("Back to Servers")).perform(scrollTo(),click());
+   onView(withContentDescription("Manage North server")).perform(scrollTo(),click());
+   onView(withText("Maintenance")).perform(scrollTo(),click());
+   screen.onActivity(a->assertEquals(server.get("id"),((Gateway)field(a,"selected")).get("id")));
+  }
+ }
+ @Test public void switchedExitAsksForConfirmationAndAReceiptDoesNot()throws Exception{
+  Gateway pair=workspacePair("Team VPN","b");
+  pair.data.put("lifecycleOperation",new JSONObject().put("state","active"));
+  vault.write(new ArrayList<>(Arrays.asList(pair)));
+  try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
+   onView(withContentDescription("Servers")).perform(click());
+   onView(withContentDescription("Open setup Team VPN")).perform(scrollTo(),click());
+   onView(withContentDescription("Maintenance")).perform(scrollTo(),click());
+   onView(withText("Confirm your new exit")).check(matches(isDisplayed()));
+   ScreenshotProof.save(context,"workspace-exit-confirmation");
+   onView(withText("Keep new exit")).perform(scrollTo(),click());
+   onView(withText("Keep the new exit?")).check(matches(isDisplayed()));
+   onView(withText("Cancel")).perform(click());
+   onView(withText("Restore previous exit")).perform(scrollTo(),click());
+   onView(withText("Restore the previous exit?")).check(matches(isDisplayed()));
+   onView(withText("Cancel")).perform(click());
+   screen.onActivity(a->{Gateway saved=(Gateway)field(a,"selected");assertNotNull(saved.data.optJSONObject("lifecycleOperation"));
+    try{saved.data.put("lastLifecycleOperation",saved.data.remove("lifecycleOperation"));}catch(Exception e){throw new AssertionError(e);}
+    call(a,"render",new Class<?>[0]);});
+   onView(withText("Confirm your new exit")).check(doesNotExist());onView(withText("Restore previous exit")).check(doesNotExist());
+  }
+ }
+ private Gateway workspacePair(String name,String suffix)throws Exception{
+  Gateway pair=new Gateway();pair.set("name",name);pair.set("host","entry-"+suffix+".example.net");
+  pair.set("pairEntryProtocol","awg");pair.set("pairExitProtocol","openvpn");pair.exit=new Gateway();pair.exit.set("host","exit-"+suffix+".example.net");return pair;
+ }
  @Test public void homeConnectAndServerUsersAndMaintenanceNeedNoDisclosure()throws Exception{
   try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
-   onView(withContentDescription("Connect AmneziaWG 3.1 on North server")).perform(scrollTo()).check(matches(isCompletelyDisplayed()));
+   onView(withContentDescription(startsWith("Quick Connect AmneziaWG 3.1 on North server."))).perform(scrollTo()).check(matches(isCompletelyDisplayed()));
    screen.onActivity(a->((ScrollView)field(a,"pageScroll")).scrollTo(0,0));ScreenshotProof.save(context,"major-home-direct-actions");onView(withContentDescription("Servers")).perform(click());onView(withContentDescription("Manage North server")).perform(scrollTo(),click());
    onView(withText("Maintenance")).perform(scrollTo()).check(matches(isDisplayed())).check((view,error)->{if(error!=null)throw error;assertEquals("Maintenance label must fit without splitting",1,((android.widget.TextView)view).getLineCount());});onView(withText("VPN users")).perform(scrollTo()).check(matches(isDisplayed()));onView(withText("Add protocol")).perform(scrollTo()).check(matches(isDisplayed()));
    screen.onActivity(a->((ScrollView)field(a,"pageScroll")).scrollTo(0,0));ScreenshotProof.save(context,"major-server-protocol-users");onView(withText("Not installed")).check(doesNotExist());onView(withText("Maintenance")).perform(scrollTo(),click());

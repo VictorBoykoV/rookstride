@@ -37,6 +37,11 @@ public class ConnectionExportTest {
         assertEquals("SamplePass12",shared.getJSONObject("local").getString("shared_secret"));
         assertEquals("fixture-ca",shared.getJSONObject("remote").getString("cert"));
     }
+    @Test public void legacyAwgServerLabelDoesNotBecomeAnOverlongTunnelName()throws Exception{
+        JSONObject legacy=new JSONObject().put("format","awg").put("name","rookstride-west-awg-team.conf").put("content","fixture");
+        assertTrue(ConnectionExport.fromResponse(legacy).documentName().matches("rook-[0-9a-f]{10}\\.conf"));
+    }
+
     @Test public void ikeFilenameIsSafeWithoutChangingAnAcceptedLogin()throws Exception{
         JSONObject response=new JSONObject().put("type","ikev2-eap").put("local",new JSONObject().put("eap_id","mina.reader@example"));
         ConnectionExport shared=ConnectionExport.fromResponse(response);
@@ -48,6 +53,18 @@ public class ConnectionExportTest {
         ConnectionExport export=ConnectionExport.fromStored("b74ab96c-a1db-4f4a-b10c-a784c92c5c21",stored);
         assertTrue(export.name.matches("rook-[0-9a-f]{10}\\.conf"));assertEquals(15,export.name.length()-5);assertEquals(stored.getString("content"),export.content);
         assertFalse(export.content.startsWith("vpn://"));
+    }
+    @Test public void namesIdentifyServerMethodAndUserWithoutChangingCredentials()throws Exception{
+        JSONObject raw=new JSONObject().put("format","openvpn").put("name","rookstride-phone.ovpn").put("content","client\nremote vpn.example.net 443\n");
+        ConnectionExport result=ConnectionExport.fromResponse(raw).forAccount("West / Paris","Mina.Reader@example");
+        assertEquals("rookstride-west-paris-openvpn-mina-reader-example.ovpn",result.documentName());
+        assertEquals(raw.getString("content"),result.content);
+        raw.put("format","awg").put("name","rook-0123456789.conf").put("content","[Interface]\nfixture");
+        result=ConnectionExport.fromResponse(raw).forAccount("West / Paris","Mina");
+        assertTrue(result.documentName().matches("wes-awg-min-[0-9a-f]{3}\\.conf"));
+        assertTrue(ProfileDocumentExport.amneziaName(result.documentName()));
+        assertEquals(result.name,ConnectionExport.fromResponse(result.pending()).name);
+        assertNotEquals(result.name,result.documentName());assertNotEquals(result.documentName(),result.documentName());
     }
     @Test public void unsafeNamesUnknownFormatsAndMismatchedExtensionsAreRejected()throws Exception{
         for(String[] p:new String[][]{{"unknown","rookstride-phone.txt"},{"awg","../../private.conf"},{"awg","rookstride-phone.txt"},{"xray","rookstride-phone.ovpn"}}){

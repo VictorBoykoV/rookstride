@@ -14,11 +14,35 @@ public class ServerAccessTest {
         assertFalse(AdminConnection.explicitRelay(entryAlias,null));assertFalse(AdminConnection.explicitRelay(entryAlias,exit));
     }
     private Gateway node(String protocol)throws Exception{Gateway g=new Gateway();g.set("host","vpn.example.net");g.set("admin","root");g.set("fingerprint","fixture-pin");g.set("protocol",protocol);return g;}
+    @Test public void renewOnlyTheVerifiedAccountAndPreserveItsStorageChoice()throws Exception{
+        Gateway entry=node("awg"),exit=node("xray"),alias=node("openvpn"),changed=node("ikev2"),key=node("awg");
+        entry.set("host","entry.example.test");entry.exit=exit;
+        exit.data.put("remember",true);
+        alias.data.put("remember",false);
+        alias.vpnPassword="fixture-vpn";
+        changed.set("fingerprint","other-pin");
+        key.privateKey="fixture-key";
+        ServerAccess.updateVerifiedPassword(Arrays.asList(entry,alias,changed,key),exit,"fixture-new");
+        assertEquals("fixture-new",exit.persisted().getString("sshPassword"));
+        assertEquals("fixture-new",alias.sshPassword);
+        assertFalse(alias.persisted().has("sshPassword"));
+        assertEquals("fixture-vpn",alias.vpnPassword);
+        for(Gateway unrelated:Arrays.asList(entry,changed,key))assertEquals("",unrelated.sshPassword);
+    }
     @Test public void savedAdministratorAccessIsSharedAcrossProtocolsWithoutVpnPasswords()throws Exception{
         Gateway a=node("awg"),b=node("xray");a.sshPassword="fixture-admin";a.vpnPassword="fixture-vpn";
         ServerAccess.remember(Arrays.asList(a,b),a,true);
         assertEquals(a.sshPassword,b.persisted().getString("sshPassword"));assertEquals("",b.vpnPassword);
         b.sshPassword="";b.set("fingerprint","");assertTrue(ServerAccess.reuse(Arrays.asList(a,b),b));assertTrue(b.remember());assertEquals(a.get("fingerprint"),b.get("fingerprint"));
+    }
+    @Test public void matchingAnInvitationCannotReuseItsAuthorityOrReplaceItsCredentials()throws Exception{
+        Gateway invite=node("awg"),owner=node("awg");invite.data.put("adminAccess",true);invite.privateKey="fictional-restricted-key";
+        invite.data.put("snapshot",new org.json.JSONObject().put("services",new org.json.JSONObject()));
+        List<Gateway> both=Arrays.asList(invite,owner);
+        assertNull(ServerProtocols.find(Collections.singletonList(invite),owner,"awg"));
+        assertTrue(ServerProtocols.installed(both,owner).isEmpty());assertFalse(ServerAccess.reuse(both,owner));
+        owner.sshPassword="fixture-owner";ServerAccess.remember(both,owner,true);
+        assertEquals("fictional-restricted-key",invite.privateKey);assertTrue(invite.sshPassword.isEmpty());
     }
     @Test public void importedOtherAccountsAndChangedPinsCannotBorrowSecrets()throws Exception{
         Gateway source=node("awg");source.sshPassword="fixture-admin";

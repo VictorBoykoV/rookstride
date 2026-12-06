@@ -90,6 +90,37 @@ public class PasswordSignInTest {
   assertNull(PasswordSignIn.share(prepared,null));
   assertFalse(new JSONObject(ConnectionExport.fromResponse(prepared).content).getJSONObject("local").has("shared_secret"));
  }
+ @Test public void currentOwnerProfileWinsOverThePreviouslySavedPhonePassword()throws Exception{
+  JSONObject profile=PasswordSignIn.definition("ikev2","vpn.example.net","reader","old-device-value","");
+  String current="changed on another device!";
+  profile.getJSONObject("local").put("shared_secret",current);
+  PasswordSignIn.checkOwnerIkeProfile(profile,"reader");
+  JSONObject prepared=PasswordSignIn.withKnownPassword(profile,"reader","old-device-value");
+  assertEquals(current,new JSONObject(ConnectionExport.fromResponse(prepared).content).getJSONObject("local").getString("shared_secret"));
+  assertTrue(PasswordSignIn.share(prepared,"old-device-value").contains("Password: "+current));
+  assertFalse(PasswordSignIn.share(prepared,"old-device-value").contains("old-device-value"));
+ }
+ @Test public void ownerAccountExportRejectsAnotherLoginAndMalformedReturnedCredentials()throws Exception{
+  JSONObject profile=PasswordSignIn.definition("ikev2","vpn.example.net","reader","old-device-value","");
+  PasswordSignIn.checkOwnerIkeProfile(profile,"reader"); // Valid legacy profile without password.
+  try{PasswordSignIn.checkOwnerIkeProfile(profile,"different");fail("Mismatched identity");}catch(java.io.IOException expected){}
+  profile.getJSONObject("local").put("shared_secret",123);
+  try{PasswordSignIn.checkOwnerIkeProfile(profile,"reader");fail("Non-string secret");}catch(java.io.IOException expected){}
+  profile.getJSONObject("local").remove("eap_id");
+  try{PasswordSignIn.checkOwnerIkeProfile(profile,"reader");fail("Missing identity");}catch(java.io.IOException expected){}
+ }
+ @Test public void legacyProfileRecheckRequiresTheSameServerAddressPortAndTrust()throws Exception{
+  JSONObject profile=PasswordSignIn.definition("ikev2","vpn.example.net","reader","old-device-value","");
+  JSONObject remote=profile.getJSONObject("remote");remote.put("id","vpn.example.net").put("cert","fixture-pinned-server");
+  JSONObject refreshed=new JSONObject(profile.toString());
+  refreshed.getJSONObject("remote").put("addr","VPN.example.net").remove("port");
+  PasswordSignIn.checkSameIkeEndpoint(profile,refreshed);
+  for(String key:new String[]{"addr","port","id","cert","certreq"}){
+   JSONObject changed=new JSONObject(refreshed.toString());
+   changed.getJSONObject("remote").put(key,key.equals("port")?4500:key.equals("certreq")?true:"other.example.net");
+   try{PasswordSignIn.checkSameIkeEndpoint(profile,changed);fail("Changed "+key);}catch(java.io.IOException expected){}
+  }
+ }
  @Test public void plainOpenVpnUsesAccountMetadataWhileTheFileRemainsNative()throws Exception{
   JSONObject response=new JSONObject().put("format","openvpn").put("name","rookstride-family.ovpn").put("content","client\nauth-user-pass\nremote vpn.example.net 1195\n")
    .put("access_mode","password").put("server","vpn.example.net").put("port",1195).put("login","family.user");

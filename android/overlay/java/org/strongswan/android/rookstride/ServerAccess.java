@@ -12,6 +12,20 @@ public final class ServerAccess {
         return node.remember()||defaultEnabled;
     }
     public static boolean available(Gateway node){return !node.sshPassword.isEmpty()||!node.privateKey.isEmpty();}
+    private static boolean samePinnedPasswordAccount(Gateway target,Gateway source){
+        return target!=null&&!target.data.optBoolean("clientOnly")&&target.privateKey.isEmpty()
+            &&!target.data.optBoolean("adminAccess")&&!source.data.optBoolean("adminAccess")
+            &&!source.get("fingerprint").isEmpty()&&source.get("fingerprint").equals(target.get("fingerprint"))
+            &&source.get("host").equalsIgnoreCase(target.get("host"))&&source.port()==target.port()
+            &&source.get("admin").equals(target.get("admin"));
+    }
+
+    public static void updateVerifiedPassword(List<Gateway> nodes,Gateway account,String password){
+        for(Gateway node:nodes){
+            if(samePinnedPasswordAccount(node,account))node.sshPassword=password;
+            if(node!=null&&samePinnedPasswordAccount(node.exit,account))node.exit.sshPassword=password;
+        }
+    }
     private static boolean sameAccount(Gateway a,Gateway b){
         return ServerProtocols.sameServer(a,b)&&a.get("admin").equals(b.get("admin"));
     }

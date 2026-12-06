@@ -65,9 +65,9 @@ public class SetupUsageFeedbackUiTest {
     }
     @Test public void savedServerChoiceReusesInstalledConnectionAndExcludesImportedAccess()throws Exception{
         try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
-            open(screen,"Setup");onView(withText("Single-server VPN")).perform(scrollTo(),click());onView(withContentDescription("Choose AmneziaWG 3.1")).perform(scrollTo(),click());
-            onView(withText("Use a saved server")).perform(scrollTo(),click());onView(withTagValue(is((Object)("saved-single-server-"+server.get("id"))))).check(matches(isDisplayed()));onView(withText(containsString("shared.example.net"))).check(doesNotExist());
-            onView(withTagValue(is((Object)("saved-single-server-"+server.get("id"))))).perform(click());onView(withText("VPN users")).perform(scrollTo()).check(matches(isDisplayed()));assertFalse(DeploymentService.active());
+            open(screen,"Setup");onView(withText("Single VPN")).perform(scrollTo(),click());
+            onView(withTagValue(is((Object)"entry-choose-saved"))).perform(scrollTo(),click());onView(withTagValue(is((Object)("saved-pair-server-"+server.get("id"))))).check(matches(isDisplayed()));onView(withText(containsString("shared.example.net"))).check(doesNotExist());
+            onView(withTagValue(is((Object)("saved-pair-server-"+server.get("id"))))).perform(click());onView(withText("Next")).perform(click());onView(withText("AmneziaWG 3.1")).perform(scrollTo(),click());onView(withText("Next")).perform(click());onView(withText("Check and install")).perform(click());onView(withText("VPN users")).perform(scrollTo()).check(matches(isDisplayed()));assertFalse(DeploymentService.active());
             ArrayList<Gateway> saved=vault.read();Gateway retained=null;int owned=0;for(Gateway n:saved)if(!n.data.optBoolean("clientOnly")&&n.get("host").equals("vpn.example.net")){owned++;retained=n;}assertEquals(1,owned);assertNotNull(retained);assertEquals("fixture-server-pin",retained.get("fingerprint"));assertEquals("documentation-only",retained.sshPassword);
             ScreenshotProof.save(context,"alpha6-saved-server-installed");
         }
@@ -75,7 +75,7 @@ public class SetupUsageFeedbackUiTest {
     @Test public void savedServerNewProtocolImmediatelyShowsFullCheckAndSurvivesInterruptedRecreation()throws Exception{
         blockSsh();
         try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
-            open(screen,"Setup");onView(withText("Single-server VPN")).perform(scrollTo(),click());onView(withContentDescription("Choose OpenVPN")).perform(scrollTo(),click());onView(withText("Use a saved server")).perform(scrollTo(),click());onView(withTagValue(is((Object)("saved-single-server-"+server.get("id"))))).perform(click());assertTrue(started.await(5,TimeUnit.SECONDS));
+            open(screen,"Setup");onView(withText("Single VPN")).perform(scrollTo(),click());onView(withTagValue(is((Object)"entry-choose-saved"))).perform(scrollTo(),click());onView(withTagValue(is((Object)("saved-pair-server-"+server.get("id"))))).perform(click());onView(withText("Next")).perform(click());onView(withText("OpenVPN")).perform(scrollTo(),click());onView(withText("Next")).perform(click());onView(withText("Check and install")).perform(click());assertTrue(started.await(5,TimeUnit.SECONDS));
             onView(withText("Checking your servers")).check(matches(isDisplayed()));onView(withText("Choose your setup")).check(doesNotExist());onView(withTagValue(is((Object)"setup-server-check"))).check(matches(isDisplayed()));assertFalse(DeploymentService.active());
             ArrayList<Gateway> saved=vault.read();Gateway newProtocol=ServerProtocols.find(saved,saved.get(0),"openvpn");assertNotNull(newProtocol);assertEquals("fixture-server-pin",newProtocol.get("fingerprint"));assertEquals("documentation-only",newProtocol.sshPassword);
             ScreenshotProof.save(context,"alpha6-single-server-check");screen.recreate();onView(withText("Choose your setup")).check(matches(isDisplayed()));assertFalse(DeploymentService.active());

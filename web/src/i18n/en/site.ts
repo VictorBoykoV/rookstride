@@ -1,3 +1,4 @@
+import { androidRelease } from "../../lib/android-release.mjs";
 import { connectionGuide } from "./connect";
 import { formatMessage } from "../format";
 
@@ -302,7 +303,7 @@ export const site = {
     lead: "Install Rookstride to set up a supported gateway and share VPN access with family and friends. Each release lists the servers and connection methods it supports.",
     apkTitle: "Get the Android app",
     apkBody:
-      "The 0.4.0-alpha6 prerelease supports ten connection methods and experimental Double VPN setup.",
+      `Rookstride ${androidRelease.version} for Android 8 and later. Manage ten VPN methods, see both servers in a Double VPN, and share a device profile for a selected user.`,
     apkDownload: "Download ARM64 APK",
     apkGitHub: "Download ARM64 from GitHub",
     apkUniversal: "Universal APK on GitHub",

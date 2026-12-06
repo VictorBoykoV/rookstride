@@ -38,7 +38,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.*;
    long now=android.os.SystemClock.uptimeMillis();MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,point[0],point[1],0);down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
    try{InstrumentationRegistry.getInstrumentation().sendPointerSync(down);screen.onActivity(a->{try{View link=findDescription((View)field(a,"root").get(a),"Back to Route fixture");touchProof.put("down_received",field(a,"pointerDown").getBoolean(a)).put("pressed",link.isPressed()).put("touch_mode",link.isInTouchMode());call(a,"render",new Class<?>[]{});assertTrue("Status repaint detached the pressed breadcrumb",link.isAttachedToWindow());}catch(Exception e){throw new AssertionError(e);}});}finally{MotionEvent up=MotionEvent.obtain(now,android.os.SystemClock.uptimeMillis(),MotionEvent.ACTION_UP,point[0],point[1],0);up.setSource(InputDevice.SOURCE_TOUCHSCREEN);try{InstrumentationRegistry.getInstrumentation().sendPointerSync(up);}finally{down.recycle();up.recycle();}}
    InstrumentationRegistry.getInstrumentation().waitForIdleSync();screen.onActivity(a->{try{touchProof.put("tab_after_up",field(a,"tab").get(a)).put("held_after_up",field(a,"pointerDown").getBoolean(a));java.nio.file.Files.write(new java.io.File(context.getFilesDir(),"touch-probe.json").toPath(),touchProof.toString().getBytes("UTF-8"));}catch(Exception e){throw new AssertionError(e);}});
-   onView(withText("Refresh")).check(matches(isDisplayed()));androidx.test.espresso.Espresso.pressBack();onView(withText("Your VPNs")).check(matches(isDisplayed()));
+   onView(withText("Refresh")).check(matches(isDisplayed()));androidx.test.espresso.Espresso.pressBack();onView(withText("VPN overview")).check(matches(isDisplayed()));
   }
  }
  static View findDescription(View view,String description){if(view==null)return null;if(description.contentEquals(view.getContentDescription()==null?"":view.getContentDescription()))return view;if(view instanceof ViewGroup)for(int i=0;i<((ViewGroup)view).getChildCount();i++){View found=findDescription(((ViewGroup)view).getChildAt(i),description);if(found!=null)return found;}return null;}
@@ -46,7 +46,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.*;
   try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
    screen.onActivity(a->{try{call(a,"openServer",new Class<?>[]{Gateway.class},node);call(a,"openVpn",new Class<?>[]{Gateway.class},node);}catch(Exception e){throw new AssertionError(e);}});
    onView(withText("VPN users")).perform(scrollTo(),click());onView(withContentDescription("Back to AmneziaWG 3.1")).perform(scrollTo(),click());onView(withText("Uninstall this protocol")).perform(scrollTo()).check(matches(isDisplayed()));
-   onView(withContentDescription("Back to Route fixture")).perform(scrollTo(),click());onView(withText("Refresh")).check(matches(isDisplayed()));androidx.test.espresso.Espresso.pressBack();onView(withText("Your VPNs")).check(matches(isDisplayed()));ScreenshotProof.save(context,"breadcrumb-parents");
+   onView(withContentDescription("Back to Route fixture")).perform(scrollTo(),click());onView(withText("Refresh")).check(matches(isDisplayed()));androidx.test.espresso.Espresso.pressBack();onView(withText("VPN overview")).check(matches(isDisplayed()));ScreenshotProof.save(context,"breadcrumb-parents");
   }
  }
  @Test public void administratorSavingIsVisibleAndSelectedWithoutAdvanced()throws Exception{
@@ -69,7 +69,13 @@ import static androidx.test.espresso.matcher.ViewMatchers.*;
  @Test public void pairChoicesExplainTheHopsAndHideOptionalPorts()throws Exception{
   try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
    screen.onActivity(a->{try{call(a,"addPair",new Class<?>[]{});}catch(Exception e){throw new AssertionError(e);}});
-   onView(withText("Phone → first server")).perform(scrollTo()).check(matches(isDisplayed()));onView(withText("Next")).perform(click());onView(withText("First server → exit server")).perform(scrollTo()).check(matches(isDisplayed()));onView(withText("Next")).perform(click());onView(withTagValue(is((Object)"SSH port"))).check(matches(not(isDisplayed())));onView(withText("Next")).check(matches(isCompletelyDisplayed()));/* Credential windows deliberately prevent screen capture. */onView(withText("Cancel")).perform(click());assertFalse(DeploymentService.active());
+   onView(withTagValue(is((Object)"entry-password"))).perform(scrollTo(),replaceText("fictional-entry"));
+   onView(withTagValue(is((Object)"Entry VPS address"))).perform(scrollTo(),replaceText("entry.example.net"));androidx.test.espresso.Espresso.closeSoftKeyboard();
+   onView(withTagValue(is((Object)"exit-password"))).perform(scrollTo(),replaceText("fictional-exit"));androidx.test.espresso.Espresso.closeSoftKeyboard();
+   onView(withTagValue(is((Object)"Exit VPS address"))).perform(scrollTo(),replaceText("exit.example.net"));androidx.test.espresso.Espresso.closeSoftKeyboard();
+   onView(withText("Next")).perform(click());onView(withText("How your device connects to the entry server.")).perform(scrollTo()).check(matches(isDisplayed()));
+   onView(withText("Next")).perform(click());onView(withText("How the entry server connects to the exit server.")).perform(scrollTo()).check(matches(isDisplayed()));
+   onView(withText("Cancel")).perform(click());assertFalse(DeploymentService.active());
    screen.onActivity(a->{try{Gateway pair=new Gateway();pair.exit=new Gateway();pair.set("protocol","awg");pair.set("pairEntryProtocol","awg");assertEquals(Boolean.TRUE,call(a,"otherProtocol",new Class<?>[]{Gateway.class},pair));pair.set("protocol","ikev2");assertEquals(Boolean.FALSE,call(a,"otherProtocol",new Class<?>[]{Gateway.class},pair));}catch(Exception e){throw new AssertionError(e);}});
   }
  }

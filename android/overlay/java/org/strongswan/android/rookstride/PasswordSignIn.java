@@ -58,6 +58,27 @@ public final class PasswordSignIn {
         }
         JSONObject payload=passwordPayload(profile);return payload==null?"":payload.optString("login");
     }
+    /** A profile read for sharing must return the actual selected account, even on an old helper. */
+    public static void checkOwnerIkeProfile(JSONObject profile,String selectedLogin)throws Exception{
+        JSONObject local=profile.optJSONObject("local"),remote=profile.optJSONObject("remote");
+        if(!"ikev2-eap".equals(profile.optString("type"))||!InputRules.username(selectedLogin)
+                ||local==null||!selectedLogin.equals(local.opt("eap_id"))||remote==null
+                ||!InputRules.host(remote.optString("addr"))||!InputRules.port(remote.optInt("port",500)))
+            throw new IOException("The server returned a different or incomplete VPN profile. Reload the selected account.");
+        if(local.has("shared_secret")&&(!(local.opt("shared_secret") instanceof String)
+                ||!InputRules.vpnPassword(local.getString("shared_secret"))))
+            throw new IOException("The VPN password returned for this account could not be included.");
+    }
+    /** A fresh UUID is normal; a changed endpoint or certificate means this is another read. */
+    public static void checkSameIkeEndpoint(JSONObject original,JSONObject refreshed)throws Exception{
+        JSONObject before=original.getJSONObject("remote"),after=refreshed.getJSONObject("remote");
+        if(!before.getString("addr").equalsIgnoreCase(after.getString("addr"))
+                ||before.optInt("port",500)!=after.optInt("port",500)
+                ||!before.optString("id").equals(after.optString("id"))
+                ||!before.optString("cert").equals(after.optString("cert"))
+                ||before.optBoolean("certreq",true)!=after.optBoolean("certreq",true))
+            throw new IOException("The VPN server identity changed while preparing this profile. Refresh the server before sharing.");
+    }
     /** A chosen/re-entered VPN secret is attached only to the account explicitly selected by the UI. */
     public static JSONObject withKnownPassword(JSONObject profile,String expectedLogin,String password)throws Exception{
         JSONObject result=new JSONObject(profile.toString());
@@ -65,7 +86,11 @@ public final class PasswordSignIn {
         if(!passwordBased(profile))return result;
         if(!InputRules.username(expectedLogin)||!expectedLogin.equals(login(profile)))throw new IOException("The connection belongs to a different VPN user. Reload that user's connection before sharing.");
         if(!InputRules.vpnPassword(password))throw new IOException("Enter the existing VPN password, up to 127 UTF-8 bytes");
-        if(protocol(profile).equals("ikev2"))result.getJSONObject("local").put("shared_secret",password);
+        if(protocol(profile).equals("ikev2")){
+            JSONObject local=result.getJSONObject("local");
+            // A fresh profile can contain a newer password than this phone remembers.
+            if(!local.has("shared_secret"))local.put("shared_secret",password);
+        }
         else{
             JSONObject payload=passwordPayload(result);
             if(!payload.optString("access_mode").equals("password"))return result;

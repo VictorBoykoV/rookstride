@@ -5,6 +5,14 @@ public final class PairSsh implements AutoCloseable {
  public final Ssh entry,exit;
  private PairSsh(Ssh a,Ssh b){entry=a;exit=b;a.artifactPeer=b;b.artifactPeer=a;}
  private static Ssh open(Gateway node)throws Exception{try{return new Ssh(node);}catch(Ssh.HostTrust e){throw new PairController.TrustNeeded(e.node==null?node:e.node,e);}}
+ /** The retiring node must never be an SSH destination or relay here. */
+ static PairSsh replacement(Gateway retained,Gateway candidate,boolean replacingEntry,PairController.Progress progress)throws Exception{
+  Ssh survivor=connectNode(retained,null,progress);
+  try{
+   Ssh incoming=connectNode(candidate,retained,progress);
+   return replacingEntry?new PairSsh(incoming,survivor):new PairSsh(survivor,incoming);
+  }catch(Exception e){survivor.close();throw e;}
+ }
  private static final class Attempt{Ssh ssh;Exception error;}
  private static Attempt attempt(Gateway node,java.util.concurrent.atomic.AtomicBoolean abandoned,java.util.concurrent.atomic.AtomicReferenceArray<Ssh> opened,int index){Attempt result=new Attempt();try{result.ssh=open(node);opened.set(index,result.ssh);if(abandoned.get()){result.ssh.close();result.ssh=null;}}catch(Exception e){result.error=e;}return result;}
  public static PairSsh connect(Gateway pair,PairController.Progress progress)throws Exception{

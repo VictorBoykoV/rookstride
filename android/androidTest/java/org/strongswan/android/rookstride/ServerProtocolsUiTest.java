@@ -163,7 +163,7 @@ public class ServerProtocolsUiTest {
     }
     @Test public void protocolInformationDoesNotStartInstallation()throws Exception{
         try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
-            onView(withText("Add VPN")).perform(click());onView(withText("Set up a VPN")).perform(scrollTo(),click());onView(withText("Single-server VPN")).perform(scrollTo(),click());
+            onView(withText("Add VPN")).perform(click());onView(withText("Set up a VPN")).perform(scrollTo(),click());onView(withText("Single VPN")).perform(scrollTo(),click());onView(withTagValue(org.hamcrest.Matchers.is((Object)"Server address"))).perform(scrollTo(),replaceText("vpn.example.net"));onView(withTagValue(org.hamcrest.Matchers.is((Object)"entry-password"))).perform(scrollTo(),replaceText("fictional-password"));androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Next")).perform(click());
             onView(withContentDescription("Details about VLESS · REALITY (TCP)")).perform(scrollTo(),click());onView(withText("Close")).check(matches(isCompletelyDisplayed())).perform(click());
             assertFalse(DeploymentService.active());onView(allOf(withText("Choose a protocol"),not(isDescendantOfA(withTagValue(is((Object)"context-navigation")))))).perform(scrollTo()).check(matches(isDisplayed()));ScreenshotProof.save(context,"protocol-information-cards");
         }

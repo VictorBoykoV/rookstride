@@ -66,7 +66,7 @@ public final class UserSharingJourneyIntegrationTest {
  private String saveInDocumentsUi(String expectedName)throws Exception {
   waitFor(By.pkg("com.android.documentsui"),15000);downloads();
   UiObject2 name=waitFor(By.clazz(EditText.class).enabled(true),10000);String filename=name.getText();
-  if(expectedName.endsWith(".conf"))assertTrue("AWG suggested filename must stay portable",filename.matches("rook-[a-f0-9]{10}\\.conf"));else assertEquals("Unexpected exported connection name",expectedName,filename);
+  if(expectedName.endsWith(".conf"))assertTrue("AWG suggested filename must stay portable",ProfileDocumentExport.amneziaName(filename)&&filename.contains("-awg-"));else assertEquals("Unexpected exported connection name",expectedName,filename);
   submitDocumentSave(filename);
   waitFor(By.text("File saved"),15000);onView(withText("Done")).perform(click());
   // File-saved confirmation closes first; the underlying creation/share sheet is still useful.
@@ -192,7 +192,7 @@ public final class UserSharingJourneyIntegrationTest {
    androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Create user")).perform(click());
    if(passwordBased&&InputRules.weakVpnPassword(secret)){waitFor(By.text("Use anyway"),10000).click();}
    phase(f,"awaiting the server-created connection");waitFor(By.text("Share connection"),90000);
-   JSONObject response=pendingResponse(screen);ConnectionExport expected=ConnectionExport.fromResponse(response);assertEquals(protocol,expected.protocol);
+   JSONObject response=pendingResponse(screen);ConnectionExport expected=ConnectionExport.fromResponse(response).forAccount(ServerProtocols.name(owner),login);assertEquals(protocol,expected.protocol);
    if(passwordBased){onView(withText("Copy sign-in details")).perform(scrollTo(),click());String details=clipboard(f.context);assertTrue("Readable sharing must name the account",details.contains("Username: "+login));assertTrue("Readable sharing omitted the chosen password",details.contains("Password: "+secret));assertTrue(details.contains("Server: "));assertFalse("Server administrator credentials leaked into user sharing",details.contains(owner.sshPassword));result.put("readable_chosen_credentials",true);}
    else{onView(withText("Copy configuration")).perform(scrollTo(),click());assertEquals("Configuration copy changed backend bytes",expected.content,clipboard(f.context));result.put("exact_native_configuration_copy",true);}
    result.put("created_response_sha256",PrivateAdministrationFixture.hash(expected.content));phase(f,"saving through Android Documents UI");onView(withText("Save connection file")).perform(scrollTo(),click());String savedFilename=saveInDocumentsUi(expected.name);result.put("documents_ui_saved",true);

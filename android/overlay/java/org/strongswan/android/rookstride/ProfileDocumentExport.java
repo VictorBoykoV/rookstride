@@ -38,7 +38,7 @@ public final class ProfileDocumentExport {
         String filename=name(resolver,uri);
         if(!export.protocol.equals("awg")||amneziaName(filename))return new Result(uri,filename,true);
         try{
-            Uri renamed=DocumentsContract.renameDocument(resolver,uri,ConnectionExport.freshAmneziaName());
+            Uri renamed=DocumentsContract.renameDocument(resolver,uri,export.documentName());
             if(renamed!=null&&"content".equals(renamed.getScheme())&&java.util.Objects.equals(uri.getAuthority(),renamed.getAuthority())){
                 uri=renamed;filename=name(resolver,uri);
             }

@@ -1,6 +1,6 @@
 # Build Rookstride
 
-Use the [v0.4.0-alpha7 tag and corresponding source](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha7)
+Use the [v0.4.0-alpha14 tag and corresponding source](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha14)
 to reproduce the published Android prerelease. The default branch also carries
 web app and documentation updates. See [web app setup](../web/README.md) for
 the separate Node.js build.

@@ -28,6 +28,9 @@ public final class ServerProtocols {
     }
     public static boolean sameServer(Gateway a,Gateway b){
         if(a==null||b==null||a.isPair()||b.isPair()||a.data.optBoolean("clientOnly")||b.data.optBoolean("clientOnly"))return false;
+        // A delegated grant at the same endpoint has its own authority and inventory.
+        if(a.data.optBoolean("adminAccess")||b.data.optBoolean("adminAccess"))
+            return a.data.optBoolean("adminAccess")&&b.data.optBoolean("adminAccess")&&a.get("id").equals(b.get("id"));
         String ap=a.get("fingerprint"),bp=b.get("fingerprint");
         if(!ap.isEmpty()&&!bp.isEmpty()&&!ap.equals(bp))return false;
         if(!a.get("machine").isEmpty()&&a.get("machine").equals(b.get("machine"))&&!ap.isEmpty()&&ap.equals(bp))return true;

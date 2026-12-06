@@ -135,9 +135,59 @@ public final class PresentationFollowupUiTest {
                 assertEquals(1,descendants(card).stream().filter(v->v instanceof Button).count());
                 TextView title=card.findViewWithTag("quick-protocol-name"),address=card.findViewWithTag("quick-server-address");
                 assertEquals(SingleProtocols.XHTTP.title,title.getText().toString());assertEquals(server.get("host"),address.getText().toString());wholeText(title);wholeText(address);
+                TextView setupName=card.findViewWithTag("quick-setup-name");
+                assertEquals("North station",setupName.getText().toString());
+                assertSame("Setup and protocol should share the same card",card,setupName.getParent());
+                assertSame(card,title.getParent());
+                assertEquals(0,countText(card,"Connection"));
+                TextView kind=card.findViewWithTag("quick-connection-kind");
+                assertEquals("Favorite",kind.getText().toString());
+                assertNotNull(kind.getCompoundDrawablesRelative()[0]);
                 Button action=card.findViewWithTag("quick-connection-control");assertEquals("Disconnect",action.getText().toString());assertEquals(1,action.getLineCount());
                 ImageView rook=card.findViewWithTag("quick-rook");assertTrue("Rook should not displace the task",rook.getHeight()<=Math.round(48*context.getResources().getDisplayMetrics().density));
             });ScreenshotProof.save(context,"presentation-neutral-quick-card");
+        }
+    }
+
+    @Test public void workspacePagerHoldsItsPlaceAndIntakeKeepsEveryAccessRoute()throws Exception{
+        awg.set("vpnLogin","administration-team-travelling");
+        imported.data.put("favorite",true);
+        vault.write(new ArrayList<>(Arrays.asList(server,awg,xhttp,imported)));
+        state(awg,"connected");
+        try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
+            org.hamcrest.Matcher<View> currentCard=withTagValue(is((Object)("quick-card-"+awg.get("id"))));
+            org.hamcrest.Matcher<View> countInCard=allOf(withTagValue(is((Object)"quick-page-count")),isDescendantOfA(currentCard));
+            onView(countInCard).perform(scrollTo()).check(matches(withText("1 / 3")));
+            int[] original=new int[2];
+            onView(countInCard).check((view,failure)->{if(failure!=null)throw failure;view.getLocationOnScreen(original);wholeText((TextView)view);});
+            for(String status:new String[]{"stopping","disconnected","connecting","connected"}){
+                screen.onActivity(a->{state(awg,status);a.stateChanged();});idle();
+                onView(countInCard).check((view,failure)->{
+                    if(failure!=null)throw failure;
+                    int[] current=new int[2];view.getLocationOnScreen(current);
+                    assertArrayEquals("The page counter moved when the account state changed",original,current);
+                    assertEquals(1,((TextView)view).getLineCount());
+                });
+            }
+            onView(allOf(withContentDescription("Next quick connection"),isDescendantOfA(currentCard))).perform(scrollTo(),click());
+            onView(allOf(withText("2 / 3"),isDisplayed())).check(matches(isDisplayed()));
+            onView(allOf(withContentDescription("Previous quick connection"),isDisplayed())).perform(click());
+            onView(countInCard).check(matches(isDisplayed()));
+            onView(withText("My servers")).check(doesNotExist());
+            onView(withText("Add VPN")).perform(scrollTo()).check((view,failure)->{
+                if(failure!=null)throw failure;
+                Button add=(Button)view;
+                int icon=add.getCompoundDrawablesRelative()[0].getBounds().width();
+                float content=icon+add.getCompoundDrawablePadding()+android.text.Layout.getDesiredWidth(add.getText(),add.getPaint());
+                assertEquals("Center the icon and label as one unit",add.getWidth()/2f,add.getPaddingStart()+content/2f,2f);
+                assertTrue("The whole outlined row must be tappable",add.hasOnClickListeners());
+            }).perform(click());
+            for(String choice:new String[]{"I received a VPN file","I have a server (VPS)","I have an owner access file","Manage a server","Accept administrator invitation"})
+                onView(withText(choice)).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("I have a server (VPS)")).perform(scrollTo(),click());
+            onView(withText("Double VPN")).perform(scrollTo()).check(matches(isDisplayed()));
+            androidx.test.espresso.Espresso.pressBack();onView(withText("I received a VPN file")).perform(scrollTo(),click());
+            onView(withText("Rookstride connection collection")).perform(scrollTo()).check(matches(isDisplayed()));
         }
     }
 
@@ -205,7 +255,7 @@ public final class PresentationFollowupUiTest {
         java.io.File ciphertext=new java.io.File(new java.io.File(context.getNoBackupFilesDir(),"vpn-profiles"),imported.get("id")+".enc");byte[] originalCiphertext=java.nio.file.Files.readAllBytes(ciphertext.toPath());vault.write(new ArrayList<>(Arrays.asList(server,awg,xhttp,imported)));context.getSharedPreferences("rookstride-ui",0).edit().putString("lastConnectedId",imported.get("id")).commit();
         try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
             long end=android.os.SystemClock.elapsedRealtime()+10000;Gateway saved=null;while(android.os.SystemClock.elapsedRealtime()<end){for(Gateway node:vault.read())if(node.get("id").equals(imported.get("id")))saved=node;if(saved!=null&&saved.get("host").equals("vpn.example.invalid"))break;Thread.sleep(100);}assertNotNull(saved);assertEquals("vpn.example.invalid",saved.get("host"));assertEquals(1194,saved.data.getInt("vpnPort"));assertEquals("1",saved.get("vpnLogin"));assertEquals("chosen secret",saved.vpnPassword);assertTrue(saved.data.optBoolean("clientOnly"));assertFalse(saved.data.optBoolean("adminAccess"));idle();
-            onView(allOf(withTagValue(is((Object)"quick-server-address")),isDisplayed())).check(matches(withText("vpn.example.invalid")));screen.onActivity(activity->{View quick=tagged(activity,"quick-card-"+imported.get("id"));assertEquals(1,countText(quick,SingleProtocols.OPENVPN.title));assertEquals(1,countText(quick,"VPN user 1"));assertEquals(0,countText(quick,"Imported connection"));assertFalse((Boolean)field(activity,"busy"));});
+            onView(allOf(withTagValue(is((Object)"quick-server-address")),isDisplayed())).check(matches(withText("vpn.example.invalid")));screen.onActivity(activity->{View quick=tagged(activity,"quick-card-"+imported.get("id"));assertEquals(1,countText(quick,SingleProtocols.OPENVPN.title));assertEquals(1,countText(quick,"Account · 1"));assertEquals(0,countText(quick,"Imported connection"));assertFalse((Boolean)field(activity,"busy"));});
             screen.recreate();idle();onView(allOf(withTagValue(is((Object)"quick-server-address")),isDisplayed())).check(matches(withText("vpn.example.invalid")));assertArrayEquals("Reading display metadata rewrote encrypted VPN access",originalCiphertext,java.nio.file.Files.readAllBytes(ciphertext.toPath()));assertEquals(wrapped,profiles.read(imported.get("id")).getString("content"));assertFalse(DeploymentService.active());ScreenshotProof.save(context,"presentation-imported-quick-metadata");
         }finally{profiles.remove(imported.get("id"));}
     }
@@ -325,9 +375,9 @@ public final class PresentationFollowupUiTest {
 
     @Test public void suggestionsExplainTheirReasonWithoutHidingTheDefaultOrOtherChoices()throws Exception{
         try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
-            screen.onActivity(activity->call(activity,"addPair",new Class<?>[]{}));
+            screen.onActivity(activity->{call(activity,"newPairDraft",new Class<?>[]{});PairSetupState draft=(PairSetupState)field(activity,"pairDraft");draft.step=1;call(activity,"showPairStep",new Class<?>[]{});});
             onView(withText(SingleProtocols.AWG.title)).check(matches(isChecked()));
-            onView(allOf(withText("Suggested start"),isDescendantOfA(withTagValue(is((Object)"pair-choice-awg"))))).check(matches(isDisplayed()));
+            onView(allOf(withText("Recommended"),isDescendantOfA(withTagValue(is((Object)"pair-choice-awg"))))).check(matches(isDisplayed()));
             onView(allOf(withText("Details"),isDescendantOfA(withTagValue(is((Object)"pair-choice-awg"))))).perform(scrollTo(),click());
             onView(withSubstring("Why suggested:")).perform(readEveryLineNaturally());onView(withText("Close")).perform(click());
             onView(withText(SingleProtocols.AWG.title)).check(matches(isChecked()));

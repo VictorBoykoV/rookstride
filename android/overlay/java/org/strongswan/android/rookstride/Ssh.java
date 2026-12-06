@@ -12,6 +12,7 @@ import java.util.UUID;
 public final class Ssh implements AutoCloseable {
     // Authentication can succeed before a small VPS schedules its first channel.
     private static final int CHANNEL_OPEN_TIMEOUT_MS=30_000;
+    private static final int MAX_DIAGNOSTIC_BYTES=4096;
     private static final java.util.concurrent.ScheduledThreadPoolExecutor ARTIFACT_TIMEOUT=new java.util.concurrent.ScheduledThreadPoolExecutor(1,r->{Thread t=new Thread(r,"rookstride-public-transfer");t.setDaemon(true);return t;});
     static {ARTIFACT_TIMEOUT.setRemoveOnCancelPolicy(true);}
     private static java.util.concurrent.ScheduledFuture<?> artifactTimeout(Channel channel){return ARTIFACT_TIMEOUT.schedule(()->channel.disconnect(),180,java.util.concurrent.TimeUnit.SECONDS);}
@@ -40,6 +41,59 @@ public final class Ssh implements AutoCloseable {
     public static final class HandshakeFailure extends IOException {
         public HandshakeFailure(Throwable cause){super("SSH could not complete its secure connection. If another VPN is active, it must allow access to this server. Check Android’s VPN and lockdown settings.",cause);}
     }
+    static class CommandRejected extends IOException {
+        private final String detail;
+
+        private CommandRejected(String detail,String context){
+            super(context+detail);
+            this.detail=detail;
+        }
+
+        static CommandRejected fromStderr(String stderr){
+            return fromStderr(stderr,null);
+        }
+        static CommandRejected fromStderr(String stderr,Gateway node){
+            for(String raw:stderr.split("\\n")){
+                String line=raw.trim();
+                if(passwordExpiryNotice(line)||line.equals("Password change required but no TTY available."))
+                    return new PasswordExpired(node,"");
+                if(line.equals("Owner SSH or passwordless sudo is required")||
+                   line.equals("Root or passwordless sudo is required")||
+                   (line.startsWith("sudo: ")&&(line.equals("sudo: a password is required")||
+                    line.startsWith("sudo: a terminal is required")||line.contains("not allowed to execute")||
+                    line.endsWith("not in the sudoers file."))))
+                    return new CommandRejected("The SSH account needs root or passwordless sudo for this action.","");
+                if(line.equals("python3: not found")||line.endsWith(": python3: not found")||
+                   line.equals("python3: command not found")||line.endsWith(": python3: command not found"))
+                    return new CommandRejected("Python 3 could not be found on this server.","");
+                if(line.startsWith("ModuleNotFoundError:"))
+                    return new CommandRejected("The server could not load a component needed by the Rookstride helper.","");
+            }
+            return new CommandRejected("The server command failed before returning a result.","");
+        }
+
+        CommandRejected at(String context){
+            return new CommandRejected(detail,context+". ");
+        }
+    }
+    public static final class PasswordExpired extends CommandRejected {
+        private final Gateway node;
+        private PasswordExpired(Gateway node,String context){
+            super("The SSH password has expired. Change it before continuing.",context);
+            this.node=node;
+        }
+        @Override CommandRejected at(String context){return new PasswordExpired(node,context+". ");}
+        public Gateway account(){return node;}
+        public boolean canRenew(){
+            return node!=null&&!node.get("fingerprint").isEmpty()&&node.privateKey.isEmpty()
+                &&terminalPassword(node.sshPassword);
+        }
+    }
+    public static final class RenewalUnverified extends IOException {
+        private RenewalUnverified(){
+            super("Rookstride could not verify the new password. Keep it until you check which password works in your provider console.");
+        }
+    }
     public static final class Unreachable extends IOException {
         public final String targetHost,relayHost;
         public final boolean relayAuthenticated;
@@ -56,7 +110,9 @@ public final class Ssh implements AutoCloseable {
     }
     private final Session session;
     private final Ssh relay;
+    private final Gateway node;
     public Ssh(Gateway node) throws Exception {
+        this.node=node;
         JSch client=new JSch();
         final Throwable[] authenticationTransportFailure={null};
         // JSch logs then discards generic I/O exceptions inside user authentication,
@@ -109,8 +165,16 @@ public final class Ssh implements AutoCloseable {
     public String execute(String command,String input) throws Exception {
         ChannelExec channel=(ChannelExec)session.openChannel("exec");
         channel.setCommand(command);
-        // Responses contain structured errors; never retain unbounded remote stderr.
-        channel.setErrStream(new OutputStream() { public void write(int b) {} public void write(byte[] b,int off,int len) {} });
+        // Classify a limited prefix of stderr without keeping raw diagnostics in the exception.
+        ByteArrayOutputStream diagnostic=new ByteArrayOutputStream();
+        channel.setErrStream(new OutputStream() {
+            public void write(int b) {
+                if(diagnostic.size()<MAX_DIAGNOSTIC_BYTES)diagnostic.write(b);
+            }
+            public void write(byte[] bytes,int offset,int length) {
+                diagnostic.write(bytes,offset,Math.min(length,MAX_DIAGNOSTIC_BYTES-diagnostic.size()));
+            }
+        });
         InputStream output=channel.getInputStream(); OutputStream stdin=channel.getOutputStream();
         ByteArrayOutputStream result=new ByteArrayOutputStream();
         try {
@@ -129,19 +193,174 @@ public final class Ssh implements AutoCloseable {
                 Thread.sleep(25);
             }
             String text=result.toString("UTF-8").trim();
-            if(channel.getExitStatus()!=0 && !text.startsWith("{")) throw new IOException("The server could not run this command. Check root or passwordless sudo access and gateway enrollment.");
+            if(channel.getExitStatus()!=0 && !text.startsWith("{")) throw CommandRejected.fromStderr(diagnostic.toString("UTF-8"),node);
             return text;
         } finally { channel.disconnect(); }
+    }
+    private static boolean passwordExpiryNotice(String line){
+        return line.equals("WARNING: Your password has expired.")||
+            line.equals("You are required to change your password immediately (administrator enforced).");
+    }
+
+    private static boolean terminalPassword(String password){return password!=null&&password.matches("[ -~]{1,127}");}
+    public static boolean validRenewalPassword(String password){return terminalPassword(password)&&password.length()>=12;}
+
+    public static void renewPassword(PasswordExpired expired,String replacement)throws Exception{
+        if(!expired.canRenew()||!validRenewalPassword(replacement)||replacement.equals(expired.node.sshPassword))
+            throw new IOException("Use a different SSH password with at least 12 printable ASCII characters.");
+        Gateway account=PairNodes.copy(expired.node);
+        String oldPassword=account.sshPassword;
+        try(Ssh ssh=new Ssh(account)){
+            try{
+                ssh.execute("id -u",null);
+                throw new IOException("The server no longer requires a password change.");
+            }catch(PasswordExpired required){
+                // Open a fresh authenticated session for the forced terminal dialogue.
+            }
+        }
+        boolean mayHaveChanged;
+        try(Ssh ssh=new Ssh(account)){
+            mayHaveChanged=ssh.forcedPasswordChange(oldPassword,replacement);
+        }
+        if(!mayHaveChanged)throw new IOException("This server did not offer a supported password change. Use your provider console.");
+        account.sshPassword=replacement;
+        try(Ssh ssh=new Ssh(account)){
+            if(!ssh.execute("id -u",null).trim().matches("[0-9]+"))throw new RenewalUnverified();
+        }catch(Exception failure){
+            // After submitting the new secret, verify only. A second mutation is unsafe.
+            throw new RenewalUnverified();
+        }finally{account.sshPassword="";}
+    }
+
+    private boolean forcedPasswordChange(String current,String replacement)throws Exception{
+        ChannelExec channel=(ChannelExec)session.openChannel("exec");
+        channel.setCommand("id -u");
+        channel.setPty(true);
+        channel.setPtyType("dumb");
+        // RFC 4254 ECHO=0. The fixed command cannot write a password or start a shell.
+        channel.setTerminalMode(new byte[]{53,0,0,0,0,0});
+        try{
+            InputStream stdout=channel.getInputStream();
+            OutputStream stdin=channel.getOutputStream();
+            channel.connect(CHANNEL_OPEN_TIMEOUT_MS);
+            return passwordDialogue(stdout,stdin,channel::isClosed,current,replacement);
+        }finally{channel.disconnect();}
+    }
+
+    static boolean passwordDialogue(InputStream stdout,OutputStream stdin,java.util.function.BooleanSupplier closed,
+                                    String current,String replacement)throws Exception{
+        final long deadline=System.nanoTime()+45_000_000_000L;
+        StringBuilder line=new StringBuilder();
+        boolean forced=false,submitted=false;
+        int step=0;
+        try{
+            for(int read=0;read<8192&&System.nanoTime()<deadline;){
+                if(stdout.available()==0){
+                    if(closed.getAsBoolean())break;
+                    Thread.sleep(25);
+                    continue;
+                }
+                int next=stdout.read();
+                if(next<0)break;
+                read++;
+                if(next=='\n'||next=='\r'){
+                    forced|=passwordExpiryNotice(line.toString().trim());
+                    line.setLength(0);
+                    continue;
+                }
+                line.append((char)next);
+                if(next!=':'||!forced)continue;
+                String prompt=line.toString().trim();
+                if(prompt.equals("Current password:")||prompt.equals("(current) UNIX password:")){
+                    if(step!=0)break;
+                    sendPasswordLine(stdin,current);
+                    step=1;
+                }else if(prompt.equals("New password:")||prompt.equals("Enter new UNIX password:")){
+                    if(step>1)break;
+                    submitted=true;
+                    sendPasswordLine(stdin,replacement);
+                    step=2;
+                }else if(prompt.equals("Retype new password:")||prompt.equals("Retype new UNIX password:")){
+                    if(step!=2)break;
+                    sendPasswordLine(stdin,replacement);
+                    step=3;
+                }else continue;
+                line.setLength(0);
+            }
+        }catch(Exception interrupted){
+            if(!submitted)throw interrupted;
+        }
+        return submitted;
+    }
+
+    private static void sendPasswordLine(OutputStream stdin,String password)throws IOException{
+        byte[] bytes=(password+"\n").getBytes(StandardCharsets.US_ASCII);
+        try{stdin.write(bytes);stdin.flush();}
+        finally{java.util.Arrays.fill(bytes,(byte)0);}
     }
     private String rootPrefix() throws Exception { return execute("id -u",null).trim().equals("0")?"":"sudo -n "; }
     public JSONObject admin(JSONObject request) throws Exception {
         return response(execute(rootPrefix()+"/usr/local/sbin/rookstride-admin",request.toString()));
+    }
+    /** Read one explicitly selected IKEv2 client profile on a pinned owner session. */
+    public JSONObject ownerIkeProfile(JSONObject request,PairController.Bundle bundle)throws Exception{
+        String login=request.optString("login");
+        if(node.data.optBoolean("adminAccess")||node.data.optBoolean("clientOnly")
+                ||!"profile".equals(request.optString("action"))||!Boolean.TRUE.equals(request.opt("include_vpn_password"))
+                ||!InputRules.username(login))
+            throw new IOException("Choose a VPN user on a server you manage.");
+        JSONObject profile=admin(request);
+        PasswordSignIn.checkOwnerIkeProfile(profile,login);
+        String capability="owner_profile_password_supported";
+        if(!profile.has(capability)){
+            // Older installed helpers return a valid identity-only profile. Run the signed
+            // profile reader in the temporary bundle on this same authenticated connection.
+            JSONObject legacy=profile;
+            legacy.getJSONObject("local").remove("shared_secret");
+            InputStream archive;
+            try{archive=bundle.open();}catch(FileNotFoundException unavailable){return legacy;}
+            try(InputStream files=archive){profile=bundledAction(files,request,"server/owner_profile.py");}
+            catch(OwnerProfileTransferUnavailable unsupported){return legacy;}
+            PasswordSignIn.checkOwnerIkeProfile(profile,login);
+            PasswordSignIn.checkSameIkeEndpoint(legacy,profile);
+        }
+        if(!Boolean.TRUE.equals(profile.remove(capability)))
+            throw new IOException("The server could not confirm password sharing for this account.");
+        return profile;
+    }
+    private static final class OwnerProfileTransferUnavailable extends IOException {
+        OwnerProfileTransferUnavailable(Exception cause){super("This server cannot receive the temporary profile reader.",cause);}
     }
     public JSONObject access(InputStream bundle,JSONObject request)throws Exception{return bundledAction(bundle,request,"server/access_install.py");}
     public JSONObject access(JSONObject request)throws Exception{return response(execute(rootPrefix()+"/usr/local/sbin/rookstride-access",request.toString()));}
     public JSONObject probe() throws Exception {
         String code="import json,pathlib; d=dict(x.split('=',1) for x in pathlib.Path('/etc/os-release').read_text().splitlines() if '=' in x); j=sorted(pathlib.Path('/var/lib/rookstride/jobs').glob('*/status.json'),key=lambda p:p.stat().st_mtime); print(json.dumps({'machine':__import__('hashlib').sha256(pathlib.Path('/etc/machine-id').read_bytes()).hexdigest(), 'pair_helper':pathlib.Path('/opt/rookstride-pair/server/pair.py').exists(), 'pair_bundle':json.loads(pathlib.Path('/etc/rookstride-pair/manifest.json').read_text()).get('bundle','') if pathlib.Path('/etc/rookstride-pair/manifest.json').exists() else '', 'os':d.get('ID','').strip(chr(34)), 'version':d.get('VERSION_ID','').strip(chr(34)), 'helper':pathlib.Path('/usr/local/sbin/rookstride-admin').exists(), 'gateway':pathlib.Path('/etc/single-vps-vpn/network.env').exists(), 'existing':pathlib.Path('/etc/ipsec.conf').exists(), 'job':json.loads(j[-1].read_text()) if j else None}))";
         return new JSONObject(execute(rootPrefix()+"python3 -c "+InputRules.quote(code),null));
+    }
+    JSONObject replacementProbe() throws Exception {
+        String code="import hashlib,json,pathlib; p=pathlib.Path; "
+            +"d=dict(x.split('=',1) for x in p('/etc/os-release').read_text().splitlines() if '=' in x); "
+            +"print(json.dumps({'machine':hashlib.sha256(p('/etc/machine-id').read_bytes()).hexdigest(), "
+            +"'os':d.get('ID','').strip(chr(34)), 'version':d.get('VERSION_ID','').strip(chr(34)), "
+            +"'pair_helper':p('/opt/rookstride-pair/server/pair.py').exists()}))";
+        return new JSONObject(execute(rootPrefix()+"python3 -c "+InputRules.quote(code),null));
+    }
+    boolean separatelyBootedFrom(Ssh other)throws Exception{
+        String pin=node.get("fingerprint"),otherPin=other.node.get("fingerprint");
+        if(pin.isEmpty()||otherPin.isEmpty()||pin.equals(otherPin)||
+            node.get("host").equalsIgnoreCase(other.node.get("host")))return false;
+        // Both sessions are already pinned. Reading this session again brackets
+        // the other observation so a reboot cannot explain different boot IDs.
+        String first=bootFingerprint(),second=other.bootFingerprint();
+        return first.matches("[a-f0-9]{64}")&&second.matches("[a-f0-9]{64}")&&
+            !first.equals(second)&&first.equals(bootFingerprint());
+    }
+
+    private String bootFingerprint()throws Exception{
+        String code="import hashlib,pathlib,uuid; "
+            +"boot=uuid.UUID(pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()); "
+            +"print(hashlib.sha256(boot.bytes).hexdigest() if boot.version==4 else '')";
+        return execute("python3 -c "+InputRules.quote(code),null).trim();
     }
     public JSONObject deploy(InputStream bundle,JSONObject config) throws Exception {
         return bundledAction(bundle,config,"server/deploy.py start");
@@ -219,20 +438,36 @@ public final class Ssh implements AutoCloseable {
         finally{if(InputRules.stage(stage))try{execute("rm -rf -- "+InputRules.quote(stage),null);}catch(Exception ignored){}}
     }
     private JSONObject bundledAction(InputStream bundle,JSONObject config,String action) throws Exception {
+        // Detect an expired login before the server can refuse the SFTP subsystem.
+        String prefix=rootPrefix();
         String stage="/tmp/rookstride-"+UUID.randomUUID().toString().replace("-","");
-        ChannelSftp sftp=(ChannelSftp)session.openChannel("sftp");
-        try { sftp.connect(CHANNEL_OPEN_TIMEOUT_MS); sftp.mkdir(stage); sftp.chmod(0700,stage); sftp.put(bundle,stage+"/bundle.zip"); sftp.chmod(0600,stage+"/bundle.zip"); }
-        finally { sftp.disconnect(); }
-        String unpack="import sys,zipfile,pathlib; p=pathlib.Path(sys.argv[1]); z=zipfile.ZipFile(p/'bundle.zip'); assert all(not pathlib.PurePosixPath(n).is_absolute() and '..' not in pathlib.PurePosixPath(n).parts for n in z.namelist()); z.extractall(p/'package')";
+        boolean created=false;
         try {
+            ChannelSftp sftp=(ChannelSftp)session.openChannel("sftp");
+            try{
+                try{sftp.connect(CHANNEL_OPEN_TIMEOUT_MS);}
+                catch(JSchException unavailable){
+                    if(action.equals("server/owner_profile.py")&&session.isConnected()&&"failed to send channel request".equals(unavailable.getMessage()))
+                        throw new OwnerProfileTransferUnavailable(unavailable);
+                    throw unavailable;
+                }
+                sftp.mkdir(stage);
+                created=true;
+                sftp.chmod(0700,stage);sftp.put(bundle,stage+"/bundle.zip");sftp.chmod(0600,stage+"/bundle.zip");
+            }catch(SftpException failure){
+                if(action.equals("server/owner_profile.py")&&failure.id==ChannelSftp.SSH_FX_OP_UNSUPPORTED)
+                    throw new OwnerProfileTransferUnavailable(failure);
+                throw failure;
+            }finally{sftp.disconnect();}
+            String unpack="import sys,zipfile,pathlib; p=pathlib.Path(sys.argv[1]); z=zipfile.ZipFile(p/'bundle.zip'); assert all(not pathlib.PurePosixPath(n).is_absolute() and '..' not in pathlib.PurePosixPath(n).parts for n in z.namelist()); z.extractall(p/'package')";
             execute("python3 -c "+InputRules.quote(unpack)+" "+InputRules.quote(stage),null);
             String kind=action.equals("single/run.py")?"single":action.equals("server/pair.py")?"pair":action.equals("server/deploy.py start")?"deploy":"";
             ensureArtifacts(kind,config,stage+"/package");
             ArtifactBridge.beforeDispatch();
-            return response(execute(rootPrefix()+"python3 "+stage+"/package/"+action,config.toString()));
+            return response(execute(prefix+"python3 "+stage+"/package/"+action,config.toString()));
         } finally {
             // Generated private stage only; cleanup failure must not overwrite the action result.
-            if(InputRules.stage(stage))try{execute("rm -rf -- "+InputRules.quote(stage),null);}catch(Exception ignored){}
+            if(created&&InputRules.stage(stage))try{execute("rm -rf -- "+InputRules.quote(stage),null);}catch(Exception ignored){}
         }
     }
     private void ensureArtifacts(String kind,JSONObject request,String packageRoot)throws Exception{

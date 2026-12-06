@@ -13,6 +13,61 @@ public final class EntryMigrationController {
   return new JSONObject().put("supported",protocol&&(preserves||newAddress)&&identity&&certificateReady).put("preserves_profiles",protocol&&preserves&&!newAddress).put("client_update_required",newAddress||!preserves).put("requires_endpoint_switch",!newAddress).put("endpoint",newAddress?candidate.get("host"):endpoint).put("reason",reason);
  }
  public static JSONObject stage(Gateway pair,Gateway candidate,boolean endpointTransfer,PairController.Bundle bundle,PairController.Progress progress,OsReinstall.Saved saved)throws Exception{return stage(pair,candidate,endpointTransfer,false,bundle,progress,saved);}
+ /** Recover from a lost entry using a fresh VPN identity and the existing exit. */
+ public static JSONObject stageRecovery(Gateway pair,Gateway candidate,PairController.Bundle bundle,PairController.Progress progress,OsReinstall.Saved saved)throws Exception{
+  if(!pair.isPair()||!PairController.modern(pair)||candidate.get("fingerprint").isEmpty())
+   throw new IOException("Verify the new server for an owned Double VPN first");
+  if(pair.data.has("lifecycleOperation"))throw new IOException("Finish the recorded exit replacement first");
+  if(PairNodes.same(pair,candidate)||PairNodes.same(pair.exit,candidate))throw new IOException("Choose a distinct replacement entry machine");
+  JSONObject operation=pair.data.optJSONObject("entryMigration");
+  if(operation!=null){
+   if(!operation.optBoolean("fresh_entry"))throw new IOException("Resume the recorded entry migration first");
+   LifecycleController.requireRecordedCandidate(operation,candidate);
+  }
+  progress.stage(0,"Checking the surviving exit and the new entry");
+  try(PairSsh replacement=PairSsh.replacement(pair.exit,candidate,true,progress)){
+   JSONObject inventory=LifecycleController.retainedInventory(replacement.exit,pair,"exit",bundle);
+   JSONObject probe=LifecycleController.replacementProbe(replacement.exit,pair,replacement.entry,true);
+   candidate.set("machine",probe.getString("machine"));
+   if(operation==null){
+    String login=InputRules.username(pair.get("vpnLogin"))?pair.get("vpnLogin"):"owner";
+    operation=new JSONObject().put("operation",PairController.newId()).put("deployment",pair.get("pairId"))
+      .put("expected_revision",inventory.getInt("revision")).put("candidate",LifecycleSnapshots.copy(candidate))
+      .put("fresh_entry",true).put("new_address",true).put("vpn_login",login)
+      .put("vpn_password",InputRules.generatedVpnPassword()).put("state","preparing");
+    pair.data.put("entryMigration",operation);saved.save();
+   }else if(operation.getInt("expected_revision")!=inventory.getInt("revision")){
+    throw new IOException("The surviving exit changed since replacement was reviewed");
+   }
+   Gateway draft=replacementDraft(pair,candidate,candidate.get("host"));
+   draft.set("vpnLogin",operation.getString("vpn_login"));draft.vpnPassword=operation.getString("vpn_password");
+   if(!probe.optBoolean("pair_helper"))
+    try(InputStream in=bundle.open()){replacement.entry.pairStart(in,PairController.request(draft,"entry").put("command","preflight"));}
+   PairController.step(replacement.entry,draft,PairController.bootstrapRequest(draft,"entry"),probe.optBoolean("pair_helper"),bundle,progress,true);
+   progress.stage(1,"Connecting the new entry to the surviving exit");
+   JSONObject transport=recovery(replacement.exit,bundle,new JSONObject().put("action","entry-bridge").put("deployment",pair.get("pairId")).put("operation",operation.getString("operation")));
+   progress.stage(2,"Preparing the new VPN profile");
+   PairController.step(replacement.entry,draft,PairController.request(draft,"entry").put("action","configure").put("transport",transport),true,bundle,progress,true);
+   JSONObject policy=recovery(replacement.exit,bundle,new JSONObject().put("action","filter-policy"));
+   String expected=replacement.exit.pair(new JSONObject().put("command","overview").put("pair",pair.get("pairId"))).getString("exit_ip");
+   progress.stage(3,"Verifying routing and DNS through the surviving exit");
+   for(String action:new String[]{"verify","activate"})
+    PairController.step(replacement.entry,draft,PairController.request(draft,"entry").put("action",action).put("expected_exit_ip",expected).put("filtering_enabled",policy.getBoolean("enabled")).put("repeat",true),true,bundle,progress,true);
+   String login=draft.get("vpnLogin"), protocol=pair.get("pairEntryProtocol");
+   JSONObject profile=protocol.equals("ikev2")?replacement.entry.admin(new JSONObject().put("action","profile").put("login",login).put("server",draft.get("vpnServer"))):replacement.entry.single(new JSONObject().put("action","profile").put("protocol",protocol).put("login",login));
+   operation.put("updated_profile",PasswordSignIn.withKnownPassword(profile,login,draft.vpnPassword))
+     .put("expected_exit_ip",expected).put("filtering_enabled",policy.getBoolean("enabled")).put("state","awaiting-endpoint-switch");
+   saved.save();
+   return new JSONObject().put("state","awaiting-endpoint-switch").put("message","Import and test the new connection before finishing entry replacement.");
+  }
+ }
+ private static Gateway replacementDraft(Gateway pair,Gateway candidate,String endpoint)throws Exception{
+  Gateway draft=PairNodes.copy(candidate);draft.exit=pair.exit;
+  for(String key:new String[]{"pairId","pairEngine","pairEntryProtocol","pairExitProtocol","exitEndpoint","accessMode"})draft.set(key,pair.get(key));
+  for(String key:new String[]{"vpnPort","tunnelPort","pairStatistics"})if(pair.data.has(key))draft.data.put(key,pair.data.get(key));
+  draft.set("vpnServer",endpoint);draft.set("sshRoute","auto");
+  return draft;
+ }
  public static JSONObject stage(Gateway pair,Gateway candidate,boolean endpointTransfer,boolean newAddress,PairController.Bundle bundle,PairController.Progress progress,OsReinstall.Saved saved)throws Exception{
   JSONObject review=preview(pair,candidate,endpointTransfer,newAddress);if(!review.getBoolean("supported"))throw new IOException(review.getString("reason"));
   if(PairNodes.same(pair,candidate)||PairNodes.same(pair.exit,candidate))throw new IOException("Choose a distinct replacement entry machine");
@@ -22,7 +77,7 @@ public final class EntryMigrationController {
    operation=new JSONObject().put("operation",PairController.newId()).put("deployment",pair.get("pairId")).put("expected_revision",inventory.getInt("revision")).put("snapshot_schema",1).put("candidate",LifecycleSnapshots.copy(candidate)).put("previous",LifecycleSnapshots.copy(pair)).put("endpoint_transfer",endpointTransfer).put("new_address",newAddress).put("state","preparing");pair.data.put("entryMigration",operation);saved.save();
   }else if(operation.optBoolean("new_address")!=newAddress||operation.optBoolean("endpoint_transfer")!=endpointTransfer)throw new IOException("Resume the recorded endpoint choice before changing migration mode");
   else if(!operation.getJSONObject("candidate").optString("host").equals(candidate.get("host")))throw new IOException("Resume the recorded entry replacement before choosing another machine");
-  Gateway draft=PairNodes.copy(candidate);draft.exit=pair.exit;for(String key:new String[]{"pairId","pairEngine","pairEntryProtocol","pairExitProtocol","vpnServer","exitEndpoint","accessMode"})draft.set(key,pair.get(key));for(String key:new String[]{"vpnPort","tunnelPort","pairStatistics"})if(pair.data.has(key))draft.data.put(key,pair.data.get(key));draft.set("vpnServer",review.getString("endpoint"));draft.set("sshRoute","auto");
+  Gateway draft=replacementDraft(pair,candidate,review.getString("endpoint"));
   try(PairSsh current=PairSsh.connect(pair,progress);PairSsh replacement=PairSsh.connect(draft,progress)){
    JSONObject original=current.entry.probe(),next=replacement.entry.probe(),exit=current.exit.probe();if(next.optString("machine").isEmpty()||next.optString("machine").equals(original.optString("machine"))||next.optString("machine").equals(exit.optString("machine")))throw new IOException("The replacement must be a separate pinned machine");UbuntuCompatibility.require(next,true);candidate.set("machine",next.getString("machine"));operation.getJSONObject("previous").put("machine",original.getString("machine"));
    if(!operation.has("original_public_ip")){String address=current.entry.execute("curl -4 --curves X25519 --connect-timeout 10 --max-time 30 -fsS https://api.ipify.org",null).trim();if(!address.matches("[0-9.]+"))throw new IOException("Original entry public address could not be verified");operation.put("original_public_ip",address);saved.save();}
@@ -66,6 +121,7 @@ public final class EntryMigrationController {
  public static JSONObject finish(Gateway pair,boolean rollback,PairController.Bundle bundle,PairController.Progress progress,OsReinstall.Saved saved)throws Exception{return finish(pair,rollback,null,bundle,progress,saved);}
  public static JSONObject finish(Gateway pair,boolean rollback,Gateway liveCandidate,PairController.Bundle bundle,PairController.Progress progress,OsReinstall.Saved saved)throws Exception{
   JSONObject operation=pair.data.optJSONObject("entryMigration");if(operation==null)operation=pair.data.optJSONObject("lastEntryMigration");if(operation==null)throw new IOException("No recorded entry replacement");
+  if(operation.optBoolean("fresh_entry"))return finishRecovery(pair,rollback,liveCandidate,operation,bundle,progress,saved);
   Gateway previous=new Gateway(operation.getJSONObject("previous")),candidate=new Gateway(operation.getJSONObject("candidate"));boolean newAddress=operation.optBoolean("new_address");String endpoint=!rollback&&newAddress?candidate.get("host"):previous.get("vpnServer").isEmpty()?previous.get("host"):previous.get("vpnServer");
   if(previous.get("host").equals(pair.get("host"))&&previous.get("fingerprint").equals(pair.get("fingerprint"))){previous.sshPassword=pair.sshPassword;previous.privateKey=pair.privateKey;}
   if(liveCandidate!=null&&candidate.get("host").equals(liveCandidate.get("host"))&&candidate.get("fingerprint").equals(liveCandidate.get("fingerprint"))){candidate.sshPassword=liveCandidate.sshPassword;candidate.privateKey=liveCandidate.privateKey;}
@@ -84,6 +140,48 @@ public final class EntryMigrationController {
    if(!rollback){JSONObject revision=new JSONObject().put("action","record-revision").put("deployment",operation.getString("deployment")).put("operation",operation.getString("operation")).put("revision",operation.getInt("expected_revision")+1).put("entry_endpoint",endpoint);call(next,bundle,revision);Gateway topology=PairNodes.copy(candidate);topology.exit=previous.exit;topology.set("sshRoute","auto");try(PairSsh members=PairSsh.connect(topology,progress)){call(members.exit,bundle,revision);}}
    Gateway selected=rollback?previous:candidate;reconcileAuthority(pair,selected,previous,operation,rollback);for(String key:new String[]{"host","admin","fingerprint","sshKeyType","machine"})pair.set(key,selected.get(key));pair.data.put("port",selected.port()).put("remember",selected.remember()).put("physicalServerId",selected.get("id")).put("deploymentRevision",operation.getInt("expected_revision")+(rollback?0:1));pair.sshPassword=selected.sshPassword;pair.privateKey=selected.privateKey;pair.set("vpnServer",endpoint);pair.set("sshRoute","auto");pair.set("resolvedSshRoute","");pair.configureRelay();
    operation.put("state",rollback?"rolled-back":"accepted");operation.remove("snapshot");pair.data.put("lastEntryMigration",operation);pair.data.remove("entryMigration");saved.save();return result;
+  }
+ }
+ private static JSONObject finishRecovery(Gateway pair,boolean cancel,Gateway liveCandidate,JSONObject operation,PairController.Bundle bundle,PairController.Progress progress,OsReinstall.Saved saved)throws Exception{
+  String state=operation.getString("state");
+  if(state.equals("accepted")||state.equals("cancelled"))return new JSONObject().put("state",state);
+  if(!state.equals("awaiting-endpoint-switch"))throw new IOException("Finish preparing the replacement entry first");
+  Gateway candidate=new Gateway(operation.getJSONObject("candidate"));
+  if(liveCandidate!=null){
+   LifecycleController.requireRecordedCandidate(operation,liveCandidate);
+   candidate.sshPassword=liveCandidate.sshPassword;candidate.privateKey=liveCandidate.privateKey;
+  }
+  String deployment=operation.getString("deployment"),endpoint=candidate.get("host");
+  try(PairSsh sessions=PairSsh.replacement(pair.exit,candidate,true,progress)){
+   JSONObject survivor=LifecycleController.retainedInventory(sessions.exit,pair,"exit",bundle);
+   LifecycleController.retainedInventory(sessions.entry,pair,"entry",bundle);
+   int expected=operation.getInt("expected_revision"),revision=expected+1;
+   boolean startedCommit=operation.optBoolean("recording_revision");
+   if(survivor.getInt("revision")!=expected&&(!startedCommit||survivor.getInt("revision")!=revision))
+    throw new IOException("The surviving exit changed since replacement was reviewed");
+   if(cancel){
+    if(startedCommit)throw new IOException("Finish the recorded entry replacement before making another change");
+    sessions.entry.pair(new JSONObject().put("command","pause").put("pair",deployment));
+   }else{
+    progress.update("Rechecking the new entry and its route through the surviving exit");
+    call(sessions.entry,bundle,new JSONObject().put("action","verify-candidate").put("deployment",deployment)
+      .put("expected_exit_ip",operation.getString("expected_exit_ip")).put("filtering_enabled",operation.getBoolean("filtering_enabled")));
+    operation.put("recording_revision",true);saved.save();
+    JSONObject commit=new JSONObject().put("action","record-revision").put("deployment",deployment)
+      .put("operation",operation.getString("operation")).put("revision",revision).put("entry_endpoint",endpoint);
+    call(sessions.entry,bundle,commit);call(sessions.exit,bundle,commit);
+    reconcileAuthority(pair,candidate,pair,operation,false);
+    for(String key:new String[]{"host","admin","fingerprint","sshKeyType","machine"})pair.set(key,candidate.get(key));
+    pair.data.put("port",candidate.port()).put("remember",candidate.remember()).put("physicalServerId",candidate.get("id"))
+      .put("deploymentRevision",revision).remove("snapshot");
+    pair.sshPassword=candidate.sshPassword;pair.privateKey=candidate.privateKey;
+    pair.set("vpnLogin",operation.getString("vpn_login"));pair.vpnPassword=operation.getString("vpn_password");
+    pair.set("vpnServer",endpoint);pair.set("sshRoute","auto");pair.set("resolvedSshRoute","");pair.configureRelay();
+   }
+   operation.remove("vpn_password");operation.remove("updated_profile");
+   operation.put("state",cancel?"cancelled":"accepted");
+   pair.data.put("lastEntryMigration",operation);pair.data.remove("entryMigration");saved.save();
+   return new JSONObject().put("state",operation.getString("state"));
   }
  }
 }

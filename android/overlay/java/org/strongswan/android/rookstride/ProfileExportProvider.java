@@ -34,7 +34,7 @@ public final class ProfileExportProvider extends ContentProvider {
         while(iterator.hasNext()){Entry value=iterator.next();if(value.expires<=now){Arrays.fill(value.bytes,(byte)0);iterator.remove();}}
     }
     public static void validateName(String filename){
-        if(filename==null||!filename.matches("(?:rookstride-[A-Za-z0-9_-]+\\.(?:conf|ovpn|txt|sswan|rookvpn|rookadmin|rookbundle)|rook-[a-f0-9]{10}\\.conf)"))throw new IllegalArgumentException("Unexpected profile name");
+        if(filename==null||!filename.matches("(?:rookstride-[A-Za-z0-9_-]+\\.(?:conf|ovpn|txt|sswan|rookvpn|rookadmin|rookbundle)|rook-[a-f0-9]{10}\\.conf|[a-z0-9-]{1,3}-awg-[a-z0-9-]{1,3}-[a-f0-9]{3}\\.conf)"))throw new IllegalArgumentException("Unexpected profile name");
     }
     public static synchronized Uri issue(Context context,String filename,String content){
         validateName(filename);

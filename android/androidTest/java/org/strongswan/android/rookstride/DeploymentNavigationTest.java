@@ -90,7 +90,7 @@ public class DeploymentNavigationTest {
             assertEquals(Integer.valueOf(4500),source.getVpnProfile(profile.getUUID().toString()).getPort());
             assertEquals(4500,vault.read().get(0).data.getInt("vpnPort"));
             onView(withContentDescription("VPNs")).perform(click());
-            onView(withText("Add VPN")).perform(click());onView(withText("Set up a VPN")).perform(scrollTo(),click());onView(withText("Single-server VPN")).perform(click());onView(withText("IKEv2")).perform(scrollTo(),click());onView(withText("Connection options")).perform(scrollTo(),click());
+            onView(withText("Add VPN")).perform(click());onView(withText("Set up a VPN")).perform(scrollTo(),click());onView(withText("Single VPN")).perform(click());onView(withTagValue(org.hamcrest.Matchers.is((Object)"Server address"))).perform(scrollTo(),replaceText("vpn.example.net"));onView(withTagValue(org.hamcrest.Matchers.is((Object)"entry-password"))).perform(scrollTo(),replaceText("fictional-password"));androidx.test.espresso.Espresso.closeSoftKeyboard();onView(withText("Next")).perform(click());onView(withText("IKEv2")).perform(scrollTo(),click());onView(withText("Next")).perform(click());onView(withText("Connection options")).perform(scrollTo(),click());
             onView(org.hamcrest.Matchers.allOf(isAssignableFrom(android.widget.EditText.class),withText("500"))).perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("Cancel")).perform(click());
         }finally{source.deleteVpnProfile(profile);source.close();vault.write(original);context.getSharedPreferences("rookstride-ui",0).edit().putString("selected",selected).commit();}

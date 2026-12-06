@@ -5,7 +5,7 @@ import java.util.Arrays;
 
 /** UI destinations only. Server jobs and credentials never belong in this stack. */
 public final class AppNavigation {
-    private static final java.util.List<String> ROUTES=Arrays.asList("Home","Servers","Add","Setup","Import","Protocols","VPN","Settings","PairServer","ServerSettings","AppSettings","Activity","Routing","People","Sessions","Guide","Stories","Progress","FAQ","Administrators");
+    private static final java.util.List<String> ROUTES=Arrays.asList("Home","Servers","WorkspaceSetup","Add","Setup","Import","Protocols","VPN","Settings","PairServer","ServerSettings","AppSettings","Activity","Routing","People","Sessions","Guide","Stories","Progress","FAQ","Administrators");
     private final ArrayList<String> history=new ArrayList<>();
     private static final java.util.List<String> MAIN=Arrays.asList("Home","Servers","Routing","Stories","AppSettings");
     private String current="Home";

@@ -2,8 +2,6 @@ package org.strongswan.android.rookstride;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Rect;
-import android.os.Build;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.*;
@@ -41,11 +39,11 @@ public final class AppSelectionDialog {
     }
     private static int dp(Context c,int n){return Math.round(n*c.getResources().getDisplayMetrics().density);}
     private static final class PickerBody extends LinearLayout {
-        private int visibleHeight;
-        private final android.view.ViewTreeObserver.OnGlobalLayoutListener resize=()->{Rect frame=new Rect();getWindowVisibleDisplayFrame(frame);if(frame.height()!=visibleHeight){visibleHeight=frame.height();requestLayout();}};
         PickerBody(Context c){super(c);setOrientation(VERTICAL);setTag("app-picker-body");}
-        @Override protected void onAttachedToWindow(){super.onAttachedToWindow();getViewTreeObserver().addOnGlobalLayoutListener(resize);}
-        @Override protected void onDetachedFromWindow(){getViewTreeObserver().removeOnGlobalLayoutListener(resize);super.onDetachedFromWindow();}
-        @Override protected void onMeasure(int width,int height){Rect frame=new Rect();getWindowVisibleDisplayFrame(frame);int available=frame.height()>0?frame.height():getResources().getDisplayMetrics().heightPixels;int limit=Math.min(dp(getContext(),380),Math.max(dp(getContext(),100),available-dp(getContext(),180)));if(MeasureSpec.getMode(height)!=MeasureSpec.UNSPECIFIED)limit=Math.min(limit,MeasureSpec.getSize(height));super.onMeasure(width,MeasureSpec.makeMeasureSpec(limit,MeasureSpec.EXACTLY));}
+        @Override protected void onMeasure(int width, int height) {
+            // The dialog parent reserves space for the title, buttons and keyboard.
+            int bodyHeight = resolveSize(dp(getContext(), 380), height);
+            super.onMeasure(width, MeasureSpec.makeMeasureSpec(bodyHeight, MeasureSpec.EXACTLY));
+        }
     }
 }

@@ -1,5 +1,11 @@
 # Testing and release gates
 
+## Android 0.4.0-alpha14
+
+The [signed alpha14 prerelease](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha14) uses version code 52 and requires Android 8 or later. The ARM64 and universal APKs share the release signing certificate. Both passed signature, native alignment and embedded-source verification. The 463 Android unit tests and 558 gateway regression tests passed.
+
+The three screenshots in the README come from the signed universal APK with fictional setups. Android 8 emulator checks covered the connection card, large text, file sharing and copying. Android 9 emulator checks covered grouped servers, exit replacement confirmation and importing a generated strongSwan profile with the selected VPN user's current password. Physical-device traffic and live gateway profile export are separate checks.
+
 ## Android 0.4.0-alpha7
 
 The [signed 0.4.0-alpha7 prerelease](https://github.com/VictorBoykoV/rookstride/releases/tag/v0.4.0-alpha7)

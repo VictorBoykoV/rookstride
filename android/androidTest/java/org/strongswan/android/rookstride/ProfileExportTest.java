@@ -28,8 +28,97 @@ public class ProfileExportTest {
         new JSONObject().put("type","ikev2-eap").put("name","Fixture").put("remote",new JSONObject().put("addr","vpn.example.net").put("cert","synthetic-ca")).put("local",new JSONObject().put("eap_id","phone"))
     };}
     private void menu(ActivityScenario<RookstrideActivity> screen,JSONObject profile){
-        screen.onActivity(a->{try{java.lang.reflect.Method m=RookstrideActivity.class.getDeclaredMethod("shareProtocolProfile",JSONObject.class);m.setAccessible(true);m.invoke(a,profile);}catch(Exception e){throw new AssertionError(e);}});
+        screen.onActivity(a->{try{java.lang.reflect.Method m=RookstrideActivity.class.getDeclaredMethod("shareProtocolProfile",Gateway.class,String.class,JSONObject.class);m.setAccessible(true);m.invoke(a,null,"",profile);}catch(Exception e){throw new AssertionError(e);}});
         if(profile.optString("type").equals("ikev2-eap"))onView(withText("File without password")).perform(click());
+    }
+    @Test public void keepCurrentIkeAccountPasswordWhenSavingAndImportingInStrongSwan()throws Exception{
+        android.app.Instrumentation runner=InstrumentationRegistry.getInstrumentation();
+        Context context=runner.getTargetContext();
+        Gateway server=new Gateway();server.set("serverName","Studio");server.set("vpnLogin","reader");
+        server.vpnPassword="older-device-value";server.sshPassword="administrator-only-value";
+        String current="fixture-current-user-value";
+        JSONObject profile=new JSONObject().put("name","Studio").put("uuid",java.util.UUID.randomUUID().toString())
+                .put("type","ikev2-eap").put("remote",new JSONObject().put("addr","vpn.example.net"))
+                .put("local",new JSONObject().put("eap_id","reader").put("shared_secret",current));
+        File directory=new File(context.getCacheDir(),"exports");directory.mkdirs();
+        File output=new File(directory,java.util.UUID.randomUUID()+".sswan");
+        Uri file=androidx.core.content.FileProvider.getUriForFile(context,context.getPackageName()+".files",output);
+        android.app.Instrumentation.ActivityMonitor monitor=new android.app.Instrumentation.ActivityMonitor(){
+            @Override public android.app.Instrumentation.ActivityResult onStartActivity(Intent intent){
+                if(!Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction()))return null;
+                assertEquals("rookstride-studio-ikev2-reader.sswan",intent.getStringExtra(Intent.EXTRA_TITLE));
+                return new android.app.Instrumentation.ActivityResult(android.app.Activity.RESULT_OK,new Intent().setData(file));
+            }};
+        try{
+            runner.addMonitor(monitor);
+            try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
+                screen.onActivity(a->{try{
+                    java.lang.reflect.Method method=RookstrideActivity.class.getDeclaredMethod("shareProtocolProfile",Gateway.class,String.class,JSONObject.class);
+                    method.setAccessible(true);method.invoke(a,server,"reader",profile);
+                }catch(Exception e){throw new AssertionError(e);}});
+                onView(withText("Save connection file")).perform(click());
+                onView(withText("File saved")).check(matches(isDisplayed()));
+            }finally{runner.removeMonitor(monitor);}
+            String saved=new String(java.nio.file.Files.readAllBytes(output.toPath()),java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(current,new JSONObject(saved).getJSONObject("local").getString("shared_secret"));
+            assertFalse(saved.contains(server.sshPassword));assertFalse(saved.contains(server.vpnPassword));
+            Intent open=new Intent(context,org.strongswan.android.ui.VpnProfileImportActivity.class)
+                    .setAction(Intent.ACTION_VIEW).setDataAndType(file,"application/vnd.strongswan.profile")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try(ActivityScenario<org.strongswan.android.ui.VpnProfileImportActivity> importer=ActivityScenario.launch(open)){
+                androidx.test.uiautomator.UiDevice device=androidx.test.uiautomator.UiDevice.getInstance(runner);
+                assertNotNull(device.wait(androidx.test.uiautomator.Until.findObject(
+                        androidx.test.uiautomator.By.res(context.getPackageName(),"password").enabled(false)),10000));
+                importer.onActivity(a->{
+                    android.widget.EditText field=a.findViewById(org.strongswan.android.R.id.password);
+                    assertEquals(current,field.getText().toString());
+                });
+            }
+        }finally{output.delete();}
+    }
+    @Test public void completedSetupSavesTheInstalledAccountThroughTheDocumentPicker()throws Exception{
+        android.app.Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context context=instrumentation.getTargetContext();Vault vault=new Vault(context);
+        java.util.ArrayList<Gateway> previous=vault.read();
+        android.content.SharedPreferences prefs=context.getSharedPreferences("rookstride-deployment",0);
+        String previousProgress=prefs.getString("progress",null);
+        Gateway installed=new Gateway();installed.set("name","Family server");installed.set("host","vpn.example.net");installed.set("protocol","xray");installed.set("vpnLogin","Mina");
+        String content="vless://b74ab96c-a1db-4f4a-b10c-a784c92c5c21@vpn.example.net:443?type=tcp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sni=www.example.net&sid=abcd&flow=xtls-rprx-vision#test";
+        org.strongswan.android.rookstride.engine.NativeProfileStore profiles=new org.strongswan.android.rookstride.engine.NativeProfileStore(context);
+        File folder=new File(context.getCacheDir(),"exports");folder.mkdirs();File output=new File(folder,"completion-"+installed.get("id")+".txt");
+        android.app.Instrumentation.ActivityMonitor monitor=new android.app.Instrumentation.ActivityMonitor(){@Override public android.app.Instrumentation.ActivityResult onStartActivity(Intent intent){
+            if(!Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction()))return null;
+            assertEquals("rookstride-family-server-vless-reality-mina.txt",intent.getStringExtra(Intent.EXTRA_TITLE));
+            return new android.app.Instrumentation.ActivityResult(android.app.Activity.RESULT_OK,new Intent().setData(androidx.core.content.FileProvider.getUriForFile(context,context.getPackageName()+".files",output)));
+        }};
+        instrumentation.addMonitor(monitor);
+        try{
+            profiles.save(installed.get("id"),"xray","Family server",content);
+            vault.write(new java.util.ArrayList<>(java.util.Collections.singletonList(installed)));
+            InstallationProgress completed=new InstallationProgress("protocol",installed.get("id"),System.currentTimeMillis()-1000);completed.finish();
+            prefs.edit().putString("progress",completed.json().toString()).commit();
+            try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(new Intent(context,RookstrideActivity.class).putExtra("rookstride.progress",true))){
+                onView(withText("Export connection profile")).perform(androidx.test.espresso.action.ViewActions.scrollTo(),click());
+                onView(withText("Save connection file")).perform(click());onView(withText("File saved")).check(matches(isDisplayed()));
+                assertEquals(content,new String(java.nio.file.Files.readAllBytes(output.toPath()),java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }finally{
+            instrumentation.removeMonitor(monitor);output.delete();profiles.remove(installed.get("id"));vault.write(previous);prefs.edit().putString("progress",previousProgress).commit();
+        }
+    }
+    @Test public void systemDocumentPickerOpensWithTheAccountFilenameAndCanCancel()throws Exception{
+        android.app.Instrumentation runner=InstrumentationRegistry.getInstrumentation();
+        androidx.test.uiautomator.UiDevice device=androidx.test.uiautomator.UiDevice.getInstance(runner);
+        try(ActivityScenario<RookstrideActivity> screen=ActivityScenario.launch(RookstrideActivity.class)){
+            JSONObject response=profiles()[2];Gateway server=new Gateway();server.set("serverName","Studio");
+            screen.onActivity(a->{try{java.lang.reflect.Method method=RookstrideActivity.class.getDeclaredMethod("shareProtocolProfile",Gateway.class,String.class,JSONObject.class);method.setAccessible(true);method.invoke(a,server,"reader",response);}catch(Exception e){throw new AssertionError(e);}});
+            onView(withText("Save connection file")).perform(click());
+            androidx.test.uiautomator.UiObject2 field=device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.pkg(java.util.regex.Pattern.compile(".*documentsui")).clazz(android.widget.EditText.class)),20000);
+            assertNotNull("Android’s system file picker did not open",field);
+            assertEquals("rookstride-studio-vless-reality-reader.txt",field.getText());device.pressBack();
+            if(!Boolean.TRUE.equals(device.wait(androidx.test.uiautomator.Until.gone(androidx.test.uiautomator.By.pkg(java.util.regex.Pattern.compile(".*documentsui"))),2500)))device.pressBack();
+            runner.waitForIdleSync();screen.onActivity(a->assertNull(new androidx.lifecycle.ViewModelProvider(a).get(ProfileExportState.class).take()));
+        }
     }
     @Test public void allProtocolsShareExactTextOrReadOnlyFilesOnlyAfterExplicitChoice()throws Exception{
         android.app.Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();Context context=instrumentation.getTargetContext();
