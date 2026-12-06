@@ -12,6 +12,8 @@ export const site = {
     wordmark: "Rookstride",
     how: "How it works",
     journal: "Journal",
+    articles: "Articles",
+    webApp: "Web app",
     comics: "Comics",
     providers: "For providers",
     start: "Get started",
@@ -271,7 +273,7 @@ export const site = {
       action: "Open the web app",
     },
     browserBeta: {
-      name: "Web browser",
+      name: "Rookstride web app",
       description: "Set up Single VPN or Double VPN on Ubuntu servers you rent, or reopen an existing VPN.",
       action: "Open the web app",
     },

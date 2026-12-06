@@ -82,8 +82,11 @@ function fixture(testRequest, {
   const bindings = {};
   const identityWrites = new Set();
   const users = new Set([account]);
+  const labels = {};
+  const passwords = new Map();
   let rosterRevision = 1;
-  const roster = () => ({ owner: account, users: [...users], revision: rosterRevision.toString(16).padStart(64, "0") });
+  const roster = () => ({ owner: account, users: [...users], revision: rosterRevision.toString(16).padStart(64, "0"),
+    ...(Object.keys(labels).length && { labels }) });
   const removalPlan = (role, pair) => ({
     pair, role, token: (role === "entry" ? "e" : "f").repeat(64),
     configuration: "c".repeat(64), expires: 1_900_000_000,
@@ -148,8 +151,18 @@ function fixture(testRequest, {
           pairId: req.pair, role, bridge, topologyRevision: 1, healthy: true,
           ...(role === "entry" ? roster() : { dnsHealthy: true }),
         };
-        if (req.action === "profile") return nativeProfile(req.entry_protocol, req.login);
+        if (req.action === "profile") {
+          const file = nativeProfile(req.entry_protocol, req.login);
+          if (req.includeVpnPassword && passwords.has(req.login)) {
+            const record = JSON.parse(file.content);
+            record.local.shared_secret = passwords.get(req.login);
+            file.content = JSON.stringify(record);
+          }
+          return file;
+        }
         if (req.action === "grant") users.add(req.login);
+        if (["grant", "rotate"].includes(req.action) && req.password !== undefined) passwords.set(req.login, req.password);
+        if (req.action === "editLabel") labels[req.login] = { ...labels[req.login], [req.field]: req.value };
         if (req.action === "revoke") users.delete(req.login);
         rosterRevision++;
         return roster();
@@ -410,6 +423,41 @@ test("IKEv2 entry requires a chosen owner and guest password while profiles excl
   assert.deepEqual(JSON.parse(configuration).local, { eap_id: "guest" });
   assert.ok(!configuration.includes(guestPassword));
   assert.equal(f.calls.find(({ mode, req }) => mode === "management" && req.action === "grant").req.password, guestPassword);
+  const updated = { login: "guest", revision: "2".padStart(64, "0") };
+  const changed = await f.manage("changePairAccount", receipt, { ...updated, operation: "editLabel", field: "device", value: "Tablet" });
+  assert.equal(changed.labels.guest.device, "Tablet");
+  await assert.rejects(f.manage("changePairAccount", receipt, { ...updated, operation: "rotate", password: "stale" }), { code: "roster-changed" });
+  await f.manage("changePairAccount", receipt, { ...updated, revision: changed.revision, operation: "rotate", password: "changed elsewhere" });
+  const exported = await f.manage("exportPairProfile", receipt, { login: "guest", includeVpnPassword: true });
+  assert.deepEqual(JSON.parse(exported.configuration).local, { eap_id: "guest", shared_secret: "changed elsewhere" });
+});
+
+test("selected IKEv2 entry export verifies the roster, endpoint and credential shape", async () => {
+  let mode = "valid";
+  const password = "current entry account password";
+  const f = fixture((role, operation, request) => {
+    if (operation !== "management" || request.action !== "profile") return;
+    assert.equal(role, "entry");
+    const file = nativeProfile("ikev2", request.login);
+    const record = JSON.parse(file.content);
+    if (request.includeVpnPassword === true || mode === "unsolicited") record.local.shared_secret = password;
+    if (mode === "foreign") record.remote.addr = exit.address;
+    if (mode === "wrong-user") record.local.eap_id = "another";
+    if (mode === "extra") record.local.sshPassword = "fake SSH value";
+    return { ...file, content: JSON.stringify(record) };
+  });
+  const review = await f.review({ entryProtocol: "ikev2" });
+  await f.deploy(review, { password: "first owner value" });
+  await f.manage("changePairAccount", review, { operation: "grant", revision: initialRevision, login: "guest", password });
+  const selected = { login: "guest", includeVpnPassword: true };
+  const exportOne = () => f.manage("exportPairProfile", review, selected);
+  assert.deepEqual(JSON.parse((await exportOne()).configuration).local, { eap_id: "guest", shared_secret: password });
+  for (mode of ["foreign", "wrong-user", "extra"]) await assert.rejects(exportOne(), { code: "invalid-profile" });
+  mode = "unsolicited";
+  await assert.rejects(f.profile(review, "guest"), { code: "invalid-profile" });
+  await assert.rejects(f.manage("exportPairProfile", review, { includeVpnPassword: true }), { code: "invalid-login" });
+  await f.manage("changePairAccount", review, { operation: "revoke", revision: "2".padStart(64, "0"), login: "guest" });
+  await assert.rejects(exportOne(), { code: "account-unavailable" });
 });
 
 test("checks architecture assets before a worker route and binds the transfer to each required pinned role", async () => {
@@ -641,6 +689,20 @@ test("reopens only matching pinned owned nodes with the original login and stays
   await assert.rejects(otherBridge.adopt(), { code: "ownership-mismatch" });
 });
 
+test("runtime identities are scoped to each pinned pair role and disclose only verified digests", async () => {
+  let invalid = false;
+  const run = fixture((role, mode, req) => mode === "management" && req.action === "runtime-info"
+    ? { hashes: role === "entry" ? [invalid ? "unknown" : digest] : [], raw: "private fields" } : undefined);
+  const review = await run.review();
+  await run.deploy(review);
+  const options = { action: "pairRuntimeInfo" };
+  assert.deepEqual(await run.manage("pairTools", review, options), { readings: [
+    { role: "entry", hashes: [digest] }, { role: "exit", hashes: [] },
+  ] });
+  invalid = true;
+  await assert.rejects(run.manage("pairTools", review, options), { code: "step-rejected" });
+});
+
 test("the last reviewed recipe remains manageable only on matching installed roles", async () => {
   const run = fixture();
   const current = await run.review();
@@ -736,7 +798,7 @@ test("larger SSH limits apply only to recovery export and rehearsal", async () =
     const calls = [];
     client.exec = (command, options, callback) => {
       const channel = new EventEmitter();
-      channel.stderr = { resume() {} };
+      channel.stderr = new EventEmitter();
       channel.write = (message) => calls.push(message);
       channel.destroy = () => {};
       channel.end = () => {
@@ -771,7 +833,7 @@ test("worker transfer uses the same fixed SSH input with the exact reviewed topo
   client.exec = (command, options, callback) => {
     assert.match(command, /^\/usr\/bin\/python3 -I -B -c /);
     const channel = new EventEmitter();
-    channel.stderr = { resume() {} };
+    channel.stderr = new EventEmitter();
     channel.write = (part) => payload.push(part);
     channel.end = () => {
       channel.emit("data", Buffer.from('{"ready":true}'));

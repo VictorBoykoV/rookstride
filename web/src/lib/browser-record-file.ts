@@ -11,6 +11,19 @@ type ServerRecord = NonNullable<ReturnType<typeof readServerRecord>>;
 type OwnerServer = { server: ServerRecord; password?: string };
 export type OwnerSetup = { label: string; entry: OwnerServer; exit?: OwnerServer };
 
+export function updateSavedSshPassword(setup: OwnerSetup, target: { address: string; sshPort: number; fingerprint: string; sshUser?: string; keyType?: string }, password: string): OwnerSetup {
+  function update(member: OwnerServer) {
+    const { server } = member;
+    if (!member.password || server.address !== target.address || server.sshPort !== target.sshPort ||
+        server.fingerprint !== target.fingerprint || server.keyType !== target.keyType ||
+        (server.sshUser ?? "root") !== (target.sshUser ?? "root")) return member;
+    return { ...member, password };
+  }
+  const entry = update(setup.entry);
+  const exit = setup.exit && update(setup.exit);
+  return entry === setup.entry && exit === setup.exit ? setup : { ...setup, entry, ...(exit && { exit }) };
+}
+
 function encode(bytes: Uint8Array) {
   return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
 }
@@ -143,6 +156,11 @@ function readWorkspaceServer(value: unknown): OwnerServer {
   return { server, ...(typeof value.password === "string" && { password: value.password }) };
 }
 
+export function validOwnerSetupLabel(label: unknown): label is string {
+  return typeof label === "string" && Boolean(label.trim()) && Array.from(label).length <= 80 &&
+    !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(label);
+}
+
 function readWorkspace(value: unknown): OwnerSetup[] {
   if (!fields(value, ["servers", "setups"]) || !Array.isArray(value.servers) || !Array.isArray(value.setups) ||
       value.setups.length < 1 || value.setups.length > ownerSetupLimit || value.servers.length > 2 * ownerSetupLimit)
@@ -157,8 +175,7 @@ function readWorkspace(value: unknown): OwnerSetup[] {
     return servers[index];
   }
   const setups = value.setups.map((item: unknown) => {
-    if (!fields(item, ["label", "entry"], ["exit"]) || typeof item.label !== "string" || !item.label.trim() ||
-        Array.from(item.label).length > 80 || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(item.label)) throw new Error("setup");
+    if (!fields(item, ["label", "entry"], ["exit"]) || !validOwnerSetupLabel(item.label)) throw new Error("setup");
     return { label: item.label, entry: member(item.entry), ...(Object.hasOwn(item, "exit") && { exit: member(item.exit) }) };
   });
   if (selected.size !== servers.length) throw new Error("unused server");

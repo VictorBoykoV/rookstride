@@ -143,7 +143,7 @@ if (delegatedMode !== undefined && (delegatedMode !== "1" || !checkBrowser || !a
 const delegated = delegatedMode === "1"
   ? (await import("./pilot-admin-sign-in.mjs")).createPilotAdminSignIn({ reserveTargets })
   : undefined;
-function flexibleService() {
+function flexibleService(pairDecisionAccess) {
   return createGatewayService(
       ({ address, sshPort, fingerprint, keyType }) => startWorker({
         dir,
@@ -168,7 +168,7 @@ function flexibleService() {
         recordOperationPhase: operations?.record,
         pairFactory: (options) => createWorkbenchPair({
           ...options, allowMixedExits: true, allowAllPairMethods: true, allowExitReplacementReview: true,
-          allowMemberReplacement: true,
+          allowMemberReplacement: true, pairDecisionAccess,
         }),
       },
     );

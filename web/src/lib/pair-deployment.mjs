@@ -1,8 +1,8 @@
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { executePairRequest, executePairRuntime, loadPairRecipe, openRelayedPairSsh, pairRemoteRejections } from "../../scripts/pair-ssh.mjs";
+import { executePairRequest, executePairRuntime, loadPairRecipe, novemberPairDigest, openRelayedPairSsh, pairRemoteRejections } from "../../scripts/pair-ssh.mjs";
 import { openSsh, verifiedRouteArchive } from "../../scripts/gateway-ssh.mjs";
-import { accountCreationFields, isMixedPairEntry, isMixedPairExit, pairEntryPorts, pairExitPorts, pairProfileExtension, readServerRecord, ubuntuVersions, validVpnPassword } from "./gateway-input.mjs";
+import { accountCreationFields, accountLabelFields, isMixedPairEntry, isMixedPairExit, pairEntryPorts, pairExitPorts, pairProfileExtension, readServerRecord, ubuntuVersions, validAccountLabel, validVpnPassword } from "./gateway-input.mjs";
 import { publicDestination } from "./gateway-service.mjs";
 
 const version = 1;
@@ -18,6 +18,10 @@ const hex32 = /^[a-f0-9]{32}$/;
 const hex64 = /^[a-f0-9]{64}$/;
 const loginPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 const authFields = ["address", "sshPort", "fingerprint", "keyType", "sshUser"];
+export function validPairFilterPolicy(value) {
+  return value !== null && typeof value === "object" && Object.keys(value).length === 2 &&
+    ["standard", "strong", "strict"].includes(value.level) && typeof value.enabled === "boolean";
+}
 const roles = ["entry", "exit"];
 const workerMethods = new Set(["hysteria2", "outline", "shadowsocks", "trusttunnel", "naive"]);
 const workerArchitectures = ["x86_64", "aarch64"];
@@ -222,7 +226,7 @@ function validVlessProfile(content, endpoint, method, login) {
     (method !== "xhttp" || /^\/[a-f0-9]{48}$/.test(query.path));
 }
 
-function validIkeProfile(content, address, login) {
+function validIkeProfile(content, address, login, includeVpnPassword) {
   const profile = JSON.parse(content);
   const { remote, local, mtu } = profile ?? {};
   const split = profile?.["split-tunneling"];
@@ -234,7 +238,8 @@ function validIkeProfile(content, address, login) {
     typeof remote.cert === "string" && remote.cert.length <= 16_000 &&
     /^[A-Za-z0-9+/]+={0,2}$/.test(remote.cert) &&
     Boolean(new X509Certificate(Buffer.from(remote.cert, "base64"))) &&
-    exactFields(local, ["eap_id"]) && local.eap_id === login &&
+    (exactFields(local, ["eap_id"]) || (includeVpnPassword && exactFields(local, ["eap_id", "shared_secret"]) &&
+      validVpnPassword(local.shared_secret))) && local.eap_id === login &&
     Number.isInteger(mtu) && mtu >= 1280 && mtu <= 1500 &&
     exactFields(split, ["block-ipv4", "block-ipv6"]) && split["block-ipv4"] === true && split["block-ipv6"] === true;
 }
@@ -253,7 +258,7 @@ function validWorkerProfile(content, address, port, method, login) {
     (!keys.includes("obfs") || (typeof profile.obfs === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(profile.obfs)));
 }
 
-function validProfile(profile, review, login) {
+function validProfile(profile, review, login, includeVpnPassword = false) {
   const method = review.entryProtocol ?? "awg";
   const address = review.entry.address;
   const port = pairEntryPorts[method];
@@ -265,7 +270,7 @@ function validProfile(profile, review, login) {
     if (method === "awg") return validAwgProfile(content, endpoint);
     if (method === "openvpn") return validOpenVpnProfile(content, address, port);
     if (method === "xray" || method === "xhttp") return validVlessProfile(content, endpoint, method, login);
-    if (method === "ikev2") return validIkeProfile(content, address, login);
+    if (method === "ikev2") return validIkeProfile(content, address, login, includeVpnPassword);
     return workerMethods.has(method) && validWorkerProfile(content, address, port, method, login);
   } catch {
     return false;
@@ -281,7 +286,7 @@ export function createPairRuntime({
   eligibleTarget = publicDestination,
   wait = (signal) => sleep(2000, undefined, { signal }),
 } = {}) {
-  async function withNodes(options, timeout, operation, allowRelay = false, includeCandidate = false) {
+  async function withNodes(options, timeout, operation, allowRelay = false, includeCandidate = false, recoveryRole = undefined) {
     const entry = target(options.entry, eligibleTarget);
     const exit = target(options.exit, eligibleTarget);
     const nodes = {
@@ -311,6 +316,11 @@ export function createPairRuntime({
     let stage = "preflight";
     let uncertain = false;
     const fail = (code) => { throw new PairDeploymentError(code, stage, uncertain); };
+    function expired(role) {
+      const error = new PairDeploymentError("ssh-expired", stage, uncertain);
+      error.role = role;
+      throw error;
+    }
     const setStage = (next) => {
       stage = next;
       signal.throwIfAborted();
@@ -318,7 +328,7 @@ export function createPairRuntime({
     };
     try {
       signal.throwIfAborted();
-      const recipe = await loadRecipe().catch(() => fail("recipe-unavailable"));
+      let recipe = await loadRecipe(options.review?.bundle).catch(() => fail("recipe-unavailable"));
       if (!hex64.test(recipe?.digest ?? "") || !Buffer.isBuffer(recipe.archive))
         fail("recipe-unavailable");
       const open = async (role, peer) => {
@@ -330,6 +340,8 @@ export function createPairRuntime({
       const results = await bounded(Promise.allSettled(nodeRoles.map((role) => open(role))), signal);
       const failed = results.filter((result) => result.status === "rejected");
       if (failed.some(({ reason }) => reason?.message === "pin")) fail("ssh-pin-mismatch");
+      const expiredIndex = results.findIndex((result) => result.status === "rejected" && result.reason?.message === "ssh-expired");
+      if (expiredIndex >= 0) expired(nodeRoles[expiredIndex]);
       if (failed.some(({ reason }) => reason?.message === "sudo")) fail("ssh-sudo-required");
       if (failed.some(({ reason }) => reason?.authenticationRejected === true)) {
         const error = new PairDeploymentError("ssh-unavailable", stage, uncertain);
@@ -340,6 +352,7 @@ export function createPairRuntime({
         if (!allowRelay || includeCandidate || failed.length !== 1 || failed[0].reason?.unreachable !== true)
           fail("ssh-unavailable");
         const missing = results[0].status === "rejected" ? "entry" : "exit";
+        if (recoveryRole && missing !== recoveryRole) fail("ssh-unavailable");
         const peer = clients[missing === "entry" ? "exit" : "entry"];
         try {
           await bounded(open(missing, peer), signal);
@@ -351,7 +364,7 @@ export function createPairRuntime({
       const send = async (role, args) => {
         const restoreIdentity = args.mode === "restore" && args.request?.action === "identity";
         const applyRemoval = args.mode === "reset" && args.request?.action === "apply";
-        const budget = restoreIdentity || args.mode === "replacement"
+        const budget = restoreIdentity || args.mode === "replacement" || args.mode === "member-recovery"
           ? managementTimeoutMs : applyRemoval ? 105_000 : requestTimeoutMs;
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
         deadline.throwIfAborted();
@@ -360,6 +373,7 @@ export function createPairRuntime({
         } catch (error) {
           if (signal.aborted) fail("interrupted");
           if (deadline.aborted) fail("ssh-command-timeout");
+          if (error?.message === "ssh-expired" && args.mode === "probe") expired(role);
           if (pairRemoteRejections.has(error?.code)) fail(error.code);
           fail(args.request?.command === "preflight" ? "preflight-rejected" : "step-rejected");
         }
@@ -382,13 +396,27 @@ export function createPairRuntime({
       };
       const probes = Object.fromEntries(await Promise.all(nodeRoles.map(async (role) =>
         [role, await send(role, { mode: "probe" })])));
+      if (recoveryRole) {
+        const retainedBundle = probes[recoveryRole === "entry" ? "exit" : "entry"].owner?.bundle;
+        if (hex64.test(retainedBundle ?? "") && retainedBundle !== recipe.digest) {
+          recipe = await loadRecipe(retainedBundle).catch(() => fail("recipe-unavailable"));
+          if (recipe.digest !== retainedBundle || !Buffer.isBuffer(recipe.archive)) fail("recipe-unavailable");
+        }
+      }
       const nodeProbes = Object.values(probes);
       for (const probe of nodeProbes) {
         if (!hex64.test(probe.machine ?? "")) fail("invalid-machine");
         if (probe.os !== "ubuntu" || !/^\d{2}\.\d{2}(?:\.\d+)?$/.test(probe.version ?? ""))
           fail("unsupported-ubuntu");
       }
-      if (new Set(nodeProbes.map((probe) => probe.machine)).size !== nodeRoles.length) fail("same-node");
+      if (new Set(nodeProbes.map((probe) => probe.machine)).size !== nodeRoles.length) {
+        if (includeCandidate || recoveryRole === "entry" || (!recoveryRole && !nodeRoles.every((role) =>
+          probes[role].owner?.role === role && probes[role].owner?.pairId === probes.entry.owner?.pairId))) fail("same-node");
+        const first = (await send("entry", { mode: "boot" })).fingerprint;
+        const second = (await send("exit", { mode: "boot" })).fingerprint;
+        if (!hex64.test(first ?? "") || !hex64.test(second ?? "") || first === second ||
+            first !== (await send("entry", { mode: "boot" })).fingerprint) fail("same-node");
+      }
       return await operation({
         probes, recipe, send, uploadRuntime, fail, setStage, signal,
         nodes,
@@ -419,7 +447,7 @@ export function createPairRuntime({
     // The previous reviewed bundle can still manage an installed pair. Never
     // use a different recipe to continue its installation or restore.
     const previousBundle = "445261dd249dade8e65665df9fff4abf3facfa2a41f038ae427244a1b6c62691";
-    if (review.bundle !== recipe.digest && !(installed && review.bundle === previousBundle))
+    if (review.bundle !== recipe.digest && !(installed && [previousBundle, novemberPairDigest].includes(review.bundle)))
       fail("review-mismatch");
     for (const role of ["entry", "exit"]) {
       if (
@@ -454,9 +482,9 @@ export function createPairRuntime({
       report.role !== ["entry", "exit"][index])) context.fail("preflight-rejected");
   }
 
-  async function checkedRuntimeArchives(context, review) {
+  async function checkedRuntimeArchives(context, review, selected = roles) {
     const assets = new Map();
-    return Promise.all(roles.filter((role) => pairRequiresRuntime(review, role)).map(async (role) => {
+    return Promise.all(selected.filter((role) => pairRequiresRuntime(review, role)).map(async (role) => {
       const architecture = context.probes[role].runtimeArchitecture;
       if (!workerArchitectures.includes(architecture) || !Buffer.isBuffer(context.recipe.routePins))
         context.fail("runtime-unavailable");
@@ -623,15 +651,16 @@ export function createPairRuntime({
   }
 
   async function exportPairProfile(options) {
-    const { review, login = review?.login } = options;
-    if (!validLogin(login)) throw new PairDeploymentError("invalid-login", "preflight");
+    const { review, login = review?.login, includeVpnPassword = false } = options;
+    if (!validLogin(login) || (includeVpnPassword && (!options.login || review?.entryProtocol !== "ikev2")))
+      throw new PairDeploymentError("invalid-login", "preflight");
     return withOwnedNodes({ ...options, review }, readTimeoutMs, async (context) => {
       const snapshot = await ownedNodes(context, review);
       if (!snapshot.entry.users.includes(login)) context.fail("account-unavailable");
       const profile = await managedRequest(context, review, "entry", "management", "profile", {
-        bridge: snapshot.entry.bridge, login,
+        bridge: snapshot.entry.bridge, login, ...(includeVpnPassword && { includeVpnPassword: true }),
       });
-      if (!validProfile(profile, review, login)) context.fail("invalid-profile");
+      if (!validProfile(profile, review, login, includeVpnPassword)) context.fail("invalid-profile");
       return { configuration: profile.content, filename: `rookstride-${login}.${pairProfileExtension(review.entryProtocol)}` };
     });
   }
@@ -666,6 +695,7 @@ export function createPairRuntime({
       users: entry.users,
       revision: entry.revision,
       ...accountCreationFields(entry.users, entry.createdAt),
+      ...accountLabelFields(entry.users, entry.labels),
       entryHealthy: entry.healthy,
       exitHealthy: exit.healthy,
       dnsHealthy: exit.dnsHealthy,
@@ -697,6 +727,51 @@ export function createPairRuntime({
     const { review } = options;
     return withOwnedNodes({ ...options, review }, readTimeoutMs, async (context) =>
       managementView(await ownedNodes(context, review)));
+  }
+
+  async function pairTools(options) {
+    const { review, action, before, after } = options;
+    const updating = action === "pairFilterUpdate";
+    if (!["pairUsage", "pairFilter", "pairFilterUpdate", "pairRuntimeInfo"].includes(action))
+      throw new PairDeploymentError("review-mismatch", "preflight");
+    const count = (n) => Number.isSafeInteger(n) && n >= 0;
+    return withOwnedNodes(options, updating ? managementTimeoutMs : readTimeoutMs, async (context) => {
+      const { entry } = await ownedNodes(context, review);
+      const fields = { bridge: entry.bridge };
+      if (action === "pairRuntimeInfo") {
+        const readings = await Promise.all(roles.map(async (role) => {
+          const result = await managedRequest(context, review, role, "management", "runtime-info", fields);
+          if (!Array.isArray(result.hashes) || result.hashes.length > 8 ||
+              !result.hashes.every((v) => typeof v === "string" && /^(sha256:)?[a-f0-9]{64}$/.test(v)))
+            context.fail("step-rejected");
+          return { role, hashes: result.hashes };
+        }));
+        return { readings };
+      }
+      if (action === "pairUsage") {
+        const report = await managedRequest(context, review, "entry", "management", "traffic", fields);
+        if (report.available === false) return { available: false };
+        if (report.available !== true || !["interface", "active-sessions", "daemon"].includes(report.scope) ||
+            !Array.isArray(report.accounts) || report.accounts.length > entry.users.length ||
+            new Set(report.accounts.map((a) => a.login)).size !== report.accounts.length ||
+            !report.accounts.every((a) => entry.users.includes(a.login) && count(a.upload) && count(a.download)))
+          context.fail("invalid-account-result");
+        return { available: true, scope: report.scope,
+          accounts: report.accounts.map(({ login, upload, download }) => ({ login, upload, download })) };
+      }
+      if (updating) {
+        if (!validPairFilterPolicy(before) || !validPairFilterPolicy(after)) context.fail("review-mismatch");
+        context.beginMutation();
+      }
+      const result = await managedRequest(context, review, "exit", "management",
+        updating ? "filter-update" : "filter-read", updating ? { ...fields, before, after } : fields);
+      const policy = result.policy;
+      if (policy !== null && !validPairFilterPolicy(policy) || updating &&
+          (!policy || after.level !== policy.level || after.enabled !== policy.enabled))
+        context.fail("step-rejected");
+      return { policy: policy && { level: policy.level, enabled: policy.enabled },
+        ...(count(result.queries) && count(result.blocked) && { queries: result.queries, blocked: result.blocked }) };
+    });
   }
 
   async function reviewPairMemberReplacement(options) {
@@ -737,6 +812,53 @@ export function createPairRuntime({
     }, false, true);
   }
 
+  async function recoverySurvivor(context, review, role) {
+    const retained = role === "entry" ? "exit" : "entry";
+    const node = await managedRequest(context, review, retained, "management", "node");
+    if (node.role !== retained || node.pairId !== review.pairId || !hex64.test(node.bridge ?? "") ||
+        !Number.isSafeInteger(node.topologyRevision) || node.topologyRevision < 1 ||
+        (retained === "entry" ? !validRoster(node) : !node.healthy || !node.dnsHealthy))
+      context.fail("ownership-mismatch");
+    return node;
+  }
+
+  async function reviewPairMemberRecovery(options) {
+    const { role, retired } = options;
+    const retained = role === "entry" ? "exit" : "entry";
+    if (!roles.includes(role) || !readServerRecord(retired) || !eligibleTarget(retired.address) ||
+        (role === "entry" && !validLogin(options.login))) throw new PairDeploymentError("invalid-node", "preflight");
+    if (roles.some(name => options[name]?.address === retired.address || options[name]?.fingerprint === retired.fingerprint))
+      throw new PairDeploymentError("same-node", "preflight");
+    return withNodes(options, readTimeoutMs, async (context) => {
+      const { nodes, probes, recipe, fail } = context;
+      const candidate = probes[role];
+      const owner = probes[retained].owner;
+      if (!owner || owner.role !== retained || owner.resetting || !hex32.test(owner.pairId ?? "") ||
+          owner.bundle !== recipe.digest || (owner.entryProtocol !== undefined && !isMixedPairEntry(owner.entryProtocol)) ||
+          (owner.exitProtocol !== undefined && !isMixedPairExit(owner.exitProtocol))) fail("ownership-mismatch");
+      if (candidate.owner !== null) fail("occupied");
+      if (!ubuntuVersions.includes(candidate.version) || !workerArchitectures.includes(candidate.runtimeArchitecture))
+        fail("unsupported-ubuntu");
+      if (role === "entry" && candidate.standaloneDnsPresent !== false) fail("entry-dns-conflict");
+      const previous = {
+        version, pairId: owner.pairId, bundle: recipe.digest,
+        ...(owner.entryProtocol && { entryProtocol: owner.entryProtocol }),
+        ...(owner.exitProtocol && { exitProtocol: owner.exitProtocol }),
+        [retained]: reviewNode(probes[retained], nodes[retained]), [role]: retired,
+      };
+      const before = await recoverySurvivor(context, previous, role);
+      previous.login = role === "entry" ? options.login : before.owner;
+      const next = { ...previous, [role]: reviewNode(candidate, nodes[role]) };
+      const check = await query(context, next, role, "preflight");
+      if (check.ready !== true || check.role !== role) fail("preflight-rejected");
+      await checkedRuntimeArchives(context, next, [role]);
+      const after = await recoverySurvivor(context, previous, role);
+      if (["bridge", "topologyRevision", "revision"].some((key) => before[key] !== after[key])) fail("revision-changed");
+      return { previous, candidateReview: next, lost: true, bridge: after.bridge,
+        topologyRevision: after.topologyRevision, ...(role === "exit" && { roster: after.revision }) };
+    }, true, false, role);
+  }
+
   async function reviewPairExitReplacement(options) {
     if (!options.review || options.review.entryProtocol || options.review.exitProtocol)
       throw new PairDeploymentError("replacement-unsupported", "preflight");
@@ -747,29 +869,42 @@ export function createPairRuntime({
   async function replacePairMember(options) {
     const { review, plan, role, operation, action, receipt, login } = options;
     if (!review || !plan || !roles.includes(role) || !hex32.test(operation ?? "") ||
-        !["prepare", "accept", "rollback", "profile"].includes(action) ||
+        !["prepare", "accept", "rollback", "profile", "reconnect"].includes(action) ||
         plan.candidateReview?.pairId !== review.pairId ||
         plan.candidateReview?.bundle !== review.bundle ||
         (!receipt && action !== "prepare"))
       throw new PairDeploymentError("review-mismatch", "preflight");
-    return withNodes({ ...options, review }, restoreTimeoutMs, async (context) => {
+    const lost = plan.lost === true;
+    const next = plan.candidateReview;
+    const retained = role === "entry" ? "exit" : "entry";
+    const targets = lost ? { ...options, [role]: options.candidate, review: next } : { ...options, review };
+    return withNodes(targets, restoreTimeoutMs, async (context) => {
       const { probes, nodes, fail, setStage } = context;
-      const next = plan.candidateReview;
+      if (lost) {
+        if (probes[retained].machine !== review[retained].machine || probes[retained].version !== review[retained].ubuntu)
+          fail("review-mismatch");
+        nodes.candidate = nodes[role];
+        probes.candidate = probes[role];
+        const send = context.send;
+        context.send = (target, args) => send(target === "candidate" ? role : target, args);
+      }
       if (authFields.some((key) => next[role][key] !== nodes.candidate[key]) ||
           probes.candidate.machine !== next[role].machine || probes.candidate.version !== next[role].ubuntu ||
-          !roles.every((name) => {
+          !(lost ? [retained] : roles).every((name) => {
             const owner = probes[name].owner;
-            return owner?.pairId === review.pairId && owner.bundle === review.bundle && owner.role === name;
+            return owner?.pairId === review.pairId && owner.bundle === review.bundle && owner.role === name &&
+              !owner.resetting && owner.entryProtocol === review.entryProtocol && owner.exitProtocol === review.exitProtocol;
           }))
         fail("ownership-mismatch");
       const candidateOwner = probes.candidate.owner;
       if (candidateOwner && (candidateOwner.pairId !== review.pairId ||
-          candidateOwner.bundle !== review.bundle || candidateOwner.role !== role))
+          candidateOwner.bundle !== review.bundle || candidateOwner.role !== role || candidateOwner.resetting ||
+          candidateOwner.entryProtocol !== review.entryProtocol || candidateOwner.exitProtocol !== review.exitProtocol))
         fail("ownership-mismatch");
 
       const command = (target, commandReview, member, step, fields = {}) => context.send(target, {
         bundle: review.bundle,
-        mode: "replacement",
+        mode: lost ? "member-recovery" : "replacement",
         request: { ...envelope(commandReview, member), action: step, operation, ...fields },
       });
       const original = (member, step, fields) => command(member, review, member, step, fields);
@@ -781,7 +916,7 @@ export function createPairRuntime({
       };
       const exitAddress = async (target, selected) => {
         const report = await command(target, selected, "exit", "endpoint");
-        if (report.configured !== true || !eligibleTarget(report.exit_ip)) fail("exit-route-unavailable");
+        if (report.configured !== true || !eligibleTarget(report.exit_ip) || report.exit_ip === next.entry.address) fail("exit-route-unavailable");
         return report.exit_ip;
       };
       const nativeStep = async (member, step, state, fields) => {
@@ -791,14 +926,34 @@ export function createPairRuntime({
           fail("step-rejected");
         return result;
       };
+      if (action === "reconnect") {
+        if (!lost || !candidateOwner || !eligibleTarget(receipt.expectedExitIp)) fail("ownership-mismatch");
+        if (role === "exit") {
+          const status = await original("entry", "status");
+          if (status.operation !== operation || status.deployment !== review.pairId ||
+              !["active", "accepted"].includes(status.state) || status.expected_exit_ip !== receipt.expectedExitIp ||
+              status.new_exit !== next.exit.address) fail("revision-changed");
+        } else {
+          const status = await original("exit", "check-entry-bridge", { revision: plan.topologyRevision, entry_endpoint: next.entry.address });
+          if (status.ready !== true) fail("revision-changed");
+        }
+        return { state: "clientCheck" };
+      }
       if (action === "profile") {
         if (role !== "entry" || !candidateOwner || !validLogin(login)) fail("account-unavailable");
-        const profile = await candidate("profile", { login });
-        if (!validProfile(profile, next, login)) fail("invalid-profile");
-        return { configuration: profile.content, filename: `rookstride-${login}.conf` };
+        const includeVpnPassword = lost && next.entryProtocol === "ikev2" && login === next.login;
+        const profile = await candidate("profile", { login, ...(includeVpnPassword && { includeVpnPassword: true }) });
+        if (!validProfile(profile, next, login, includeVpnPassword) || includeVpnPassword &&
+            !validVpnPassword(JSON.parse(profile.content).local.shared_secret)) fail("invalid-profile");
+        return { configuration: profile.content, filename: `rookstride-${login}.${pairProfileExtension(next.entryProtocol)}` };
       }
       if (action === "prepare") {
-        if (!options.resume) {
+        if (lost && !options.resume) {
+          if (candidateOwner) fail("occupied");
+          const before = await recoverySurvivor(context, review, role);
+          if (before.topologyRevision !== plan.topologyRevision || before.bridge !== plan.bridge ||
+              before.revision !== plan.roster) fail("revision-changed");
+        } else if (!lost && !options.resume) {
           const before = await ownedNodes(context, review);
           if (before.entry.revision !== plan.roster || before.entry.bridge !== plan.bridge ||
               before.entry.topologyRevision !== plan.topologyRevision) fail("revision-changed");
@@ -806,8 +961,9 @@ export function createPairRuntime({
         }
         const check = await query(context, next, role, "preflight", {}, "candidate");
         if (check.ready !== true || check.role !== role) fail("preflight-rejected");
-        const previousExitIp = await exitAddress("exit", review);
-        const policy = await original("exit", "policy");
+        if (lost) await prepareRuntime(context, next, await checkedRuntimeArchives(context, next, [role]));
+        const previousExitIp = lost && role === "exit" ? undefined : await exitAddress("exit", review);
+        const policy = lost && role === "exit" ? { level: "standard", enabled: true } : await original("exit", "policy");
         if (typeof policy.enabled !== "boolean") fail("exit-dns-unavailable");
         const binding = { revision: plan.topologyRevision, candidate: nodes.candidate.address };
 
@@ -832,6 +988,20 @@ export function createPairRuntime({
           setStage("activate");
           await nativeStep("entry", "cutover", "active", { roster: plan.roster });
           return traffic;
+        }
+        if (lost) {
+          setStage("entry-bootstrap");
+          await configureCandidate("bootstrap", { login: next.login, password: options.freshPassword, statistics: false });
+          setStage("entry-configure");
+          const transport = await original("exit", "bridge");
+          await confirmEntryResolver(context, next, transport);
+          await configureCandidate("configure", { transport });
+          const checks = { expected_exit_ip: previousExitIp, filtering_enabled: policy.enabled, repeat: true };
+          for (const stage of ["verify", "activate"]) {
+            setStage(stage);
+            await configureCandidate(stage, checks);
+          }
+          return { state: "clientCheck", previousExitIp, expectedExitIp: previousExitIp, policy };
         }
         context.beginMutation();
         await nativeStep("entry", "prepare-entry", ["entry-prepared", "awaiting-endpoint-switch"], {
@@ -858,11 +1028,12 @@ export function createPairRuntime({
         return traffic;
       }
 
-      if (!candidateOwner || !eligibleTarget(receipt.previousExitIp) || !eligibleTarget(receipt.expectedExitIp))
+      if (!candidateOwner || (!(lost && role === "exit") && !eligibleTarget(receipt.previousExitIp)) || !eligibleTarget(receipt.expectedExitIp))
         fail("ownership-mismatch");
       const advance = { revision: plan.topologyRevision + 1 };
       context.beginMutation();
       if (action === "rollback") {
+        if (lost) fail("rollback-unavailable");
         if (role === "exit") {
           await nativeStep("entry", "rollback", "rolled-back", { previous_exit_ip: receipt.previousExitIp });
         } else {
@@ -877,11 +1048,17 @@ export function createPairRuntime({
         await nativeStep("entry", "accept", "accepted");
         if ((await candidate("record-revision", advance)).revision !== advance.revision) fail("revision-changed");
       } else {
+        if (lost) {
+          const survivor = await original("exit", "check-entry-bridge", {
+            revision: plan.topologyRevision, entry_endpoint: next.entry.address,
+          });
+          if (survivor.ready !== true) fail("revision-changed");
+        }
         const checked = await candidate("verify-candidate", {
           expected_exit_ip: receipt.expectedExitIp, filtering_enabled: receipt.policy.enabled,
         });
         if (checked.verified !== true || checked.deployment !== review.pairId) fail("health-unavailable");
-        await nativeStep("entry", "commit", "accepted");
+        if (!lost) await nativeStep("entry", "commit", "accepted");
         const records = await Promise.all([
           candidate("record-revision", advance),
           original("exit", "record-revision", { ...advance, entry_endpoint: next.entry.address }),
@@ -889,27 +1066,32 @@ export function createPairRuntime({
         if (records.some(({ revision }) => revision !== advance.revision)) fail("revision-changed");
       }
       return { state: "accepted", review: next };
-    }, false, true);
+    }, lost, !lost, lost ? role : undefined);
   }
 
   async function changePairAccount(options) {
-    const { review, operation, login, revision, password } = options;
-    if (!["grant", "revoke"].includes(operation) || !validLogin(login) ||
+    const { review, operation, login, revision, password, field, value } = options;
+    if (!["grant", "revoke", "editLabel", "rotate"].includes(operation) || !validLogin(login) ||
+        (operation === "editLabel" && !validAccountLabel(field, value)) ||
+        (operation === "rotate" && review?.entryProtocol !== "ikev2") ||
         typeof revision !== "string" || !hex64.test(revision))
       throw new PairDeploymentError("invalid-account", "preflight");
-    if (review?.entryProtocol === "ikev2" && operation === "grant" ? !validVpnPassword(password) : password !== undefined)
+    if (review?.entryProtocol === "ikev2" && ["grant", "rotate"].includes(operation) ? !validVpnPassword(password) : password !== undefined)
       throw new PairDeploymentError("invalid-password", "preflight");
     return withOwnedNodes({ ...options, review }, managementTimeoutMs, async (context) => {
       const snapshot = await ownedNodes(context, review);
       if (revision !== snapshot.entry.revision) context.fail("roster-changed");
-      if (login === snapshot.entry.owner || (operation === "grant") === snapshot.entry.users.includes(login))
+      if ((login === snapshot.entry.owner && operation !== "editLabel") || (operation === "grant") === snapshot.entry.users.includes(login))
         context.fail("account-unavailable");
       context.beginMutation();
       const roster = await managedRequest(context, review, "entry", "management", operation, {
         login, revision, bridge: snapshot.entry.bridge, ...(password !== undefined && { password }),
+        ...(operation === "editLabel" && { field, value }),
       });
-      if (!validRoster(roster) || roster.owner !== review.login || roster.revision === revision ||
-          (operation === "grant") !== roster.users.includes(login))
+      if (!validRoster(roster) || roster.owner !== review.login ||
+          (["grant", "revoke"].includes(operation) && roster.revision === revision) ||
+          (operation === "editLabel" && roster.labels?.[login]?.[field] !== value) ||
+          (operation !== "revoke") !== roster.users.includes(login))
         context.fail("invalid-account-result");
       const updated = await ownedNodes(context, review);
       if (updated.entry.revision !== roster.revision) context.fail("roster-changed");
@@ -1113,14 +1295,14 @@ export function createPairRuntime({
   }
 
   return {
-    inspectPairServers, reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement, changePairAccount,
-    reviewPairRemoval, reviewPairExitReplacement, reviewPairMemberReplacement, replacePairMember,
+    inspectPairServers, reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement, changePairAccount, pairTools,
+    reviewPairRemoval, reviewPairExitReplacement, reviewPairMemberReplacement, reviewPairMemberRecovery, replacePairMember,
     removePair, capturePairRecovery, rehearsePairRecovery, reviewPairRestoreRuntime, restorePair,
   };
 }
 
 export const {
-  inspectPairServers, reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement, changePairAccount,
-  reviewPairRemoval, reviewPairExitReplacement, reviewPairMemberReplacement, replacePairMember,
+  inspectPairServers, reviewPair, deployPair, exportPairProfile, adoptPair, readPairManagement, changePairAccount, pairTools,
+  reviewPairRemoval, reviewPairExitReplacement, reviewPairMemberReplacement, reviewPairMemberRecovery, replacePairMember,
   removePair, capturePairRecovery, rehearsePairRecovery, reviewPairRestoreRuntime, restorePair,
 } = createPairRuntime();

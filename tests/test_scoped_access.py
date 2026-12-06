@@ -113,6 +113,7 @@ class ScopedAccessTest(unittest.TestCase):
   with self.assertRaises(a.Denied):self.mutate(r['account'],obj=self.obj2,login='alice')
   with self.assertRaises(a.Denied):self.mutate(r['account'],login='alice',protocol='openvpn')
   with self.assertRaises(a.Denied):self.mutate(r['account'],login='alice',command='id')
+  with self.assertRaises(a.Denied):self.mutate(r['account'],'users.profile',login='alice',include_vpn_password=True)
   self.assertFalse(self.effects.calls)
  def test_current_role_used_without_reenrollment_or_vpn_rewrite(self):
   _,r=self.enroll();self.mutate(r['account'],login='alice',password='same-old-password');saved=dict(self.effects.users)

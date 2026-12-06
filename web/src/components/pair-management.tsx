@@ -2,11 +2,14 @@
 
 import { useEffect, useEffectEvent, useId, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { useMessages } from "@/i18n/client";
+import { webSupportReport } from "@/lib/gateway-input.mjs";
+import { SupportReport } from "./owner-workspace";
 import { gatewayMessage } from "@/lib/gateway-messages";
 import {
-  clearServerPassword, pinServerConnection, readServerConnection, ServerConnectionFields, useHostKeyReview,
+  clearServerPassword, PasswordField, pinServerConnection, readServerConnection, ServerConnectionFields, useHostKeyReview,
 } from "./server-connection-fields";
-import { AccountActions, AccountTable, ConnectionProfileAction, ProfileActions } from "./guided-workspace";
+import { AccountActions, AccountLabelEditor, AccountTable, ConnectionProfileAction, ProfileActions, ProfileDownloadOptions, type AccountLabels, type LabelChange, type DeviceDownload } from "./guided-workspace";
+import { useSshPasswordRenewal, type RenewedPassword } from "./ssh-password-renewal";
 import styles from "./server-setup.module.css";
 import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
 
@@ -22,6 +25,7 @@ type PairView = {
   users: string[];
   revision: string;
   createdAt?: Record<string, number>;
+  labels?: AccountLabels;
   entryHealthy: boolean;
   exitHealthy: boolean;
   dnsHealthy: boolean;
@@ -46,6 +50,8 @@ type ReplacementProgress = {
 
 type Props = {
   owner: string;
+  reportProtocols?: { entry: string; exit: string };
+  onPasswordVerified?: RenewedPassword;
   passwordForGuest?: boolean;
   guided?: boolean;
   showOverview?: boolean;
@@ -63,13 +69,15 @@ type Props = {
   memberReplacement?: boolean;
   updateMember?: (role: ReplacementRole, member: { address: string; os: string }) => void;
   download: (login: string) => void;
+  exportDevice?: DeviceDownload;
   addToBundle?: (login: string) => void;
   remove: (review: string, confirmation: string) => void;
+  canReconfigure?: boolean;
   notify: (message: string) => void;
 };
 
-function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplacement, updateMember, owner }: Pick<Props,
-  "busy" | "post" | "run" | "notify" | "memberReplacement" | "updateMember" | "owner"> & {
+function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplacement, updateMember, owner, onPasswordVerified }: Pick<Props,
+  "busy" | "post" | "run" | "notify" | "memberReplacement" | "updateMember" | "owner" | "onPasswordVerified"> & {
   discover: NonNullable<Props["discoverReplacement"]>;
 }) {
   const copy = useMessages("manage");
@@ -79,6 +87,7 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
   const [progress, setProgress] = useState<ReplacementProgress | null>(null);
   const [passwordEpoch, resetPasswordVisibility] = useState(0);
   const { review: reviewHostKey, dialog } = useHostKeyReview();
+  const passwordRenewal = useSshPasswordRenewal(onPasswordVerified);
 
   function inspect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,9 +107,11 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
         pinServerConnection(form, candidate);
       }
       clearServerPassword(form, data);
-      const pending = post({ action: "pairExitReplacementReview", candidate, ...(memberReplacement && { role }) }, signal);
+      const response = await passwordRenewal.check({ candidate }, () =>
+        post({ action: "pairExitReplacementReview", candidate, ...(memberReplacement && { role }) }, signal),
+        (body) => post(body, signal));
       candidate.password = null;
-      const response = await pending;
+      if (!response) return;
       const result = await response.json().catch(() => null);
       if (signal.aborted) return;
       if (!response.ok) {
@@ -172,8 +183,9 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
           <button className="button secondary" type="submit">{memberReplacement ? text.checkMember : text.check}</button>
         </fieldset>
       </form>
-      <WorkerQueueStatus actions={["discoverHostKey", "pairExitReplacementReview"]} />
+      <WorkerQueueStatus actions={["discoverHostKey", "pairExitReplacementReview", "renewSshPassword"]} />
       {dialog}
+      {passwordRenewal.dialog}
       {replacement && (
         <div role="status">
           <h4>{text.passed}</h4>
@@ -239,6 +251,7 @@ async function readView(response: Response, owner: string): Promise<PairView> {
     users: [...new Set(view.users)].filter((login) => login !== owner),
     revision: view.revision,
     createdAt: view.createdAt,
+    labels: view.labels,
     entryHealthy: view.entryHealthy,
     exitHealthy: view.exitHealthy,
     dnsHealthy: view.dnsHealthy,
@@ -264,10 +277,10 @@ export async function savePairFile(
   return true;
 }
 
-async function readPairFile(
+export async function readPairFile(
   response: Response,
   signal: AbortSignal,
-  maximum: number,
+  maximum = 128 * 1024,
 ) {
   if (
     !response.ok ||
@@ -324,6 +337,7 @@ export function isCanonicalArchiveCode(code: string) {
 
 export function PairManagement({
   owner,
+  reportProtocols,
   passwordForGuest = false,
   guided = false,
   showOverview = true,
@@ -338,15 +352,18 @@ export function PairManagement({
   updateMember,
   run,
   download,
+  exportDevice,
   addToBundle,
   remove,
+  canReconfigure = false,
   notify,
+  onPasswordVerified,
 }: Props) {
   const copy = useMessages("manage");
   const text = copy.pair.management;
   const [view, setView] = useState<PairView | null>(null);
   const [revoke, setRevoke] = useState("");
-  const [removal, setRemoval] = useState("");
+  const [removal, setRemoval] = useState<{ review: string; reconfigure: boolean }>();
   const [archiveSource, setArchiveSource] = useState<"file" | "code">("file");
   const [droppedArchive, setDroppedArchive] = useState<File | null>(null);
   const [recoveryCode, setRecoveryCode] = useState("");
@@ -376,13 +393,14 @@ export function PairManagement({
     }
   }, [guided, showAccounts, connectOnly, busy, view]);
 
-  function account(operation: "grant" | "revoke", login: string, vpnPassword?: string, onApplied?: () => void) {
-    if (busy || !view || login === owner || !pairLogin.test(login)) return;
+  function account(operation: "grant" | "revoke" | "rotate" | "editLabel", login: string, vpnPassword?: string, onApplied?: () => void, label?: LabelChange) {
+    if (busy || !view || (login === owner && operation !== "editLabel") || !pairLogin.test(login)) return;
     const revision = view.revision;
     run(async (signal) => {
       try {
         const response = await post(
           { action: "pairAccount", operation, login, revision, confirmed: true,
+            ...label,
             ...(vpnPassword && { vpnPassword }) },
           signal,
         );
@@ -390,7 +408,7 @@ export function PairManagement({
         if (signal.aborted) return;
         setView(result);
         setRevoke("");
-        setRemoval("");
+        setRemoval(undefined);
         onApplied?.();
         notify(text.saved);
       } catch (error) {
@@ -417,10 +435,10 @@ export function PairManagement({
     account("grant", login, passwordForGuest && typeof password === "string" ? password : undefined, () => form.reset());
   }
 
-  function reviewRemoval() {
-    setRemoval("");
+  function reviewRemoval(reconfigure: boolean) {
+    setRemoval({ review: "", reconfigure });
     run(async (signal) => {
-      const response = await post({ action: "pairRemoveReview" }, signal);
+      const response = await post({ action: "pairRemoveReview", ...(reconfigure && { reconfigure: true }) }, signal);
       const result = await response.json().catch(() => null);
       if (
         !response.ok ||
@@ -428,7 +446,7 @@ export function PairManagement({
         !/^[A-Za-z0-9_-]{32}$/.test(result.review)
       )
         throw new Error("pair removal review");
-      if (!signal.aborted) setRemoval(result.review);
+      if (!signal.aborted) setRemoval({ review: result.review, reconfigure });
     }, text.removeReviewFailed);
   }
 
@@ -436,8 +454,8 @@ export function PairManagement({
     event.preventDefault();
     const form = event.currentTarget;
     const confirmation = new FormData(form).get("confirmation");
-    if (busy || !removal || confirmation !== removalConfirmation) return;
-    remove(removal, confirmation);
+    if (busy || !removal?.review || confirmation !== removalConfirmation) return;
+    remove(removal.review, confirmation);
   }
 
   function selectArchiveSource(source: "file" | "code") {
@@ -558,10 +576,8 @@ export function PairManagement({
         />
       </label>
       {passwordForGuest && (
-        <label>
-          {copy.pair.vpnPassword}
-          <input type="password" name="vpnPassword" autoComplete="new-password" required maxLength={127} disabled={busy} />
-        </label>
+        <PasswordField label={copy.pair.vpnPassword} name="vpnPassword" autoComplete="new-password"
+          required maxLength={127} disabled={busy} generate />
       )}
       <button className="button secondary" type="submit" disabled={busy}>
         {text.grant}
@@ -569,6 +585,11 @@ export function PairManagement({
       <WorkerQueueStatus actions={["pairAccount"]} intent="grant" />
     </form>
   );
+
+  function editLabel(login: string) {
+    return exportDevice && view && <AccountLabelEditor login={login} labels={view.labels} busy={busy}
+      save={(label) => account("editLabel", login, undefined, undefined, label)} />;
+  }
 
   function guestActions(login: string) {
     return (
@@ -599,6 +620,21 @@ export function PairManagement({
         </>
       ) : (
         <ProfileActions login={login} disabled={busy} download={() => download(login)} addToBundle={addToBundle && (() => addToBundle(login))}>
+          {exportDevice && <ProfileDownloadOptions login={login} busy={busy} download={exportDevice} needsPassword={passwordForGuest} />}
+          {editLabel(login)}
+          {exportDevice && passwordForGuest && <details className={styles.downloadNames}>
+            <summary>{copy.guests.rotate}</summary>
+            <form autoComplete="off" onSubmit={(event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const password = String(new FormData(form).get("vpnPassword") ?? "");
+              account("rotate", login, password, () => form.reset());
+            }}>
+              <fieldset disabled={busy}><legend><bdi>{login}</bdi></legend>
+                <PasswordField label={copy.guests.newPassword} name="vpnPassword" autoComplete="new-password" required maxLength={127} generate disabled={busy} />
+                <button type="submit" className="button secondary">{copy.guests.confirmRotation}</button></fieldset>
+            </form>
+          </details>}
           <button
             className="button secondary"
             type="button"
@@ -614,7 +650,8 @@ export function PairManagement({
 
   if (connectOnly) return (
     <>
-      <ConnectionProfileAction owner={owner} busy={busy} download={download} connectGuide={connectGuide} />
+      <ConnectionProfileAction owner={owner} busy={busy} download={download} connectGuide={connectGuide}
+        exportDevice={exportDevice} needsPassword={passwordForGuest} />
       <WorkerQueueStatus actions={["pairProfile"]} />
     </>
   );
@@ -654,6 +691,7 @@ export function PairManagement({
             ))}
           </ul>
           {guided && <p>{copy.workspace.pairDns}</p>}
+          {reportProtocols && <SupportReport report={webSupportReport("pair", "installed", reportProtocols.entry, reportProtocols.exit, view)} />}
         </>
       )}
       {showAccounts && (
@@ -662,7 +700,10 @@ export function PairManagement({
           {guided ? (
             <AccountTable owner={owner} users={view?.users ?? []} createdAt={view?.createdAt} actions={(login) =>
               login === owner ? <ProfileActions login={login} disabled={busy} download={() => download(login)}
-                addToBundle={addToBundle && (() => addToBundle(login))} />
+                addToBundle={addToBundle && (() => addToBundle(login))}>
+                {exportDevice && <ProfileDownloadOptions login={login} busy={busy} download={exportDevice} needsPassword={passwordForGuest} />}
+                {editLabel(login)}
+              </ProfileActions>
                 : guestActions(login)
             } />
           ) : (
@@ -682,13 +723,15 @@ export function PairManagement({
             </ul>
           )}
           <WorkerQueueStatus actions={["pairAccount"]} intent="revoke" />
+          <WorkerQueueStatus actions={["pairAccount"]} intent="rotate" />
+          <WorkerQueueStatus actions={["pairAccount"]} intent="editLabel" />
           <WorkerQueueStatus actions={["pairProfile"]} intent="guest" />
           {!guided && view && addAccountForm}
         </>
       )}
       <div hidden={!showMaintenance}>
       {discoverReplacement && <ReviewPairReplacement busy={busy} post={post} run={run} notify={notify}
-        discover={discoverReplacement} memberReplacement={memberReplacement} updateMember={updateMember} owner={owner} />}
+        discover={discoverReplacement} onPasswordVerified={onPasswordVerified} memberReplacement={memberReplacement} updateMember={updateMember} owner={owner} />}
       <details
         className={styles.pairManagementPanel}
         ref={recoveryPanel}
@@ -851,10 +894,10 @@ export function PairManagement({
           </form>
         ))}
       </details>
-      <details className={styles.pairManagementPanel}>
-        <summary>{text.removal}</summary>
-        <p>{text.removalSummary}</p>
-        {removal ? (
+      {(canReconfigure ? [true, false] : [false]).map((reconfigure) => <details key={String(reconfigure)} className={styles.pairManagementPanel}>
+        <summary>{reconfigure ? copy.pair.reconfigure.title : text.removal}</summary>
+        <p>{reconfigure ? copy.pair.reconfigure.impact : text.removalSummary}</p>
+        {removal?.review && removal.reconfigure === reconfigure ? (
           <form method="post" onSubmit={applyRemoval} autoComplete="off">
             <label>
               {text.removeConfirmation}
@@ -869,13 +912,13 @@ export function PairManagement({
             </label>
             <div className="button-row">
               <button className="button primary" type="submit" disabled={busy}>
-                {text.removeNow}
+                {reconfigure ? copy.pair.reconfigure.confirm : text.removeNow}
               </button>
               <button
                 className="button secondary"
                 type="button"
                 disabled={busy}
-                onClick={() => setRemoval("")}
+                onClick={() => setRemoval(undefined)}
               >
                 {text.cancel}
               </button>
@@ -886,13 +929,13 @@ export function PairManagement({
             className="button secondary"
             type="button"
             disabled={busy}
-            onClick={reviewRemoval}
+            onClick={() => reviewRemoval(reconfigure)}
           >
-            {text.reviewRemoval}
+            {reconfigure ? copy.pair.reconfigure.review : text.reviewRemoval}
           </button>
         )}
-        <WorkerQueueStatus actions={["pairRemoveApply", "pairRemoveReview"]} />
-      </details>
+        {removal?.reconfigure === reconfigure && <WorkerQueueStatus actions={["pairRemoveApply", "pairRemoveReview"]} />}
+      </details>)}
       </div>
     </section>
   );

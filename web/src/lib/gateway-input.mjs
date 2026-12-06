@@ -7,6 +7,21 @@ export function validLogin(value) {
     !/[^A-Za-z0-9_.@-]/.test(value)
   );
 }
+export function validAccountLabel(field, value) {
+  return (field === "person" || field === "device") && typeof value === "string" &&
+    value.trim().length > 0 && [...value].length <= 80 && !/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value);
+}
+
+export function accountLabelFields(logins, labels) {
+  if (!labels || typeof labels !== "object" || Array.isArray(labels)) return {};
+  const safe = logins.flatMap((login) => {
+    if (!Object.hasOwn(labels, login) || !labels[login] || typeof labels[login] !== "object") return [];
+    const entry = Object.fromEntries(Object.entries(labels[login]).filter(([field, value]) => validAccountLabel(field, value)));
+    return Object.keys(entry).length ? [[login, entry]] : [];
+  });
+  return safe.length ? { labels: Object.fromEntries(safe) } : {};
+}
+
 export function validVpnPassword(value) {
   return (
     typeof value === "string" &&
@@ -115,12 +130,31 @@ export function serverDownloadFilename(server) {
   return ["rookstride", ...identity, "server", ...(server.encrypted ? ["encrypted"] : [])].join("-") + ".json";
 }
 
-/** @param {{ address: string; label?: string; method: keyof typeof singleVpnCatalog; exitMethod?: keyof typeof singleVpnCatalog; login?: string }} profile */
+/** @param {{ address: string; label?: string; method: keyof typeof singleVpnCatalog; exitMethod?: keyof typeof singleVpnCatalog; login?: string; generation?: string }} profile */
 export function profileDownloadFilename(profile) {
-  const { address, label, method, exitMethod, login } = profile;
+  const { address, label, method, exitMethod, login, generation = "" } = profile;
+  if (method === "awg") {
+    // AmneziaWG clients derive the interface name from the filename (15 ASCII characters).
+    const identity = JSON.stringify([address, generation, exitMethod, login]);
+    let hash = 2166136261;
+    for (const char of identity) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+    const account = (validLogin(login) ? login : "profile").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 6);
+    return `${account}-${(hash >>> 0).toString(16).padStart(8, "0")}.conf`;
+  }
+  const key = /^SHA256:([A-Za-z0-9+/]{8})[A-Za-z0-9+/]{35}$/.exec(generation)?.[1];
   return ["rookstride", ...downloadServerParts({ address, label }), ...(exitMethod ? ["double"] : []),
     downloadMethods[method], ...(exitMethod ? ["via", downloadMethods[exitMethod]] : []), validLogin(login) ? login : "profile",
+    ...(key ? [`ssh-${key.replace(/[^A-Za-z0-9]/g, "_")}`] : []),
   ].join("-") + "." + singleVpnCatalog[method].extension;
+}
+
+export function validTerminalPassword(value) {
+  return typeof value === "string" && value.length >= 1 && value.length <= 127 && !/[^ -~]/.test(value);
+}
+
+export function validSshRenewal(current, replacement) {
+  return validTerminalPassword(current) && validTerminalPassword(replacement) &&
+    replacement.length >= 12 && current !== replacement;
 }
 
 export function validSshUser(value) {
@@ -174,4 +208,30 @@ export function readUbuntuRecovery(value) {
   const server = readServerRecord(value.server);
   if (!server || (server.sshUser ?? "root") !== "root" || server.fingerprint === value.fingerprint) return null;
   return { job: value.job, ubuntu: value.ubuntu, fingerprint: value.fingerprint, server };
+}
+
+
+const supportOutcomes = new Map([
+  ["identityMismatch", "ssh_identity_changed"], ["hostKeyUnavailable", "ssh_identity_unavailable"],
+  ["sshAuthenticationRejected", "ssh_sign_in_rejected"], ["sshSudoRequired", "ssh_sudo_required"],
+  ["sshRenewalUncertain", "ssh_password_change_unverified"], ["sshRenewalUnsupported", "ssh_password_change_unsupported"],
+  ["inspectionUnavailable", "server_check_unavailable"], ["unavailable", "server_check_unavailable"],
+  ["unsupported", "server_unsupported"], ["occupied", "server_occupied"],
+  ["installed", "installation_recognized"], ["protocolInstalled", "installation_recognized"],
+]);
+
+/** Project only known web observations. Server replies may also contain SSH and VPN account data. */
+export function webSupportReport(mode, outcome, entryProtocol, exitProtocol, services) {
+  if (mode !== "single" && mode !== "pair") return;
+  const category = supportOutcomes.get(outcome);
+  if (!category) return;
+  const report = { schema: 1, client: "web", mode, category };
+  if (typeof entryProtocol === "string" && Object.hasOwn(singleVpnCatalog, entryProtocol)) report.entryProtocol = entryProtocol;
+  if (mode === "pair" && typeof exitProtocol === "string" && Object.hasOwn(singleVpnCatalog, exitProtocol)) report.exitProtocol = exitProtocol;
+  if (category === "installation_recognized" && services) {
+    const keys = mode === "pair" ? ["entryHealthy", "exitHealthy", "dnsHealthy"] : ["vpn", "filter", "resolver", "firewall"];
+    const checks = Object.fromEntries(keys.filter(key => typeof services[key] === "boolean").map(key => [key, services[key]]));
+    if (Object.keys(checks).length) report.services = checks;
+  }
+  return report;
 }

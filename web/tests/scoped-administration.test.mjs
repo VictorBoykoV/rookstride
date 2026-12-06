@@ -65,7 +65,7 @@ test("sends the owned inspector via constant SSH command and validates the reply
     capture.command = command;
     capture.options = options;
     const channel = new EventEmitter();
-    channel.stderr = { resume() {} };
+    channel.stderr = new EventEmitter();
     channel.write = (data) => {
       capture.stdin = data;
     };

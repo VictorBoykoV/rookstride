@@ -1,7 +1,14 @@
 // English fallback for existing API and MCP callers. The UI resolves stable keys in its own locale.
 export const gatewayMessages = {
+  ikeUsageReviewRequired: "Refresh the IKEv2 sessions and history settings before confirming this change.",
+  sshRenewalInvalid: "Choose a different SSH password with 12–127 printable ASCII characters.",
+  sshRenewalUnsupported: "This VPS did not offer a supported password change. Change the SSH password in your provider console and sign in again.",
+  sshRenewalStale: "This password-change request expired or was used. Sign in again to check the current login.",
+  sshRenewalUncertain: "The password change could not be verified. Try signing in with the new password. If that fails, check your provider console before another change.",
+  sshRenewalReopenPair: "A current pair member requires an SSH password change. Close the pair session and reopen both servers to renew that login.",
   administratorReviewRequired:
     "Administrator access changed or this review expired. Refresh administrator access and review again.",
+  administratorInvitationUnknown: "Refresh administrator access and cancel the unused invitation before creating another.",
   administratorRevocationUnknown:
     "The administrator change could not be confirmed. Refresh administrator access before trying again.",
   ready: "Your server passed the pre-installation checks.",
@@ -100,6 +107,8 @@ export const gatewayMessages = {
     "The entry server has existing private DNS state. Use a clean entry server or review the existing VPN and DNS setup before trying again.",
   pairRecoveryUnavailable:
     "The owner recovery file could not be verified for this Double VPN. Check the file, passphrase and both server identities.",
+  pairRecoveryOwnership:
+    "The surviving server could not verify this saved pair, its assigned role and its installed recipe. Check the selected setup and server.",
   pairReplacementUnsupported:
     "Replacing a server requires the current gateway recipe and a Double VPN with an AmneziaWG entry and an AmneziaWG or VLESS TCP/REALITY exit.",
   pairReplacementDistinct:
@@ -110,6 +119,7 @@ export const gatewayMessages = {
     "The current route or guest list changed while checking the candidate. Check the replacement again.",
   pairReplacementUnavailable:
     "Could not verify the active pair or its replacement exit. Check the current pair’s health and the candidate’s SSH access.",
+  pairFilterChanged: "The exit filter changed since this page opened. Refresh its settings before applying a change.",
   rosterChanged:
     "The guest list or gateway changed. Refresh and review before trying again.",
   invalidRoster:

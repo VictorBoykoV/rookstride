@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rootCertificates } from "node:tls";
+import { X509Certificate } from "node:crypto";
 import test from "node:test";
 import { gatewayMessage } from "../src/lib/gateway-messages.ts";
 import { encryptOwnerWorkspace, encryptPairRecord, encryptServerRecord, isEncryptedPairRecord, isEncryptedServerRecord, mergeOwnerWorkspace,
-  unlockOwnerWorkspace, unlockPairRecord, unlockServerRecord } from "../src/lib/browser-record-file.ts";
-import { bundleProfileKey, packConnectionBundle } from "../src/lib/connection-bundle.ts";
+  unlockOwnerWorkspace, unlockPairRecord, unlockServerRecord, updateSavedSshPassword } from "../src/lib/browser-record-file.ts";
+import { bundleProfileKey, deviceExport, ikev2ProfileWithPassword, packConnectionBundle } from "../src/lib/connection-bundle.ts";
 import {
   profileDownloadFilename,
   readServerRecord,
@@ -55,6 +57,10 @@ test("a browser bundle combines ordinary users from independent servers", () => 
   assert.equal(JSON.parse(file.connections[0].content).local.shared_secret, password);
   assert.equal(file.connections[1].content, other.content);
   assert.equal(Object.hasOwn(file.connections[0], "login"), false);
+  assert.deepEqual(JSON.parse(ikev2ProfileWithPassword(ike.content, ike.login, ike.address, password)), {
+    type: "ikev2-eap", remote: { addr: address }, local: { eap_id: "alex", shared_secret: password },
+  });
+  assert.throws(() => ikev2ProfileWithPassword(ike.content, "different-user", ike.address, password), /does not match/);
 });
 
 test("browser download names distinguish servers, profiles and protected records", () => {
@@ -62,10 +68,14 @@ test("browser download names distinguish servers, profiles and protected records
   const login = "team_member";
   assert.equal(profileDownloadFilename({ address, login, method: "xray" }),
     "rookstride-192.0.2.10-vless-reality-team_member.txt");
+  assert.notEqual(profileDownloadFilename({ address, login, method: "awg", generation: "SHA256:" + "A".repeat(43) }),
+    profileDownloadFilename({ address, login, method: "awg", generation: "SHA256:" + "B".repeat(43) }));
   assert.equal(profileDownloadFilename({ address, login, method: "xhttp" }),
     "rookstride-192.0.2.10-vless-xhttp-team_member.txt");
-  assert.equal(profileDownloadFilename({ address, login, method: "awg", exitMethod: "openvpn", label: "../ Team\u0000 West!" }),
-    "rookstride-team-west-192.0.2.10-double-amneziawg-via-openvpn-team_member.conf");
+  const awg = profileDownloadFilename({ address, login, method: "awg", exitMethod: "openvpn", label: "../ Team\u0000 West!" });
+  assert.match(awg, /^team_m-[a-f0-9]{8}\.conf$/);
+  assert.notEqual(awg, profileDownloadFilename({ address, login, method: "awg" }));
+  assert.notEqual(awg, profileDownloadFilename({ address, login: login + "2", method: "awg", exitMethod: "openvpn" }));
   assert.equal(serverDownloadFilename({ address, sshPort: 2222, role: "entry", label: "Команда" }),
     "rookstride-команда-entry-192.0.2.10-ssh-2222-server.json");
   assert.equal(serverDownloadFilename({ address, sshPort: 2222, role: "entry", encrypted: true }),
@@ -198,6 +208,36 @@ function harness(answer, options) {
   );
   return { app, calls, stopped: () => stopped };
 }
+
+test("only an explicit named owner export returns the selected VPN password", async () => {
+  const cert = new X509Certificate(rootCertificates[0]).raw.toString("base64");
+  const password = "selected current password";
+  const profile = { type: "ikev2-eap", uuid: "20000000-0000-0000-0000-000000000001",
+    remote: { addr: target, id: target, cert }, local: { eap_id: "guest", shared_secret: password } };
+  const { app } = harness(({ action }) => action === "inspect" ? { state: "installed" } : { profile });
+  const { session } = await app.post(inspect);
+  const selected = { action: "profile", login: "guest", includeVpnPassword: true };
+  for (const req of [{ action: "profile", includeVpnPassword: true }, { ...selected, login: ["guest"] },
+    { ...selected, action: "guests" }, { ...selected, includeVpnPassword: false }])
+    await assert.rejects(app.post(req, session), { status: 400 });
+  await assert.rejects(app.post(selected, "unrelated"), { status: 401 });
+  await assert.rejects(app.post({ ...selected, login: "another" }, session), { messageKey: "invalidProfile" });
+  assert.deepEqual((await app.post({ action: "profile", login: "guest" }, session)).profile.local, { eap_id: "guest" });
+  const account = { content: JSON.stringify((await app.post(selected, session)).profile),
+    address: target, login: "guest", format: "ikev2", name: "rookstride-guest.sswan" };
+  const file = deviceExport(account, account.name, "managed");
+  assert.deepEqual(JSON.parse(file.content).local, profile.local);
+  assert.equal(file.filename, "rookstride-guest-with-password.sswan");
+  assert.equal(deviceExport(account, account.name, "text").filename, "rookstride-guest.txt");
+  assert.equal(deviceExport(account, account.name, "copy").content, account.content);
+  delete profile.local.shared_secret;
+  const bare = { ...account, content: JSON.stringify((await app.post(selected, session)).profile) };
+  assert.equal(deviceExport(bare, bare.name, "managed"), undefined);
+  assert.equal(JSON.parse(deviceExport(bare, bare.name, "native", "entered manually").content).local.shared_secret, "entered manually");
+  profile.remote.addr = "203.0.113.12";
+  await assert.rejects(app.post(selected, session), { messageKey: "invalidProfile" });
+  await app.post({ action: "close" }, session);
+});
 
 test("beta install runs past idle time and starts a fresh access window at completion", async (t) => {
   const minute = 60_000;
@@ -1559,4 +1599,152 @@ test("pair inspection uses two pinned workers, rejects aliases, and returns no i
   });
   assert.equal(stopped, 4);
   assert.deepEqual(calls, Array(4).fill("inspectPairNode"));
+});
+
+test("renewal challenges bind the pinned SSH login, require consent, and burn on dispatch", async () => {
+  const target = { ...inspect, sshUser: "fixture-admin" }, replacement = "synthetic-new-credential";
+  let writes = 0, outcome = "success";
+  const open = () => ({ stop() {}, async request(body) {
+    if (body.action === "inspect") throw new Error("ssh-expired");
+    assert.equal(body.action, "renewSshPassword");
+    assert.equal(body.sshUser, target.sshUser);
+    assert.equal(body.fingerprint, target.fingerprint);
+    assert.equal(body.sshPort, target.sshPort);
+    writes++;
+    if (outcome !== "success") throw new Error("ssh-renewal-uncertain");
+    return { state: "passwordVerified" };
+  } });
+  const app = createGatewayService(open, () => true, { betaSession: true });
+  const other = createGatewayService(open, () => true, { betaSession: true });
+  const challenge = await app.post(target);
+  assert.deepEqual(Object.keys(challenge).sort(), ["challenge", "role", "state"]);
+  assert.equal(challenge.role, "single");
+  const submit = { action: "renewSshPassword", address: target.address, challenge: challenge.challenge,
+    confirmed: true, password: target.password, replacement };
+  assert.deepEqual(app.operationTargets(undefined, submit.action, submit), [target.address]);
+  for (const invalid of [{ address: "192.0.2.1" }, { confirmed: false }, { sshUser: "root" }, { replacement: target.password }])
+    await assert.rejects(app.post({ ...submit, ...invalid }));
+  await assert.rejects(other.post(submit), { messageKey: "sshRenewalStale" });
+  await assert.rejects(app.post(submit, "other-session"), { messageKey: "sshRenewalStale" });
+  assert.equal(writes, 0);
+  assert.deepEqual(await app.post(submit), { state: "passwordVerified" });
+  await assert.rejects(app.post(submit), { messageKey: "sshRenewalStale" });
+  outcome = "network";
+  const fresh = await app.post(target);
+  submit.challenge = fresh.challenge;
+  await assert.rejects(app.post(submit), { messageKey: "sshRenewalUncertain" });
+  await assert.rejects(app.post(submit), { messageKey: "sshRenewalStale" });
+  assert.equal(writes, 2);
+});
+
+test("renewal updates only an opted-in tab credential for the exact SSH account", () => {
+  const identity = { address: target, sshPort: 22, fingerprint: pin, sshUser: "operator" };
+  const entry = { server: { version: 1, ...identity }, password: "fixture-old" };
+  const exit = { server: { version: 1, ...identity, sshUser: "root" } };
+  const saved = { label: "Pair", entry, exit };
+  for (const other of [{ sshUser: "peer" }, { sshPort: 2222 }, { address: "192.0.2.8" },
+    { fingerprint: "SHA256:" + "B".repeat(43) }, { keyType: "ecdsa-sha2-nistp256" }]) {
+    assert.equal(updateSavedSshPassword(saved, { ...identity, ...other }, "fixture-new"), saved);
+  }
+  const updated = updateSavedSshPassword(saved, identity, "fixture-new");
+  assert.deepEqual(updated.entry, { ...entry, password: "fixture-new" });
+  assert.equal(updated.exit, exit);
+  assert.equal(updateSavedSshPassword(saved, exit.server, "fixture-new"), saved);
+});
+
+
+test("browser support report projects closed SSH categories and service flags from both workspace modes", async () => {
+  const { webSupportReport } = await import("../src/lib/gateway-input.mjs");
+  const privateData = { address: "192.0.2.42", password: "fixture-ssh-secret", users: ["private-account"],
+    raw_error: "fixture raw diagnostics", urls: ["https://example.org/private"], vpn: true, resolver: false,
+    filter: "unknown-fixture", entryHealthy: true, dnsHealthy: false };
+  assert.deepEqual(webSupportReport("single", "installed", "ikev2", undefined, privateData), {
+    schema: 1, client: "web", mode: "single", category: "installation_recognized", entryProtocol: "ikev2",
+    services: { vpn: true, resolver: false },
+  });
+  assert.deepEqual(webSupportReport("pair", "installed", "awg", "xray", privateData), {
+    schema: 1, client: "web", mode: "pair", category: "installation_recognized", entryProtocol: "awg", exitProtocol: "xray",
+    services: { entryHealthy: true, dnsHealthy: false },
+  });
+  assert.deepEqual(webSupportReport("pair", "sshAuthenticationRejected", privateData.raw_error, privateData.address, privateData), {
+    schema: 1, client: "web", mode: "pair", category: "ssh_sign_in_rejected",
+  });
+  assert.equal(webSupportReport("single", privateData.raw_error), undefined);
+  assert.equal(webSupportReport("invalid", "installed"), undefined);
+});
+
+test("Single IKEv2 session and history changes require the matching reviewed owner snapshot", async () => {
+  const row = { id: "9", review: "f".repeat(64), login: "owner", age: 124, addresses: ["10.0.2.3"] };
+  let report = { sessions: [row], recording: false, limited: false };
+  const { app, calls } = harness((req) => {
+    if (req.action === "inspect") return { state: "installed" };
+    if (req.action === "ikeSessionList") return report;
+    if (req.action === "ikeDisconnect") return { disconnected: true };
+    if (req.action === "ikeHistory") return { enabled: req.enabled };
+    assert.fail(req.action);
+  }, { betaSession: true });
+  const { session } = await app.post(inspect);
+  const read = () => app.post({ action: "ikeSessionList" }, session);
+  const change = { action: "ikeDisconnect", id: row.id, review: row.review, confirmed: true };
+  await assert.rejects(app.post(change, session), { messageKey: "ikeUsageReviewRequired" });
+  assert.deepEqual(await read(), report);
+  await assert.rejects(app.post({ ...change, confirmed: false }, session), { messageKey: "invalidMaintenanceDetails" });
+  await assert.rejects(app.post({ ...change, id: "10" }, session), { messageKey: "ikeUsageReviewRequired" });
+  await read();
+  assert.deepEqual(await app.post(change, session), { disconnected: true });
+  await assert.rejects(app.post(change, session), { messageKey: "ikeUsageReviewRequired" });
+  await read();
+  assert.deepEqual(await app.post({ action: "ikeHistory", enabled: true, confirmed: true }, session), { enabled: true });
+  report = { sessions: [{ ...row, endpoint: target }], recording: true, limited: false };
+  await assert.rejects(read(), { messageKey: "maintenanceResultUnknown" });
+  assert.equal(calls.filter((action) => action === "ikeDisconnect").length, 1);
+  await app.post({ action: "close" }, session);
+});
+
+test("an owner issues one selected-protocol invitation and retrieves only that protocol’s audit", async () => {
+  const binding = { state: "enabled", server: "server-1", object: "vpn-" + "a".repeat(24), revision: 2 };
+  const invite = {
+    purpose: "rookstride.admin.invitation", schema: 1, invitation_id: "inv-" + "b".repeat(32),
+    role: "viewer", scope: { kind: "protocol", id: binding.object, users: "own" }, server_id: binding.server,
+    expires: Math.floor(Date.now()/1000) + 3600,
+    endpoint: { host: target, port: 22, fingerprint: pin, host_key: "ssh-ed25519 AAAA" },
+    bootstrap: { account: "rsb" + "b".repeat(20), private_key: "-----BEGIN RSA PRIVATE KEY-----\nZGVtbw==\n-----END RSA PRIVATE KEY-----\n" },
+  };
+  const audit = { state: "enabled", events: [{ at: 1700000000, actor: "@owner", operation: "usage.read", outcome: "allowed" }], truncated: false };
+  let result = { state: "issued", invitation: invite };
+  let activity = audit;
+  const { app, calls } = harness((input) => {
+    if (input.action === "inspect") return { state: "protocolInstalled", method: "openvpn", port: 1194 };
+    if (input.action === "administrationInventory") return { state: "enabled", entries: [], truncated: false, revision: 2 };
+    if (input.action === "administrationAudit") return activity;
+    if (input.action === "administrationInviteBinding") return binding;
+    assert.deepEqual(input, { action: "administrationIssue", role: "viewer", name: "Reviewer", method: "openvpn", binding });
+    return result;
+  }, { scopedAdministration: true });
+  const { session } = await app.post(inspect);
+  const review = { action: "administrationInviteReview", name: "Reviewer", role: "viewer", revision: 2 };
+  const inventory = { action: "administrationInventory" };
+  await assert.rejects(app.post(review, session), { messageKey: "administratorReviewRequired" });
+  await app.post(inventory, session);
+  for (const change of [{ role: "owner" }, { name: "x\ny" }, { scope: { kind: "server" } }])
+    await assert.rejects(app.post({ ...review, ...change }, session), { messageKey:"invalidMaintenanceDetails" });
+  await assert.rejects(app.post({ ...review, revision: 1 }, session), { messageKey:"administratorReviewRequired" });
+  const approved = await app.post(review, session);
+  const apply = { action: "administrationInviteApply", review: approved.review, confirmed: true };
+  await assert.rejects(app.post({ ...apply, confirmed: false }, session), { messageKey: "invalidMaintenanceDetails" });
+  await assert.rejects(app.post({ ...apply, action: "administrationRoleApply" }, session), { messageKey: "administratorReviewRequired" });
+  await assert.rejects(app.post(apply, "x".repeat(43)), { status: 401 });
+  assert.deepEqual(await app.post(apply, session), result);
+  assert(!JSON.stringify(await app.get(session)).includes("PRIVATE KEY"));
+  await assert.rejects(app.post(apply, session), { messageKey:"administratorReviewRequired" });
+  assert.equal(calls.filter((action) => action === "administrationIssue").length, 1);
+  await app.post(inventory, session);
+  const next = await app.post(review, session);
+  result = { state: "issued", invitation: { ...invite, endpoint: { ...invite.endpoint, port: 2222 } } };
+  await assert.rejects(app.post({ ...apply, review: next.review }, session), { messageKey: "administratorInvitationUnknown" });
+  await assert.rejects(app.post({ ...apply, review: next.review }, session), { messageKey: "administratorReviewRequired" });
+  assert.deepEqual(await app.post({ action: "administrationAudit" }, session), audit);
+  activity = { ...audit, events: [{...audit.events[0], parameters: "private"}] };
+  assert.deepEqual(await app.post({ action: "administrationAudit" }, session), { state: "unavailable" });
+  await app.post({ action: "close" }, session);
 });

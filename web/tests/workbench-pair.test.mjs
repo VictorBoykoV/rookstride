@@ -317,7 +317,7 @@ test("mixed exits require an explicitly enabled browser workspace", async () => 
   }
 });
 
-test("the expanded workspace binds both methods and scopes IKEv2 passwords to mutations", async () => {
+test("the workspace binds chosen passwords to mutations and current-password downloads to one owner-selected user", async () => {
   const route = { entryProtocol: "ikev2", exitProtocol: "xhttp" };
   const password = "owner-password-fixture";
   const guestPassword = "guest-password-fixture";
@@ -340,6 +340,11 @@ test("the expanded workspace binds both methods and scopes IKEv2 passwords to mu
       assert.equal(supplied, guestPassword);
       return { users: ["owner", "guest"] };
     },
+    profile: async ({ login, includeVpnPassword }) => {
+      assert.equal(login, "guest");
+      assert.equal(includeVpnPassword, true);
+      return { configuration: "fixture-only" };
+    },
   });
   await assert.rejects(fixture({ allowMixedExits: true }).post({ ...request, ...route }), { status: 400 });
   const reviewed = await api.post({ ...request, ...route });
@@ -356,6 +361,11 @@ test("the expanded workspace binds both methods and scopes IKEv2 passwords to mu
   await assert.rejects(api.post(guest, session), { status: 400, message: "invalidInstallDetails" });
   await assert.rejects(api.post({ ...guest, operation: "revoke", vpnPassword: guestPassword }, session), { status: 400 });
   assert.deepEqual(await api.post({ ...guest, vpnPassword: guestPassword }, session), { users: ["owner", "guest"] });
+  const share = { action: "pairProfile", login: "guest", includeVpnPassword: true };
+  await assert.rejects(api.post(share, "unrelated"), { status: 401 });
+  await assert.rejects(api.post({ action: "pairProfile", includeVpnPassword: true }, session), { status: 400 });
+  await assert.rejects(api.post({ ...share, login: ["guest"] }, session), { status: 400 });
+  assert.equal((await api.post(share, session)).configuration, "fixture-only");
   await api.post({ action: "pairClose" }, session);
 });
 
@@ -534,6 +544,43 @@ test("adoption reconnects ownership and binds management, exports and removal to
   await api.post({ action: "pairClose" }, session);
 });
 
+test("only verified protocol-change removal offers the two original pins for a fresh setup", async () => {
+  const nodes = { entry: { ...entry, fingerprint: "SHA256:" + "A".repeat(43), sshUser: "ubuntu" },
+    exit: { ...exit, fingerprint: "SHA256:" + "B".repeat(43), sshUser: "operator" } };
+  for (const [reconfigure, succeeds] of [[true, true], [true, false], [false, true]]) {
+    let writes = 0;
+    const pending = Promise.withResolvers();
+    const api = fixture({ betaSession: true, adopt: async () => plan, removalReview: async () => ({}),
+      remove: async () => { writes++; return pending.promise; } });
+    const { session } = await api.post({ action: "pairAdopt", ...nodes });
+    const { review } = await api.post({ action: "pairRemoveReview", ...(reconfigure && { reconfigure: true }) }, session);
+    assert.equal((await api.post({ action: "pairStatus" }, session)).reconfigure, undefined);
+    const erase = { action: "pairRemoveApply", review, confirmation: "DELETE PAIR" };
+    await assert.rejects(api.post({ ...erase, confirmation: "wrong" }, session), { status: 409 });
+    assert.equal(writes, 0);
+    assert.deepEqual(await api.post(erase, session), { state: "removing" });
+    assert.equal((await api.post({ action: "pairStatus" }, session)).reconfigure, undefined);
+    pending.resolve({ state: succeeds ? "removed" : "unconfirmed" });
+    await flush();
+    const result = await api.post({ action: "pairStatus" }, session);
+    assert.equal(result.state, succeeds ? "removed" : "needsAttention");
+    if (reconfigure && succeeds) {
+      assert.equal(result.reconfigure, true);
+      for (const role of ["entry", "exit"]) {
+        const { password: _secret, ...publicFields } = nodes[role];
+        assert.deepEqual(result.servers[role], { version: 1, ...publicFields });
+      }
+      assert.doesNotMatch(JSON.stringify(result), /ssh-fixture/);
+      assert.equal((await api.post(erase, session)).state, "removed");
+    } else {
+      assert.equal(result.reconfigure, undefined);
+      assert.equal(result.servers, undefined);
+    }
+    assert.equal(writes, 1);
+    await api.post({ action: "pairClose" }, session);
+  }
+});
+
 test("only an authenticated pair rehearsal may use the larger HTTP request limit", async () => {
   const api = fixture({
     adopt: async () => plan,
@@ -557,4 +604,43 @@ test("only an authenticated pair rehearsal may use the larger HTTP request limit
   assert.equal(malformed.headers.get("Cache-Control"), "no-store");
   assert.equal((await malformed.json()).messageKey, "pairRecoveryUnavailable");
   await api.post({ action: "pairClose" }, session);
+});
+
+test("SSH renewal challenges identify the affected pair login on initial check, adoption and candidate review", async () => {
+  let role = "entry";
+  const expire = () => { throw Object.assign(new PairDeploymentError("ssh-expired", "preflight"), { role }); };
+  const challenge = (node, role, token) => ({ role, address: node.address, token });
+  const api = fixture({ inspectServers: expire, adopt: expire, offerPasswordRenewal: challenge });
+  assert.deepEqual(await api.post(checkRequest), { role: "entry", address: entry.address, token: undefined });
+  role = "exit";
+  assert.deepEqual(await api.post({ action: "pairAdopt", entry, exit }), { role: "exit", address: exit.address, token: undefined });
+  const pair = fixture({ adopt: async () => plan, allowExitReplacementReview: true,
+    replacementReview: expire, offerPasswordRenewal: challenge });
+  const { session } = await pair.post({ action: "pairAdopt", entry, exit });
+  const check = { action: "pairExitReplacementReview", candidate };
+  await assert.rejects(pair.post(check, session), { messageKey: "sshRenewalReopenPair" });
+  role = "candidate";
+  assert.deepEqual(await pair.post(check, session), { role, address: candidate.address, token: session });
+  await pair.post({ action: "pairClose" }, session);
+});
+
+test("pair observations require the installed owner's session and an explicitly confirmed DNS change", async () => {
+  const calls = [];
+  const api = fixture({ adopt: async () => plan, pairTools: async (options) => {
+    calls.push(options);
+    return options.action === "pairUsage" ? { available: false } : { policy: options.after ?? null };
+  } });
+  const { session } = await api.post({ action: "pairAdopt", entry, exit });
+  for (const action of ["pairUsage", "pairFilter"]) {
+    await assert.rejects(api.post({ action }, "foreign"), { status: 401 });
+    await api.post({ action }, session);
+  }
+  const before = { enabled: true, level: "standard" };
+  const after = { enabled: true, level: "strong" };
+  const change = { action: "pairFilterUpdate", before, after };
+  await assert.rejects(api.post(change, session), { status: 400 });
+  await assert.rejects(api.post({ ...change, confirmed: true, after: { ...after, rules: [] } }, session), { status: 400 });
+  assert.deepEqual(await api.post({ ...change, confirmed: true }, session), { policy: after });
+  assert.deepEqual(calls.map((call) => call.action), ["pairUsage", "pairFilter", "pairFilterUpdate"]);
+  assert.ok(calls.every((call) => call.review === plan));
 });

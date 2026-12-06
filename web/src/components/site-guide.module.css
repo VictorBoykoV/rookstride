@@ -28,6 +28,26 @@
   flex-wrap: wrap;
   gap: clamp(12px, 2.1vw, 32px);
 }
+.journalNav {
+  position: relative;
+  font-size: 0.875rem;
+}
+.journalNav summary {
+  min-height: 44px;
+  padding-block: 0.65rem;
+  cursor: pointer;
+}
+.journalNav > div {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 0;
+  display: grid;
+  min-width: 9rem;
+  padding-inline: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
 .menu a,
 .footerNav a {
   display: inline-flex;
@@ -492,9 +512,19 @@
 }
 .channelPins {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: clamp(8px, 2vw, 20px);
   margin-top: 18px;
+}
+.channelPin.primaryChannelPin {
+  grid-row: span 2;
+  align-content: center;
+  background: var(--canvas);
+  border-color: var(--action);
+}
+.primaryChannelPin p {
+  max-width: 40ch;
+  margin: 0;
 }
 .channelPin {
   display: grid;
@@ -534,8 +564,8 @@
   .channelPins {
     grid-template-columns: 1fr;
   }
-  .channelPin .channelAction {
-    display: none;
+  .channelPin.primaryChannelPin {
+    grid-row: auto;
   }
 }
 .channels {
@@ -667,13 +697,23 @@
     padding: 7px 11px;
   }
   .menu {
+    position: relative;
     grid-column: 1/-1;
     grid-row: 2;
     justify-content: space-between;
     gap: 0 10px;
   }
-  .menu a {
+  .menu a,
+  .journalNav {
     font-size: 0.8rem;
+  }
+  .journalNav {
+    position: static;
+  }
+  .journalNav > div {
+    inset-inline: 0;
+    inset-block-start: 100%;
+    min-width: 0;
   }
   .heroGrid {
     padding-block: 28px 32px;

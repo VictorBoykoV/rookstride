@@ -4,8 +4,10 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { formatMessage } from "@/i18n/format";
 import { useMessages } from "@/i18n/client";
 import { remainingInstallMinutes } from "@/lib/install-estimate.mjs";
+import type { DeviceExportTarget } from "@/lib/connection-bundle";
 import { RookCharacter } from "./rook-character";
 import { Icon } from "./icons";
+import { PasswordField } from "./server-connection-fields";
 import styles from "./server-setup.module.css";
 
 export type WorkspaceStep = "access" | "protocol" | "installation" | "connect" | "manage";
@@ -185,11 +187,94 @@ export function AccountActions({
   );
 }
 
-export function ConnectionProfileAction({ owner, busy, download, connectGuide }: {
+export type AccountLabels = Record<string, { person?: string; device?: string }>;
+export type LabelChange = { field: "person" | "device"; value: string };
+
+export function AccountLabelEditor({ login, labels, busy, save }: {
+  login: string; labels?: AccountLabels; busy: boolean; save: (change: LabelChange) => void;
+}) {
+  const text = useMessages("manage").workspace;
+  const [field, setField] = useState<LabelChange["field"]>("person");
+  const current = labels && Object.hasOwn(labels, login) ? labels[login][field] : undefined;
+  return <details className={styles.downloadNames}>
+    <summary>{text.editLabel}</summary>
+    <form autoComplete="off" onSubmit={(event) => {
+      event.preventDefault();
+      const value = String(new FormData(event.currentTarget).get("accountLabel") ?? "").trim();
+      if (value && value !== current) save({ field, value });
+    }}>
+      <fieldset disabled={busy}>
+        <legend><bdi>{login}</bdi></legend>
+        <label>{text.editLabel}<select value={field} onChange={(event) => setField(event.target.value === "person" ? "person" : "device")}>
+          <option value="person">{text.personLabel}</option><option value="device">{text.deviceLabel}</option>
+        </select></label>
+        <label>{field === "person" ? text.personLabel : text.deviceLabel}
+          <input key={JSON.stringify([login, field, current])} name="accountLabel" defaultValue={current ?? ""} required maxLength={80} />
+        </label>
+        <button type="submit" className="button secondary">{text.saveLabel}</button>
+      </fieldset>
+    </form>
+  </details>;
+}
+
+export type DeviceDownload = (login: string, format: DeviceExportTarget, password?: string) => void;
+
+export function ProfileDownloadOptions({ login, busy, download, needsPassword = false }: {
+  login: string;
+  busy: boolean;
+  download: DeviceDownload;
+  needsPassword?: boolean;
+}) {
+  const copy = useMessages("manage");
+  const text = copy.workspace;
+  return <details className={styles.downloadNames}>
+    <summary>{text.exportOptions}</summary>
+    <div className="button-row">
+      {needsPassword && <button type="button" className="button secondary" disabled={busy}
+        onClick={() => download(login, "signIn")}>{text.viewSignIn}</button>}
+      {needsPassword && <button type="button" className="button secondary" disabled={busy}
+        onClick={() => download(login, "managed")}>{text.managedPasswordFile}</button>}
+      {needsPassword && <button type="button" className="button secondary" disabled={busy}
+        onClick={() => download(login, "shareManaged")}>{text.shareManagedFile}</button>}
+      {!needsPassword && <button type="button" className="button secondary" disabled={busy}
+        onClick={() => download(login, "rookstride")}>{text.deviceRookstride}</button>}
+      <button type="button" className="button quiet" disabled={busy}
+        onClick={() => download(login, "share")}>{text.shareFile}</button>
+      <button type="button" className="button quiet" disabled={busy}
+        onClick={() => download(login, "copy")}>{text.copyConfiguration}</button>
+      <button type="button" className="button quiet" disabled={busy}
+        onClick={() => download(login, "text")}>{text.textConfiguration}</button>
+    </div>
+    {needsPassword && <details><summary>{text.manualPassword}</summary>
+    <form autoComplete="off" onSubmit={(event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const data = new FormData(form, (event.nativeEvent as SubmitEvent).submitter);
+      const selected = data.get("format");
+      const format = selected === "rookstride" || selected === "signIn" ? selected : "native";
+      download(login, format, String(data.get("profile-password") ?? ""));
+      form.reset();
+    }}>
+      <fieldset disabled={busy}>
+        <p>{text.passwordExportHint}</p>
+        <PasswordField label={text.existingVpnPassword} name="profile-password" required maxLength={127} autoComplete="off" />
+        <div className="button-row">
+          <button type="submit" className="button secondary" name="format" value="native">{text.deviceNative}</button>
+          <button type="submit" className="button secondary" name="format" value="rookstride">{text.deviceRookstride}</button>
+          <button type="submit" className="button secondary" name="format" value="signIn">{text.viewEnteredSignIn}</button>
+        </div>
+      </fieldset>
+    </form></details>}
+  </details>;
+}
+
+export function ConnectionProfileAction({ owner, busy, download, connectGuide, exportDevice, needsPassword }: {
   owner?: string;
   busy: boolean;
   download: (login: string) => void;
   connectGuide?: string;
+  exportDevice?: DeviceDownload;
+  needsPassword?: boolean;
 }) {
   const text = useMessages("manage").workspace;
   return (
@@ -198,6 +283,7 @@ export function ConnectionProfileAction({ owner, busy, download, connectGuide }:
         aria-label={`${text.primaryDownload} · ${owner}`} onClick={() => download(owner)}>
         <Icon name="download" />{text.primaryDownload}
       </button>}
+      {owner && exportDevice && <ProfileDownloadOptions login={owner} busy={busy} download={exportDevice} needsPassword={needsPassword} />}
       {connectGuide && <a href={connectGuide} target="_blank" rel="noopener noreferrer">{text.connectGuide}</a>}
     </div>
   );
@@ -289,7 +375,7 @@ export function InstallationProgress({
         </div>
         <div role="status" aria-live="polite">
           <strong>{stages[current]}</strong>
-          <p>{low === high
+          <p>{kind !== "pair" ? text.timingVaries : low === high
             ? formatMessage(text.estimateOneMinute, { minutes: estimate.format(high) })
             : formatMessage(text.estimateMinutes, { low: estimate.format(low), high: estimate.format(high) })}</p>
           <p>{text.keepOpen}</p>

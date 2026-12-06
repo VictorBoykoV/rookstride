@@ -1,22 +1,24 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
-import { validLogin, validVpnPassword } from "@/lib/gateway-input.mjs";
+import { accountLabelFields, validLogin, validVpnPassword } from "@/lib/gateway-input.mjs";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { gatewayMessage } from "@/lib/gateway-messages";
 import type { manage } from "@/i18n/en/manage";
 import styles from "./server-setup.module.css";
-import { AccountActions, AccountTable, ConnectionProfileAction, ProfileActions } from "./guided-workspace";
+import { AccountActions, AccountLabelEditor, AccountTable, ConnectionProfileAction, ProfileActions, ProfileDownloadOptions, type AccountLabels, type DeviceDownload } from "./guided-workspace";
+import { PasswordField } from "./server-connection-fields";
 import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
 
-type Roster = { owner: string; guests: string[]; revision: string };
+type Roster = { owner: string; guests: string[]; revision: string; labels?: AccountLabels };
 type Props = {
   busy: boolean;
   post: (payload: Record<string, unknown>) => Promise<Response>;
   perform: (task: () => Promise<void>, onError?: (message: string) => void) => Promise<void>;
   download: (login: string) => void;
   addToBundle?: (login: string) => void;
+  exportDevice?: DeviceDownload;
   practice?: boolean;
   guided?: boolean;
   visible?: boolean;
@@ -41,7 +43,8 @@ function readRoster(
   ) {
     throw new Error(text.invalidList);
   }
-  return { owner: body.owner, guests: body.guests, revision: body.revision };
+  return { owner: body.owner, guests: body.guests, revision: body.revision,
+    ...accountLabelFields([body.owner, ...body.guests], body.labels) };
 }
 
 async function jsonResult(
@@ -70,6 +73,7 @@ export function ServerGuests({
   perform,
   download,
   addToBundle,
+  exportDevice,
   practice = false,
   guided = false,
   visible = true,
@@ -212,17 +216,8 @@ export function ServerGuests({
         </label>
         {!practice && (
           <>
-            <label>
-              {text.password}
-              <input
-                name="vpnPassword"
-                type="password"
-                required
-                maxLength={127}
-                autoComplete="off"
-                aria-describedby="guest-password-help"
-              />
-            </label>
+            <PasswordField label={text.password} name="vpnPassword" required maxLength={127}
+              autoComplete="off" aria-describedby="guest-password-help" generate />
             <p id="guest-password-help" className={styles.hint}>
               {text.passwordHint}
             </p>
@@ -235,6 +230,11 @@ export function ServerGuests({
       <WorkerQueueStatus actions={["grant"]} />
     </form>
   );
+
+  function editLabel(login: string) {
+    return !practice && <AccountLabelEditor login={login} labels={roster?.labels} busy={busy}
+      save={(fields) => void perform(() => change({ action: "editLabel", login, ...fields, confirmed: true }, copy.workspace.labelSaved))} />;
+  }
 
   function guestActions(login: string) {
     return (
@@ -277,16 +277,8 @@ export function ServerGuests({
           <p>{formatMessage(text.rotateFor, { login })}</p>
           <fieldset disabled={busy}>
             {!practice && (
-              <label>
-                {text.newPassword}
-                <input
-                  name="vpnPassword"
-                  type="password"
-                  required
-                  maxLength={127}
-                  autoComplete="new-password"
-                />
-              </label>
+              <PasswordField label={text.newPassword} name="vpnPassword" required maxLength={127}
+                autoComplete="new-password" generate />
             )}
             <div className="button-row">
               <button className="button secondary" type="submit">
@@ -308,6 +300,8 @@ export function ServerGuests({
         <ProfileActions login={login} disabled={busy} download={() => download(login)} addToBundle={addToBundle && (() => addToBundle(login))}
           label={practice ? example.download : undefined}
           accessibleLabel={practice ? formatMessage(example.downloadFor, { login }) : undefined}>
+          {exportDevice && <ProfileDownloadOptions login={login} busy={busy} download={exportDevice} needsPassword />}
+          {editLabel(login)}
           <button
             type="button"
             className="button quiet"
@@ -333,7 +327,8 @@ export function ServerGuests({
 
   if (connectOnly) return (
     <>
-      <ConnectionProfileAction owner={roster?.owner} busy={busy} download={download} connectGuide={connectGuide} />
+      <ConnectionProfileAction owner={roster?.owner} busy={busy} download={download} connectGuide={connectGuide}
+        exportDevice={exportDevice} needsPassword />
       {notice && <p className={styles.notice} role="status">{notice}</p>}
       {!roster && !busy && rosterRequested && (
         <button type="button" className="button secondary" onClick={load}>{copy.workspace.retryProfile}</button>
@@ -364,7 +359,10 @@ export function ServerGuests({
           {guided ? (
             <AccountTable owner={roster.owner} users={roster.guests} actions={(login) =>
               login === roster.owner ? <ProfileActions login={login} disabled={busy} download={() => download(login)}
-                addToBundle={addToBundle && (() => addToBundle(login))} />
+                addToBundle={addToBundle && (() => addToBundle(login))}>
+                {exportDevice && <ProfileDownloadOptions login={login} busy={busy} download={exportDevice} needsPassword />}
+                {editLabel(login)}
+              </ProfileActions>
                 : guestActions(login)
             } />
           ) : (
@@ -382,7 +380,7 @@ export function ServerGuests({
               ) : <p>{text.onlyOwner}</p>}
             </>
           )}
-          <WorkerQueueStatus actions={["revoke", "rotate"]} />
+          <WorkerQueueStatus actions={["revoke", "rotate", "editLabel"]} />
           <WorkerQueueStatus actions={["profile"]} intent="guest" />
           {!guided && addAccountForm}
         </>

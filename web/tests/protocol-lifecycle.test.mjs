@@ -7,6 +7,39 @@ import { handleGateway } from "../src/lib/gateway-http.mjs";
 import { singleProtocolCatalog } from "../src/lib/gateway-input.mjs";
 import { createGatewayService } from "../src/lib/gateway-service.mjs";
 import { remainingInstallMinutes } from "../src/lib/install-estimate.mjs";
+import { selectedVpnSignIn } from "../src/lib/connection-bundle.ts";
+
+test("readable IKEv2 details bind one VPN account and retain the gateway certificate instructions", () => {
+  const login = "reader", address = "vpn.example.org", password = "quote\": $1 🔑";
+  const record = { type: "ikev2-eap", remote: { addr: address, port: 4500 }, local: { eap_id: login, shared_secret: password },
+    sshPassword: "different-fixture", bridge: "unrelated-fixture" };
+  const read = (original = record, manual) =>
+    selectedVpnSignIn({ format: "ikev2", content: JSON.stringify(original), address, login }, manual);
+  const result = read();
+  assert.deepEqual(result, { protocol: "IKEv2", address, port: 4500, login, password, trust: "automatic" });
+  assert.equal(read({ ...record, remote: { addr: address, cert: "fixture" } }).trust, "import");
+  assert.equal(read({ ...record, local: { eap_id: login } }), undefined);
+  assert.equal(read({ ...record, local: { eap_id: login } }, password).password, password);
+  assert.equal(read(record, "old-remembered-password").password, password);
+  assert.equal(read({ ...record, local: { eap_id: "other", shared_secret: password } }, password), undefined);
+  assert.equal(read({ ...record, remote: { addr: "other.example.org" } }), undefined);
+});
+
+test("readable native details require the selected password-mode account and the Android format allowlist", () => {
+  const address = "192.0.2.10", login = "guest", password = "fixture-user-pass";
+  for (const format of ["openvpn", "hysteria2", "trusttunnel", "naive", "awg", "xray", "xhttp", "outline", "shadowsocks"]) {
+    const config = "client\nremote 192.0.2.10 9443\nauth-user-pass\n";
+    const definition = { schema: 1, protocol: format, access_mode: "password", server: address, port: 9443, login, password, config };
+    const read = (value) => selectedVpnSignIn({ format, content: typeof value === "string" ? value : JSON.stringify(value), address, login });
+    const supported = ["openvpn", "hysteria2", "trusttunnel", "naive"].includes(format);
+    assert.deepEqual(read(definition), supported ? { protocol: singleProtocolCatalog[format].name, address, port: 9443, login, password, trust: "password" } : undefined);
+    assert.equal(read({ ...definition, login: "another-user" }), undefined);
+    assert.equal(read({ ...definition, access_mode: "profile" }), undefined);
+    assert.equal(read({ ...definition, password: undefined, sshPassword: password }), undefined);
+    assert.equal(read(config), undefined);
+    if (format === "openvpn") assert.equal(read({ ...definition, config: config + "<key>fixture</key>" }), undefined);
+  }
+});
 
 test("installation planning ranges narrow as the worker advances checkpoints", () => {
   for (const [kind, length] of [["ikev2", 3], ["native", 8], ["pair", 9]]) {

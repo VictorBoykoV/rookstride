@@ -38,6 +38,7 @@ if (mode === "check" || mode === "http-check") {
             "tests/gateway-service.test.mjs",
             "tests/protocol-lifecycle.test.mjs",
             "tests/pair-deployment.test.mjs",
+            "tests/pair-member-recovery.test.mjs",
             "tests/pair-rebuild.test.mjs",
             "tests/pair-recovery.test.mjs",
             "tests/workbench-pair.test.mjs",

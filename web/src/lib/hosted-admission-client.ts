@@ -37,6 +37,14 @@ export function savedReceipt(): OperationReceipt | undefined {
   }
 }
 
+export function forgetReceipt(action: string) {
+  try {
+    if (savedReceipt()?.action === action) sessionStorage.removeItem(receiptKey);
+  } catch {
+    // The browser can recover the operation without storage.
+  }
+}
+
 export function rememberWorkspace(mode: GatewayWorkspace, token: string) {
   try {
     if (browserToken.test(token)) sessionStorage.setItem(workspaceKey, `${mode}:${token}`);

@@ -175,3 +175,80 @@ class CertificateAliasTests(unittest.TestCase):
  def test_enable_preserves_previously_verified_hostname_names(self):
   with patch.object(certs,'status',return_value={'aliases':['vpn.family-domain.org']}),patch.object(certs,'identity',return_value='8.8.8.8'),patch.object(certs,'obtain',return_value=self.base) as obtain,patch.object(certs,'timer'),patch.object(certs,'activate',return_value={}):certs.enable()
   obtain.assert_called_once_with('8.8.8.8',names=['vpn.family-domain.org'])
+
+
+class OwnerDeviceProfileTests(unittest.TestCase):
+    def setUp(self):
+        import owner_profile
+        from rookstride import admin
+        self.admin = admin
+        self.export = owner_profile.export_profile
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.secrets = self.file('/etc/ipsec.secrets', 'alice : EAP "old"\nbob : EAP "other-account"\n')
+        self.file('/usr/local/sbin/rookstride-admin', 'fixture')
+        self.file('/etc/single-vps-vpn/network.env', 'PAIR_ENTRY=NO\n')
+        self.file('/etc/ipsec.conf', ' leftid=@family.example.net\n leftcert=server.pem\n')
+        self.file('/etc/ipsec.d/certs/server.pem', 'fixture certificate')
+        for item in (patch.multiple(admin, STATE=self.root, SECRETS=self.secrets, PAIR_ROOT=self.root/'etc/rookstride-pair'),
+                     patch.object(admin, 'Path', side_effect=lambda path: Path(path) if Path(path).is_relative_to(self.root) else self.root/str(path).lstrip('/')),
+                     patch.object(admin.ssl,'PEM_cert_to_DER_cert',return_value=b'fixture DER'),
+                     patch.object(admin.ike_public,'status',return_value=None), patch.object(admin,'run')):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def file(self, name, content):
+        path = self.root/name.lstrip('/')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        return path
+
+    def request(self, login='alice'):
+        return {'action':'profile', 'login':login, 'include_vpn_password':True}
+
+    def test_selected_new_rotated_and_revoked_account(self):
+        admin = self.admin
+        self.assertNotIn('shared_secret', admin.profile({'login':'alice'})['local'])
+        self.assertEqual(self.export(self.request())['local'], {'eap_id':'alice','shared_secret':'old'})
+        password = 'different # «device» " \\ !'
+        admin.update_user({'login':'carol','password':password})
+        carol = self.export(self.request('carol'))
+        self.assertEqual(carol['local'], {'eap_id':'carol','shared_secret':password})
+        self.assertTrue(carol['owner_profile_password_supported'])
+        self.assertIn('cert', carol['remote'])
+        admin.edit_user({'login':'carol','password':'changed on another device'})
+        self.assertEqual(self.export(self.request('carol'))['local']['shared_secret'], 'changed on another device')
+        self.assertEqual(self.export(self.request('bob'))['local']['shared_secret'], 'other-account')
+        self.assertNotIn('shared_secret', str(admin.user_inventory()))
+        with patch.object(admin, 'sessions', return_value=[]), patch.object(admin, 'connections', return_value=[]):
+            admin.update_user({'login':'carol'}, remove=True)
+        with self.assertRaisesRegex(ValueError, 'Unknown login'):
+            self.export(self.request('carol'))
+
+    def test_legacy_adapter_accepts_only_one_explicit_profile(self):
+        for patch_fields in [{'action':'remove-user'}, {'path':'some-file'}, {'include_vpn_password':False}, {'login':['alice','bob']}]:
+            with self.subTest(patch_fields=patch_fields), self.assertRaises(ValueError):
+                self.export({**self.request(), **patch_fields})
+        self.assertEqual(self.secrets.read_text().count(': EAP'), 2)
+
+    def test_nonliteral_duplicate_or_unenrolled_credentials_are_omitted(self):
+        for content in ['alice : EAP 0x1234\n', 'alice : EAP "old"\nalice : EAP "second"\n']:
+            self.secrets.write_text(content)
+            self.assertNotIn('shared_secret', self.export(self.request())['local'])
+        self.secrets.write_text('alice : EAP "valid"\n')
+        (self.root/'etc/single-vps-vpn/network.env').unlink()
+        self.assertNotIn('shared_secret', self.export(self.request())['local'])
+
+    def test_pair_uses_entry_device_account_and_excludes_bridge(self):
+        manifest = {'version':2,'plan':{'pair':'1'*32,'role':'entry','entry_protocol':'ikev2','exit_protocol':'ikev2'}}
+        self.file('/etc/rookstride-pair/manifest.json', json.dumps(manifest))
+        self.file('/etc/rookstride-pair/transport.json', json.dumps({'profile':{'login':'service'}}))
+        self.secrets.write_text('alice : EAP "old"\nservice : EAP "internal"\n')
+        self.assertEqual(self.export(self.request())['local']['shared_secret'], 'old')
+        with self.assertRaisesRegex(ValueError, 'connects the servers'):
+            self.export(self.request('service'))
+        manifest['plan']['role'] = 'exit'
+        self.file('/etc/rookstride-pair/manifest.json', json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'entry server'):
+            self.export(self.request())

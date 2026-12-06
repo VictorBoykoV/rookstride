@@ -1,5 +1,5 @@
 {
-  "digest": "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780",
+  "digest": "7adff462e515e1646405707bc303b2ba07cbc824de84ebfe40199b82d98f3247",
   "paths": [
     "server/access_cleanup.py",
     "server/access_install.py",
@@ -20,6 +20,7 @@
     "server/native_pair.py",
     "server/native_pair_reset.py",
     "server/native_routing.py",
+    "server/owner_profile.py",
     "server/pair.py",
     "server/pair_reset.py",
     "server/recovery.py",

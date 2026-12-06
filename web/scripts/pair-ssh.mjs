@@ -10,6 +10,7 @@ const maxSourceBytes = 8 * 1024 * 1024;
 const maxRecoveryRequest = 2 * 1024 * 1024;
 const maxRecoveryResponse = 1_572_864 + 4096;
 export const pairRemoteRejections = new Set([
+  "filter-changed",
   "ownership-mismatch", "inactive-pair", "account-unavailable",
   "roster-changed", "removal-review-stale",
   "invalid-recovery", "restore-ownership-mismatch", "restore-incomplete", "restore-resume-required",
@@ -44,13 +45,18 @@ export async function openRelayedPairSsh(peer, node) {
   }
 }
 
-export async function loadPairRecipe() {
+export const novemberPairDigest = "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780";
+
+export async function loadPairRecipe(requestedDigest) {
   // Keep this list byte-equivalent to the Android gateway bundle. Additions
   // require updating the reviewed manifest and digest together.
   const root = webRoot();
-  const { digest, paths } = JSON.parse(
+  const manifest = JSON.parse(
     await readFile(resolve(root, "src/lib/pair-recipe.json"), "utf8"),
   );
+  const { paths } = manifest;
+  const previous = requestedDigest === novemberPairDigest;
+  const digest = previous ? novemberPairDigest : manifest.digest;
   if (
     !/^[a-f0-9]{64}$/.test(digest) ||
     !Array.isArray(paths) || paths.length < 1 || paths.length > 256
@@ -60,12 +66,16 @@ export async function loadPairRecipe() {
   let size = 0;
   let routePins;
   for (const name of paths) {
+    if (previous && name === "server/owner_profile.py") continue;
     if (
       typeof name !== "string" ||
       !/^(server|twohop|gateway|single)\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+$/.test(name) ||
       name.split("/").some((part) => part === "." || part === "..")
     ) throw new Error("pair recipe");
-    const bytes = await readFile(resolve(root, "..", name));
+    const sourcePath = previous && name === "server/rookstride/admin.py"
+      ? resolve(root, "scripts/recipe-compat/admin-299dabcf.py")
+      : resolve(root, "..", name);
+    const bytes = await readFile(sourcePath);
     size += bytes.length;
     if (size > maxSourceBytes) throw new Error("pair recipe");
     hash.update(name).update(bytes);
@@ -96,6 +106,10 @@ export async function executePairRequest(client, { mode = "recipe", bundle, requ
   if (archive && (!Buffer.isBuffer(archive) || archive.length > maxArchiveBytes))
     throw new Error("pair transport");
   const source = await readFile(resolve(webRoot(), "scripts/pair_remote.py"));
+  if (["management", "member-recovery"].includes(mode) && request.action === "profile" && request.includeVpnPassword === true) {
+    const reader = await readFile(resolve(webRoot(), "../server/rookstride/admin.py"));
+    request = { ...request, ownerReader: reader.toString("base64") };
+  }
   const header = JSON.stringify({ mode, bundle, request }) + "\n";
   const largeRequest = mode === "recovery" && request?.action === "rehearse-pair" ||
     mode === "restore" && ["validate", "identity"].includes(request?.action) ||

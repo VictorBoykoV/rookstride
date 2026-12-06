@@ -1,5 +1,6 @@
 import {
   openSsh,
+  renewSshPassword,
   executeGateway,
   executeJson,
   recipeFiles,
@@ -7,6 +8,7 @@ import {
 } from "./gateway-ssh.mjs";
 import {
   changeAdministrationCredential,
+  readAdministrationAudit, readInvitationBinding, issueAdministrationInvitation,
   readAdministrationInventory,
   readScopedAdministration,
 } from "./gateway-access.mjs";
@@ -16,7 +18,7 @@ import {
   matchesUbuntuJob,
 } from "../src/lib/hosted-ubuntu.mjs";
 import {
-  validAdministrationRevision, validAdministrationRole, validAdministrationSubject,
+  validAdministrationRevision, validAdministrationRole, validAdministrationSubject, validInvitationBinding, validInvitationName,
 } from "../src/lib/scoped-administration.mjs";
 
 let client;
@@ -24,6 +26,7 @@ let address;
 let rootPassword;
 let routePlan;
 let verifiedNativeMethod;
+let accessTarget;
 const pilot = process.env.ROOKSTRIDE_WORKER_ENROLLMENT
   ? JSON.parse(process.env.ROOKSTRIDE_WORKER_ENROLLMENT)
   : null;
@@ -134,26 +137,43 @@ process.on("message", async (input) => {
       process.send({ ok: true, result });
       return;
     }
-    if (["administrationStatus", "administrationInventory", "administrationRevoke", "administrationRole"].includes(input.action)) {
+    if (["administrationStatus", "administrationInventory", "administrationRevoke", "administrationRole",
+         "administrationAudit", "administrationInviteBinding", "administrationIssue"].includes(input.action)) {
       const roleChange = input.action === "administrationRole";
+      const issue = input.action === "administrationIssue";
       const mutation = roleChange || input.action === "administrationRevoke";
       if (
         !scopedAdministration || !client || !address ||
         (pilot && (pilot.pending || pilot.current?.address !== address)) ||
-        Object.keys(input).length !== (roleChange ? 6 : mutation ? 5 : 2) || !verifiedNativeMethod ||
+        Object.keys(input).length !== (roleChange ? 6 : issue || mutation ? 5 : 2) || !verifiedNativeMethod ||
         (mutation && (!validAdministrationSubject(input.kind, input.id) ||
           !validAdministrationRevision(input.revision))) ||
         (roleChange && (input.kind !== "device" || !validAdministrationRole(input.role))) ||
+        (issue && (!validInvitationName(input.name) || !validAdministrationRole(input.role) || !validInvitationBinding(input.binding))) ||
         input.method !== verifiedNativeMethod
       ) throw new Error("connection");
+      if (issue || input.action === "administrationInviteBinding") {
+        const result = issue ? await issueAdministrationInvitation(client, accessTarget, input.method, input.name, input.role, input.binding)
+          : await readInvitationBinding(client, accessTarget, input.method);
+        process.send({ ok: true, result });
+        return;
+      }
       const result = mutation
         ? await changeAdministrationCredential(
           client, address, input.method, input.kind, input.id, input.revision, roleChange ? input.role : undefined,
         )
-        : await (input.action === "administrationStatus" ? readScopedAdministration : readAdministrationInventory)(
+        : await (input.action === "administrationStatus" ? readScopedAdministration :
+          input.action === "administrationAudit" ? readAdministrationAudit : readAdministrationInventory)(
           client, address, input.method,
         );
       process.send({ ok: true, result });
+      return;
+    }
+    if (input.action === "renewSshPassword") {
+      if (client || pairRebuild || !pilot?.current || pilot.pending ||
+          !hostedServerMatches(pilot.current, input) || input.confirmed !== true)
+        throw new Error("connection");
+      process.send({ ok: true, result: await renewSshPassword(input, input.replacement) });
       return;
     }
     if (input.action === "inspect" || input.action === "inspectPairNode") {
@@ -165,6 +185,7 @@ process.on("message", async (input) => {
         throw new Error("connection");
       client = await openSsh(input);
       address = input.address;
+      accessTarget = { address, sshPort: input.sshPort, fingerprint: input.fingerprint, keyType: input.keyType ?? "ssh-ed25519" };
       if (reinstall && input.action === "inspect" && (input.sshUser ?? "root") === "root" &&
           !/[\u0000\r\n]/.test(input.password))
         rootPassword = input.password;
@@ -198,16 +219,20 @@ process.on("message", async (input) => {
       });
     }
     if (
-      ["guests", "grant", "rotate", "revoke", "profile", "filter", "usage"].includes(
+      ["guests", "grant", "rotate", "revoke", "editLabel", "profile", "filter", "usage", "ikeSessionList", "ikeHistory", "ikeDisconnect"].includes(
         input.action,
       )
     ) {
       request.files = await recipeFiles("accounts");
       if (input.login !== undefined) request.login = input.login;
+      if (input.action === "profile" && input.includeVpnPassword === true) request.includeVpnPassword = true;
+      if (input.action === "editLabel") Object.assign(request, { field: input.field, value: input.value });
       if (input.revision !== undefined) request.revision = input.revision;
       if (input.action === "grant" || input.action === "rotate")
         request.vpnPassword = input.vpnPassword;
       if (input.level !== undefined) request.level = input.level;
+      if (input.action === "ikeHistory") request.enabled = input.enabled;
+      if (input.action === "ikeDisconnect") Object.assign(request, { id: input.id, review: input.review });
       if (input.action === "usage" && input.byAccount === true) request.byAccount = true;
     }
     if (["removeReview", "removeApply", "ubuntuCheck", "ubuntuReview", "pairUbuntuReview", "pairUbuntuPlan"].includes(input.action)) {
@@ -238,6 +263,7 @@ process.on("message", async (input) => {
         "protocolReview",
         "protocolApply",
         "protocolProfile",
+        "protocolEditLabel",
         "protocolUsers",
         "protocolGrant",
         "protocolRevoke",
@@ -252,6 +278,7 @@ process.on("message", async (input) => {
       if (input.revision !== undefined) request.revision = input.revision;
       if (input.action === "protocolApply") request.port = input.port;
       if (input.method !== undefined) request.method = input.method;
+      if (input.action === "protocolEditLabel") Object.assign(request, { field: input.field, value: input.value });
       if (input.additional === true) request.additional = true;
       if (input.action === "protocolUsage" && input.byAccount === true) request.byAccount = true;
       if (input.action === "protocolFilter") {
@@ -301,7 +328,7 @@ process.on("message", async (input) => {
   } catch (error) {
     process.send?.({
       ok: false,
-      error: error.message === "pin" ? "pin"
+      error: ["pin", "ssh-expired", "ssh-renewal-unsupported", "ssh-renewal-uncertain"].includes(error.message) ? error.message
         : error.authenticationRejected === true ? "authentication" : error.message === "sudo" ? "sudo" : "connection",
     });
   }

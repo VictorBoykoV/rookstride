@@ -40,7 +40,7 @@ export function SetupOptions({
     <div className={layout}>
       {clients.map((client) => (
         <Link
-          className={`${item} ${styles.channelLink}`}
+          className={`${item} ${styles.channelLink}${!showTelegram && client.icon === "browser" ? ` ${styles.primaryChannelPin}` : ""}`}
           key={client.link}
           href={client.link}
         >
@@ -54,7 +54,7 @@ export function SetupOptions({
             )}
             <Heading>{client.name}</Heading>
           </div>
-          {showTelegram && <p>{client.description}</p>}
+          {(showTelegram || client.icon === "browser") && <p>{client.description}</p>}
           <span className={`text-link ${styles.channelAction}`}>
             {client.action} <Icon name="arrow" />
           </span>

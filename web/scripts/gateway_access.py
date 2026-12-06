@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Inspect and manage credentials for a verified standalone authority."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+import base64
 import fcntl
 import hashlib
 import ipaddress
@@ -180,7 +181,46 @@ def protocol_subjects(db, object_id, now, subject=None, role_change=False):
     return entries
 
 
-def authority_snapshot(root, db, uid, instance, method, now, inventory=False, subject=None, role_change=False):
+AUDIT_OPERATIONS = {
+    "invitations.create", "invitations.revoke", "devices.revoke", "grants.update", "users.list", "users.create", "users.update", "users.revoke", "users.profile",
+    "usage.read", "services.review", "services.apply", "filtering.read", "filtering.review", "filtering.apply",
+}
+
+
+def protocol_activity(db, object_id):
+    # Never forward free-form operations, remote error messages or unrelated authority events.
+    operations = sorted(AUDIT_OPERATIONS)
+    places = ",".join("?" for _ in operations)
+    rows = db.execute(f"""SELECT at, actor, operation, result FROM audit
+        WHERE object_id=? AND operation IN ({places}) AND result IN ('allowed','denied-or-failed')
+        ORDER BY seq DESC LIMIT ?""", (object_id, *operations, ENTRY_LIMIT + 1)).fetchall()
+    events = []
+    for at, actor, operation, outcome in rows[:ENTRY_LIMIT]:
+        if (type(at) is not int or not 0 < at <= 253402300799 or not isinstance(actor, str)
+                or not re.fullmatch(r"@owner|dev-[0-9a-f]{32}|rs[bd][0-9a-f]{20}", actor)):
+            continue
+        events.append({"at": at, "actor": actor, "operation": operation, "outcome": outcome})
+    return {"state": "enabled", "events": events, "truncated": len(rows) > ENTRY_LIMIT}
+
+
+def matches_endpoint(endpoint, target):
+    if (not isinstance(endpoint, dict) or set(endpoint) != {"host", "host_key", "port", "fingerprint"}
+            or endpoint["host"] != target["address"] or endpoint["port"] != target["sshPort"]
+            or endpoint["fingerprint"] != target["fingerprint"]):
+        return False
+    line = endpoint["host_key"]
+    if not isinstance(line, str) or len(line) > 1024:
+        return False
+    parts = line.split(" ")
+    if len(parts) != 2 or parts[0] != target["keyType"] or parts[0] not in ("ssh-ed25519", "ecdsa-sha2-nistp256"):
+        return False
+    key = base64.b64decode(parts[1], validate=True)
+    name = parts[0].encode()
+    return (key.startswith(len(name).to_bytes(4, "big") + name) and
+            "SHA256:" + base64.b64encode(hashlib.sha256(key).digest()).decode().rstrip("=") == target["fingerprint"])
+
+
+def authority_snapshot(root, db, uid, instance, method, now, action=None, subject=None, role_change=False, target=None):
     row = db.execute("""SELECT json_extract(value, '$.server_id'),
         json_extract(value, '$.deployment_id'), json_extract(value, '$.revision'),
         json_type(value, '$.disabled') FROM records WHERE kind='meta' AND id='config'""").fetchone()
@@ -213,10 +253,21 @@ def authority_snapshot(root, db, uid, instance, method, now, inventory=False, su
         return {"state": "notRegistered"}
     if binding != ("protocol", object_id, server, deployment, method, instance):
         raise ValueError("changed authority object")
-    if inventory:
+    if action == "audit":
+        return protocol_activity(db, object_id)
+    if action == "binding":
+        endpoint = json.loads(db.execute("""SELECT json_extract(value,'$.endpoint') FROM records
+            WHERE kind='meta' AND id='config'""").fetchone()[0])
+        if not matches_endpoint(endpoint, target):
+            return {"state": "unavailable"}
+        return {"state": "enabled", "server": server, "object": object_id, "revision": revision}
+    if action == "inventory":
         entries = protocol_subjects(db, object_id, now, subject, role_change)
-        return {"state": "enabled", "revision": revision, "entries": entries[:ENTRY_LIMIT],
-                "truncated": len(entries) > ENTRY_LIMIT}
+        result = {"state": "enabled", "revision": revision, "entries": entries[:ENTRY_LIMIT],
+                  "truncated": len(entries) > ENTRY_LIMIT}
+        if subject:  # Internal mutation binding; omitted from browser inventory.
+            result["object"] = object_id
+        return result
     scope = (server, deployment, object_id)
     devices = matching_counts(db, DEVICES, scope)
     invitations = matching_counts(db, INVITATIONS, scope, now)
@@ -226,9 +277,9 @@ def authority_snapshot(root, db, uid, instance, method, now, inventory=False, su
     ]}
 
 
-def inspect(request, root=Path("/"), uid=0, now=None, subject=None, role_change=False):
+def inspect(request, root=Path("/"), uid=0, now=None, subject=None, role_change=False, target=None):
     if not isinstance(request, dict) or not (set(request) == {"address", "method"} or
-            set(request) == {"action", "address", "method"} and request["action"] == "inventory"):
+            set(request) == {"action", "address", "method"} and request["action"] in ("inventory", "audit", "binding")):
         raise ValueError("invalid access request")
     address, method = request["address"], request["method"]
     if (not isinstance(address, str) or str(ipaddress.IPv4Address(address)) != address
@@ -253,10 +304,74 @@ def inspect(request, root=Path("/"), uid=0, now=None, subject=None, role_change=
         db.execute("BEGIN")
         result = authority_snapshot(root, db, uid, instance, method,
                                     int(time.time()) if now is None else now,
-                                    request.get("action") == "inventory", subject, role_change)
+                                    request.get("action"), subject, role_change, target)
     if owned_instance(root, uid, address, method) != instance:
         raise ValueError("concurrent protocol replacement")
     return result
+
+
+@contextmanager
+def management_lock(root, uid):
+    lock_path = root / "run/rookstride-management.lock"
+    owned(lock_path.parent, uid, directory=True)
+    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           0o600), "rb+") as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022 or info.st_nlink != 1:
+            raise ValueError("unexpected management lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def checked_helper(root, uid):
+    helper = root / HELPER
+    with os.fdopen(os.open(helper, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if stream.read(len(HELPER_LAUNCHER) + 1) != HELPER_LAUNCHER:
+            raise ValueError("unrecognized native dispatcher")
+    native = root / "opt/rookstride-access/scoped_access.py"
+    owned(native.parent, uid, directory=True)
+    owned(native, uid)
+    return helper
+
+
+def issue_invitation(request, root=Path("/"), uid=0, dispatch=subprocess.run):
+    if (set(request) != {"action", "target", "method", "role", "name", "binding"}
+            or request["action"] != "issue" or request["role"] not in ROLES
+            or not isinstance(request["name"], str) or not 0 < len(request["name"].strip()) <= 80
+            or len(request["name"]) > 80 or any(ord(char) < 32 or ord(char) == 127 for char in request["name"])):
+        raise ValueError("invalid invitation")
+    target, binding = request["target"], request["binding"]
+    with management_lock(root, uid):
+        current = inspect({"action": "binding", "address": target["address"], "method": request["method"]},
+                          root, uid, target=target)
+        if (current.get("state") != "enabled" or current != binding):
+            return {"state": "conflict"}
+        scope = {"kind": "protocol", "id": current["object"], "users": "own"}
+        payload = {"schema": 1, "operation": "invitations.create", "expected_revision": current["revision"],
+                   "role": request["role"], "scope": scope, "name": request["name"], "ttl_seconds": 3600,
+                   "object_id": current["object"]}
+        result = dispatch([str(checked_helper(root, uid))], input=json.dumps(payload).encode(), capture_output=True,
+                          timeout=16, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"})
+        if result.returncode or len(result.stdout) > 8192:
+            return {"state": "unavailable"}
+        response = json.loads(result.stdout)
+        receipt = response.get("result", {})
+        invite = receipt.get("invitation", {})
+        bootstrap = invite.get("bootstrap", {})
+        if (response.get("ok") is not True or receipt.get("schema") != 1
+                or receipt.get("revision") != current["revision"] + 1
+                or set(invite) != {"purpose", "schema", "invitation_id", "server_id", "endpoint", "role",
+                                   "scope", "expires", "bootstrap"}
+                or invite["purpose"] != "rookstride.admin.invitation" or invite["schema"] != 1
+                or invite["role"] != request["role"] or invite["scope"] != scope
+                or invite["server_id"] != current["server"] or not matches_endpoint(invite["endpoint"], target)
+                or not subject_id("invitation", invite["invitation_id"]) or receipt.get("invitation_id") != invite["invitation_id"]
+                or type(invite["expires"]) is not int or not time.time() < invite["expires"] <= time.time() + 3600
+                or set(bootstrap) != {"account", "private_key"} or not re.fullmatch(r"rsb[0-9a-f]{20}", bootstrap["account"])
+                or len(bootstrap["private_key"]) > 4096 or not re.fullmatch(
+                    r"-----BEGIN RSA PRIVATE KEY-----\n[A-Za-z0-9+/=\n]+\n-----END RSA PRIVATE KEY-----\n?", bootstrap["private_key"])):
+            return {"state": "unavailable"}
+        return {"state": "issued", "invitation": invite}
 
 
 def change_credential(request, root=Path("/"), uid=0, dispatch=subprocess.run):
@@ -270,14 +385,7 @@ def change_credential(request, root=Path("/"), uid=0, dispatch=subprocess.run):
     if (not subject_id(kind, ident) or type(revision) is not int or not 1 <= revision < 2**53
             or (role_change and (kind != "device" or request["role"] not in ROLES))):
         raise ValueError("invalid administrator change")
-    lock_path = root / "run/rookstride-management.lock"
-    owned(lock_path.parent, uid, directory=True)
-    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
-                           0o600), "rb+") as lock:
-        info = os.fstat(lock.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022 or info.st_nlink != 1:
-            raise ValueError("unexpected management lock")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with management_lock(root, uid):
         selected = inspect({"action": "inventory", "address": request["address"],
                             "method": request["method"]}, root, uid, subject=(kind, ident),
                            role_change=role_change)
@@ -286,14 +394,8 @@ def change_credential(request, root=Path("/"), uid=0, dispatch=subprocess.run):
         entry = selected["entries"][0]
         if role_change and entry["role"] == request["role"]:
             return {"state": "conflict"}
-        helper = root / HELPER
-        with os.fdopen(os.open(helper, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-            if stream.read(len(HELPER_LAUNCHER) + 1) != HELPER_LAUNCHER:
-                raise ValueError("unrecognized native dispatcher")
-        native = root / "opt/rookstride-access/scoped_access.py"
-        owned(native.parent, uid, directory=True)
-        owned(native, uid)
-        payload = {"schema": 1, "expected_revision": revision}
+        helper = checked_helper(root, uid)
+        payload = {"schema": 1, "expected_revision": revision, "object_id": selected["object"]}
         if role_change:
             payload.update(operation="grants.update", grant_id=entry["grant_id"],
                            role=request["role"], scope=entry["scope"])
@@ -326,9 +428,17 @@ def main():
         if len(data) > 1536:
             raise ValueError("oversized status request")
         request = json.loads(data)
-        result = (change_credential(request) if isinstance(request, dict) and
-                  request.get("action") in ("revoke", "role") else inspect(request))
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError, sqlite3.Error,
+        action = request.get("action")
+        if action == "issue":
+            result = issue_invitation(request)
+        elif action == "binding":
+            target = request.pop("target")
+            result = inspect(request, target=target)
+        elif action in ("revoke", "role"):
+            result = change_credential(request)
+        else:
+            result = inspect(request)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error,
             subprocess.SubprocessError):
         result = {"state": "unavailable"}
     print(json.dumps(result, ensure_ascii=False))

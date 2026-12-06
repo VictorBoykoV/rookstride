@@ -7,6 +7,7 @@ export default withPayload({
   // Publish canonical and robots tags in the initial HTML for text-only readers.
   htmlLimitedBots: /.*/,
   output: "standalone",
+  outputFileTracingRoot: import.meta.dirname,
   serverExternalPackages: ["ssh2"],
   experimental: { cpus: 1 },
   async headers() {

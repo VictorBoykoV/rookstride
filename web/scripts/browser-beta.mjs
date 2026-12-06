@@ -9,11 +9,11 @@ import { createBetaQueue } from "../src/lib/beta-queue.mjs";
 const grantPattern = /^[A-Za-z0-9_-]{43}$/;
 const ownerKey = (grant) => createHash("sha256").update(grant).digest("base64url");
 const lobbyCommands = new Set(["join", "status", "accept", "leave"]);
-const authAction = new Set(["inspect", "inspectPair", "pairInspect", "pairReview", "pairAdopt"]);
+const authAction = new Set(["renewSshPassword", "inspect", "inspectPair", "pairInspect", "pairReview", "pairAdopt", "pairRecoverReview", "pairRecoverReconnect"]);
 const uncertainResults = new Set(["indeterminate", "needsAttention", "needs-attention", "attention", "uncertain", "unverified", "keyMismatch", "providerRecovery"]);
 const failedResults = new Set(["failed", "protocolFailed", "cancelled", "expired", "occupied", "unsupported", "ubuntuFailed"]);
-const uncertainErrors = new Set(["maintenanceResultUnknown", "guestResultUnknown", "administratorRevocationUnknown",
-  "pairOperationUnknown", "pairRecoveryUnavailable"]);
+const uncertainErrors = new Set(["maintenanceResultUnknown", "guestResultUnknown", "administratorRevocationUnknown", "administratorInvitationUnknown",
+  "sshRenewalUncertain", "pairOperationUnknown", "pairRecoveryUnavailable"]);
 
 const empty = (status, headers = {}) => new Response(null, { status, headers: { ...gatewayHeaders, ...headers } });
 const json = (message, status = 200, headers = gatewayHeaders) => Response.json(message, { status, headers });
@@ -127,7 +127,8 @@ export function createBrowserBeta({ origin, makeService, receipts, limit, maxSsh
         if (!service) throw new GatewayError(401, "sessionEnded");
         return service.get(session);
       },
-      requestLimit: (session, action) => service?.requestLimit?.(session, action) ?? 2048,
+      requestLimit: (session, action) => !session && (!action || action === "pairRecoverReconnect") ? 8192 :
+        service?.requestLimit?.(session, action) ?? 2048,
       async post(input, session, expectedMethod) {
         const action = input?.action;
         if (localBetaActions.has(action)) {
@@ -153,18 +154,19 @@ export function createBrowserBeta({ origin, makeService, receipts, limit, maxSsh
           }
           if (!service) {
             if (services.size >= 48) throw new GatewayError(503, "serviceUnavailable");
-            service = makeService();
+            service = makeService(receipts.pairDecisionAccess?.(owner));
             services.set(owner, service);
           }
           const mutating = mutationActions.has(action);
-          const targets = mutating ? service.operationTargets?.(session, action) ?? [] : [];
-          if (mutating && !targets.length) throw new GatewayError(401, "sessionEnded");
+          const targets = mutating ? service.operationTargets?.(session, action, input) ?? [] : [];
+          if (mutating && !targets.length) throw new GatewayError(action === "renewSshPassword" ? 409 : 401,
+            action === "renewSshPassword" ? "sshRenewalStale" : "sessionEnded");
           const recovery = action === "ubuntuApply" ? service.ubuntuApproval?.(session, input) : undefined;
           if (action === "ubuntuApply" && (!ubuntuReinstall || !recovery))
             throw new GatewayError(409, "verifiedSessionRequired");
           if (action === "ubuntuResume" && (!ubuntuReinstall || !receipts.knowsUbuntuRecovery(input.recovery)))
             throw new GatewayError(409, "ubuntuRecoveryChanged");
-          if (!receipts.begin(id, owner, action, targets, recovery)) throw new GatewayError(409, "targetInUse");
+          if (!receipts.begin(id, owner, action, targets, recovery, input.review)) throw new GatewayError(409, "targetInUse");
           journaled = true;
           jobReceipt = id;
           const value = await service.post(input, session, expectedMethod);

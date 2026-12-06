@@ -16,15 +16,18 @@ import {
   singleVpnCatalog,
   validLogin,
   validVpnPassword,
+  webSupportReport,
 } from "@/lib/gateway-input.mjs";
 import type { OwnerSetup } from "@/lib/browser-record-file";
-import type { BundleProfile } from "@/lib/connection-bundle";
-import { DownloadNames, InstallationProgress, ManagementNav, ProtocolGrid, ServerRecordPanel, WorkspaceGuide, type ManagementArea, type WorkspaceStep } from "./guided-workspace";
+import { deviceExport, type BundleProfile, type DeviceExportTarget } from "@/lib/connection-bundle";
+import { downloadWorkspaceFile, SaveOwnerWorkspace, useProfileShare, SupportReport } from "./owner-workspace";
+import { DownloadNames, InstallationProgress, ManagementNav, ProtocolGrid, ServerRecordPanel, WorkspaceGuide, type DeviceDownload, type ManagementArea, type WorkspaceStep } from "./guided-workspace";
 import { ServerGuests } from "./server-guests";
 import {
   clearServerPassword,
   EncryptedServerRecordDownload,
   fillServerRecord,
+  PasswordField,
   pinServerConnection,
   readServerConnection,
   SavedServerRecordInput,
@@ -51,7 +54,7 @@ import { RookCharacter } from "./rook-character";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { gatewayMessage } from "@/lib/gateway-messages";
-import { hostedRequestHeaders, rememberWorkspace, savedReceipt, type OperationReceipt } from "@/lib/hosted-admission-client";
+import { forgetReceipt, hostedRequestHeaders, rememberWorkspace, savedReceipt, type OperationReceipt } from "@/lib/hosted-admission-client";
 import { SavedOperationStatus, useWorkerQueue, WorkerQueueCancelled, WorkerQueueContext, WorkerQueueStatus } from "./worker-queue";
 import {
   createPracticeGateway,
@@ -60,6 +63,7 @@ import {
 } from "@/lib/practice-gateway";
 import { previewAddress } from "@/lib/preview.mjs";
 import type { manage } from "@/i18n/en/manage";
+import { useSshPasswordRenewal, type RenewedPassword } from "./ssh-password-renewal";
 import styles from "./server-setup.module.css";
 
 const sessionKey = "rookstride.gateway.session";
@@ -178,7 +182,9 @@ export function ServerSetup({
   connectionStarted,
   savedSetup,
   onSaveOwnerSetup,
+  onPasswordVerified,
   onCloseOwnerSetup,
+  onRecoveryFinished,
   onBundleProfile,
   connectGuide = "/connect",
 }: {
@@ -198,7 +204,9 @@ export function ServerSetup({
   connectionStarted?: () => void;
   savedSetup?: OwnerSetup;
   onSaveOwnerSetup?: (setup: OwnerSetup) => void;
+  onPasswordVerified?: RenewedPassword;
   onCloseOwnerSetup?: () => void;
+  onRecoveryFinished?: () => void;
   onBundleProfile?: (profile: BundleProfile) => void;
   connectGuide?: string;
 }) {
@@ -256,21 +264,29 @@ export function ServerSetup({
   const [recovery, setRecovery] = useState<UbuntuRecoveryRecord | null>(null);
   const [nextServer, setNextServer] =
     useState<ReturnType<typeof readServerRecord>>(null);
+  const [freshAfterRecovery, setFreshAfterRecovery] = useState(false);
+  const openingExisting = manageExisting && !freshAfterRecovery;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [diagnosis, setDiagnosis] = useState<ReturnType<typeof webSupportReport>>();
+  const profileShare = useProfileShare(token, setNotice);
   const [lastReceipt, setLastReceipt] = useState<OperationReceipt>();
+  const [hidePriorReceipt, setHidePriorReceipt] = useState(false);
+  const sessionPassword = useRef("");
   const queue = useWorkerQueue(beta && !practice, "single");
   const waitingForWorker = queue.status.activity?.phase === "waiting";
   const [passwordEpoch, resetPasswordVisibility] = useState(0);
+  const passwordRenewal = useSshPasswordRenewal(onPasswordVerified);
   const { review: reviewHostKeys, dialog: hostKeyDialog } = useHostKeyReview();
   useEffect(() => setNotice(""), [text]);
   const locked = useRef(false);
   const workspace = useRef<HTMLElement>(null);
   const connectionForm = useRef<HTMLFormElement>(null);
   useEffect(() => {
-    if (!initialized || !savedSetup || !connectionForm.current) return;
-    fillServerRecord(connectionForm.current, savedSetup.entry.server, "", savedSetup.entry.password);
-  }, [initialized, savedSetup]);
+    if (!initialized || !connectionForm.current) return;
+    if (nextServer) fillServerRecord(connectionForm.current, nextServer, "", sessionPassword.current);
+    else if (savedSetup) fillServerRecord(connectionForm.current, savedSetup.entry.server, "", savedSetup.entry.password);
+  }, [initialized, nextServer, savedSetup]);
   const priorPhase = useRef<string | undefined>(undefined);
 
   function remember(value: string) {
@@ -441,6 +457,7 @@ export function ServerSetup({
 
   async function post(payload: Record<string, unknown>, started?: () => void, activeToken = token) {
     if (simulation) return simulation.request(payload);
+    if (beta && payload.action === "ubuntuResume") activeToken = "";
     const response = await queue.request(api, payload, {
       method: "POST",
       headers: {
@@ -452,16 +469,13 @@ export function ServerSetup({
       body: JSON.stringify(payload),
       cache: "no-store",
     }, started);
-    if (beta && payload.action === "ubuntuResume" && activeToken && response.status === 401) {
-      remember("");
-      return post(payload, started, "");
-    }
     return response;
   }
 
   function inspect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!initialized || locked.current) return;
+    setDiagnosis(undefined);
     const form = event.currentTarget;
     const data = new FormData(form);
     resetPasswordVisibility((previous) => previous + 1);
@@ -489,16 +503,18 @@ export function ServerSetup({
         if (!await reviewHostKeys([{ connection }], post)) return;
         pinServerConnection(form, connection);
       }
-      const password = onPairDetected && typeof connection.password === "string" ? connection.password : "";
-      const pending = post({ action: "inspect", ...connection, ...(onPairDetected && { detectPair: true }) }, () => {
-        clearServerPassword(form, data);
-        connectionStarted?.();
-      });
+      const response = await passwordRenewal.check({ single: connection }, () =>
+        post({ action: "inspect", ...connection, ...(onPairDetected && { detectPair: true }) }, connectionStarted), post);
+      const password = typeof connection.password === "string" ? connection.password : "";
       connection.password = null;
-      const response = await pending;
+      if (!response) return;
       const body = await responseBody(response, text);
-      if (!response.ok)
+      if (!response.ok) {
+        setDiagnosis(webSupportReport("single", body.messageKey, undefined, undefined, undefined));
         throw new Error(errorText(body, text.notices.inspectFailed));
+      }
+      if (["unsupported", "occupied", "unavailable", "identityMismatch"].includes(String(body.state)))
+        setDiagnosis(webSupportReport("single", body.state, undefined, undefined, undefined));
       if (onPairDetected && body.state === "pairDetected") {
         const record = readServerRecord(body.connection);
         const { role, peerAddress } = body;
@@ -508,7 +524,7 @@ export function ServerSetup({
         return;
       }
       const next = readView(body, text);
-      if (manageExisting && ["ready", "removed"].includes(next.state)) {
+      if (openingExisting && ["ready", "removed"].includes(next.state)) {
         if (typeof body.session === "string") await post({ action: "close" }, undefined, body.session);
         setNotice(copy.hosted.noExistingVpn);
         return;
@@ -527,6 +543,10 @@ export function ServerSetup({
         throw new Error(text.notices.sessionMissing);
       }
       if (typeof body.session === "string") remember(body.session);
+      if (beta && typeof body.session === "string") sessionPassword.current = password;
+      clearServerPassword(form, data);
+      setHidePriorReceipt(true);
+      setLastReceipt(undefined);
       selectMethod("ikev2");
       setView({ ...next, address: connection.address });
     });
@@ -563,7 +583,7 @@ export function ServerSetup({
           login,
           ...(!practice && { vpnPassword: password }),
           ...(review && { review }),
-          confirmed: practice || data.get("confirmed") === "on",
+          confirmed: practice || guided || data.get("confirmed") === "on",
         }, () => form.reset());
         if (practice) form.reset();
         const body = await responseBody(response, text);
@@ -603,6 +623,7 @@ export function ServerSetup({
         }
       }
       remember("");
+      sessionPassword.current = "";
       setPracticeReview(null);
       setFileLabel("");
       selectMethod("ikev2");
@@ -634,12 +655,39 @@ export function ServerSetup({
     heading?.scrollIntoView({ block: "start" });
   }
 
-  async function saveProfile(file: Blob, filename: string, login?: string) {
+  async function profileData(file: Blob, login: string): Promise<BundleProfile> {
+    const address = view?.connection?.address ?? view?.address;
+    if (!address) throw new Error(text.notices.downloadFailed);
+    const format = view?.method ?? "ikev2";
+    const name = `rookstride-${login.replace(/[^A-Za-z0-9_-]/g, "_")}.${singleVpnCatalog[format].extension}`;
+    return { content: await file.text(), format, name, address, login };
+  }
+
+  async function saveProfile(file: Blob, filename: string, login?: string, target: DeviceExportTarget = "native", password?: string) {
     if (!practice) {
       const address = view?.connection?.address ?? view?.address;
-      saveFile(file, beta && address ? profileDownloadFilename({
+      const downloadName = beta && address ? profileDownloadFilename({
         address, login, label: fileLabel, method: view?.method ?? "ikev2",
-      }) : filename);
+        generation: view?.connection?.version === 2 ? view.connection.fingerprint : undefined,
+      }) : filename;
+      if (beta && login && (target !== "native" || password !== undefined)) {
+        const profile = await profileData(file, login);
+        if (target === "signIn") {
+          if (!profileShare.showSignIn(profile, downloadName, password)) throw new Error(copy.workspace.managedPasswordUnavailable);
+          return;
+        }
+        const output = deviceExport(profile, downloadName, target, password);
+        if (!output) throw new Error(copy.workspace.managedPasswordUnavailable);
+        if (target === "share" || target === "shareManaged") profileShare.prepare({ ...profile, content: output.content }, output.filename);
+        else if (target === "copy") {
+          try { await navigator.clipboard.writeText(output.content); }
+          catch { throw new Error(copy.workspace.clipboardUnavailable); }
+        } else {
+          downloadWorkspaceFile(output.content, output.filename, "application/octet-stream");
+        }
+        return;
+      }
+      saveFile(file, downloadName);
       return;
     }
     const sample = JSON.parse(await file.text()) as {
@@ -655,19 +703,16 @@ export function ServerSetup({
   }
 
   async function bundleProfile(file: Blob, _filename: string, login: string) {
-    const address = view?.connection?.address ?? view?.address;
-    if (!address || !onBundleProfile) return;
-    const format = view?.method ?? "ikev2";
-    const name = `rookstride-${login.replace(/[^A-Za-z0-9_-]/g, "_")}.${singleVpnCatalog[format].extension}`;
-    onBundleProfile({ content: await file.text(), format, name, address, login });
+    if (onBundleProfile) onBundleProfile(await profileData(file, login));
   }
 
-  function download(login?: string, toBundle = false) {
+  function download(login?: string, toBundle = false, target?: DeviceExportTarget, password?: string) {
     void perform(async () => {
       const method = practice ? view?.method : undefined;
       const response = await post({
         action: method ? "protocolProfile" : "profile",
         ...(login && { login }),
+        ...((target === "managed" || target === "shareManaged" || (target === "signIn" && password === undefined)) && { includeVpnPassword: true }),
       });
       if (!response.ok)
         throw new Error(
@@ -695,10 +740,15 @@ export function ServerSetup({
         await response.blob(),
         login ? `rookstride-${login}.${extension}` : `rookstride.${extension}`,
         login,
+        target,
+        password,
       );
-      setNotice(text.notices.downloading);
+      if (target !== "share" && target !== "shareManaged" && target !== "signIn")
+        setNotice(target === "copy" ? copy.workspace.configurationCopied : text.notices.downloading);
     });
   }
+
+  const exportDevice: DeviceDownload = (login, format, password) => download(login, false, format, password);
 
   function saveServer() {
     const connection = view?.connection;
@@ -745,14 +795,23 @@ export function ServerSetup({
 
   function openRecoveredSetup(
     server?: NonNullable<ReturnType<typeof readServerRecord>>,
+    password = "",
   ) {
     if (beta && token) void post({ action: "close" }).catch(() => {});
     clearRecovery();
+    if (server) forgetReceipt("ubuntuApply");
+    setLastReceipt(undefined);
+    setHidePriorReceipt(true);
+    setNotice("");
+    sessionPassword.current = password;
+    setFreshAfterRecovery(!!server);
+    if (server) setDestination("connect");
     remember("");
     setPracticeReview(null);
     selectMethod("ikev2");
     setNextServer(server ?? null);
     setView(null);
+    if (server) onRecoveryFinished?.();
   }
 
   function importUbuntuRecovery(event: ChangeEvent<HTMLInputElement>) {
@@ -800,14 +859,14 @@ export function ServerSetup({
   }
   const guided = beta;
   const installing = view?.state === "running" || view?.state === "protocolRunning";
-  const step: WorkspaceStep = installed ? destination
+  const step: WorkspaceStep = recovery ? "installation" : installed ? destination
     : installing ? "installation"
     : view?.state === "ready" || view?.state === "removed" ? "protocol" : "access";
   const showAccounts = !guided || destination === "connect" || area === "accounts";
   const showMaintenance = !guided || destination === "manage" && area === "maintenance";
   const showOverview = !guided || destination === "manage" && area === "overview";
   const toolArea = guided ? area : "all";
-  const visibleReceipt = lastReceipt ?? resumeReceipt;
+  const visibleReceipt = lastReceipt ?? (hidePriorReceipt ? undefined : resumeReceipt);
 
   function ikeSetupForm(additional = false) {
     return (
@@ -841,24 +900,15 @@ export function ServerSetup({
                   spellCheck={false}
                 />
               </label>
-              <label>
-                {text.password}
-                <input
-                  name="vpnPassword"
-                  type="password"
-                  required
-                  maxLength={127}
-                  autoComplete="off"
-                  aria-describedby="vpn-password-help"
-                />
-              </label>
+              <PasswordField label={text.password} name="vpnPassword" required maxLength={127}
+                autoComplete="off" aria-describedby="vpn-password-help" generate />
               <p className={styles.hint} id="vpn-password-help">
                 {text.passwordHint}
               </p>
-              <label className={styles.check}>
+              {!guided && <label className={styles.check}>
                 <input type="checkbox" name="confirmed" required />
                 {text.approve}
-              </label>
+              </label>}
             </>
           )}
           <div className="button-row">
@@ -879,9 +929,10 @@ export function ServerSetup({
       ref={workspace}
       id={practice && !guided ? "practice" : undefined}
     >
-      {guided && <WorkspaceGuide step={step} installed={installed} open={openDestination} />}
+      {guided && <WorkspaceGuide step={step} installed={!recovery && installed} open={openDestination} />}
       <div className={guided ? styles.guideMain : undefined}>
       {hostKeyDialog}
+      {passwordRenewal.dialog}
       {changeSetupType && initialized && !token && !busy && !recovery && !view && (
         <button type="button" className={`button secondary ${styles.setupBack}`} onClick={changeSetupType}>
           <Icon name="back" />
@@ -936,6 +987,7 @@ export function ServerSetup({
           perform={perform}
           recovery={recovery}
           practice={practice}
+          initialPassword={sessionPassword.current}
           save={saveFile}
           openSetup={openRecoveredSetup}
         />
@@ -946,7 +998,7 @@ export function ServerSetup({
           onSubmit={inspect}
           autoComplete="off"
         >
-          <h2 tabIndex={-1}>{manageExisting ? copy.hosted.reopenServer : text.inspectTitle}</h2>
+          <h2 tabIndex={-1}>{openingExisting ? copy.hosted.reopenServer : text.inspectTitle}</h2>
           {visibleReceipt && <SavedOperationStatus receipt={visibleReceipt} />}
           {practice ? (
             <>
@@ -955,13 +1007,13 @@ export function ServerSetup({
             </>
           ) : (
             <>
-              <p>{manageExisting ? copy.hosted.reopenIntro : beta ? copy.workspace.providerDetails
+              <p>{openingExisting ? copy.hosted.reopenIntro : beta ? copy.workspace.providerDetails
                 : !hosted ? text.overview : hostedDiscovery ? text.flexibleOverview : text.hostedOverview}</p>
               {!canDiscover && <p>{text.inspectIntro}</p>}
             </>
           )}
           <fieldset disabled={busy}>
-            {manageExisting && !practice && (
+            {openingExisting && !practice && (
               <SavedServerRecordInput form={connectionForm} allowEcdsa={canUseEcdsa}
                 onImport={() => resetPasswordVisibility((previous) => previous + 1)} />
             )}
@@ -1009,9 +1061,9 @@ export function ServerSetup({
               />
             )}
             <button className="button primary" type="submit">
-              {busy && !waitingForWorker ? text.checking : manageExisting ? copy.hosted.connectExisting : text.inspect}
+              {busy && !waitingForWorker ? text.checking : openingExisting ? copy.hosted.connectExisting : text.inspect}
             </button>
-            {!practice && !manageExisting && (
+            {!practice && !openingExisting && (
               <SavedServerRecordInput form={connectionForm} allowEcdsa={canUseEcdsa}
                 onImport={() => resetPasswordVisibility((previous) => previous + 1)} />
             )}
@@ -1026,7 +1078,7 @@ export function ServerSetup({
               </label>
             )}
           </fieldset>
-          <WorkerQueueStatus actions={["discoverHostKey", "inspect"]} />
+          <WorkerQueueStatus actions={["discoverHostKey", "inspect", "renewSshPassword"]} />
         </form>
       ) : view.state === "ready" || view.state === "removed" ? (
         <div>
@@ -1040,18 +1092,18 @@ export function ServerSetup({
           {guided ? (
             <>
               <div>
-                <div className={styles.protocolNext}>
-                  <div><small>{copy.workspace.selectedProtocol}</small><strong>{singleVpnCatalog[selectedMethod].name}</strong></div>
-                  <button className="button primary" type="button" disabled={busy}
-                    onClick={() => showWorkspaceDetails(setupDetails.current)}>{copy.workspace.continueSetup}</button>
-                </div>
                 <fieldset disabled={busy}>
-                  <ProtocolGrid label={copy.protocol.choose} name="single-protocol" chosen={selectedMethod}
+                  <ProtocolGrid label={copy.workspace.chooseProtocolStep} name="single-protocol" chosen={selectedMethod}
                   methods={fullCatalog} display={(method) => singleVpnCatalog[method].name}
                   availability={(method) => setupMethods.includes(method) ? undefined
                     : { state: "unavailable", text: copy.workspace.protocolUnavailable }}
                     summary={(method) => copy.pair.protocolSummaries[method]} onChoose={selectMethod} />
                 </fieldset>
+                <div className={styles.protocolNext}>
+                  <div><small>{copy.workspace.selectedProtocol}</small><strong>{singleVpnCatalog[selectedMethod].name}</strong></div>
+                  <button className="button primary" type="button" disabled={busy}
+                    onClick={() => showWorkspaceDetails(setupDetails.current)}>{copy.workspace.continueSetup}</button>
+                </div>
               </div>
               <details className={styles.scenario}>
                 <summary>{copy.pair.protocolLearn}</summary>
@@ -1119,8 +1171,9 @@ export function ServerSetup({
               <div className={styles.activeProtocol}>
                 <label>
                   {copy.workspace.activeProtocol}
-                  <select value={view.method ?? "ikev2"} disabled={busy || installedMethods.length === 1} onChange={(event) => {
+                  <select value={view.method ?? "ikev2"} disabled={busy} onChange={(event) => {
                     const method = event.target.value;
+                    if (method === (view.method ?? "ikev2")) return;
                     void perform(async () => {
                       const response = await post({ action: "protocolSelect", method });
                       const body = await responseBody(response, text);
@@ -1146,6 +1199,12 @@ export function ServerSetup({
               <p>{view.state === "installed" && !view.sideBySideIke
                 ? copy.workspace.nativeReplacementNote : copy.workspace.addProtocolNote}</p>
               <div>
+                <fieldset disabled={busy}>
+                  <ProtocolGrid label={copy.workspace.chooseProtocolStep} name="additional-protocol" chosen={additionalMethod}
+                    methods={fullCatalog} display={(method) => singleVpnCatalog[method].name}
+                    summary={(method) => copy.pair.protocolSummaries[method]} availability={protocolAvailability}
+                    onChoose={setAdditionalMethod} />
+                </fieldset>
                 {additionalMethod && (
                   <div className={styles.protocolNext}>
                     <div><small>{copy.workspace.selectedProtocol}</small><strong>{singleVpnCatalog[additionalMethod].name}</strong></div>
@@ -1161,12 +1220,6 @@ export function ServerSetup({
                     )}
                   </div>
                 )}
-                <fieldset disabled={busy}>
-                  <ProtocolGrid label={copy.protocol.choose} name="additional-protocol" chosen={additionalMethod}
-                    methods={fullCatalog} display={(method) => singleVpnCatalog[method].name}
-                    summary={(method) => copy.pair.protocolSummaries[method]} availability={protocolAvailability}
-                    onChoose={setAdditionalMethod} />
-                </fieldset>
               </div>
               {additionalMethod && replacementChoice && (
                 <p>{additionalMethod === "ikev2" ? copy.workspace.ikeReplacementNote : copy.workspace.nativeReplacementNote}</p>
@@ -1334,12 +1387,12 @@ export function ServerSetup({
           )}
           {guided && installed && <div hidden={destination !== "manage" || !["overview", "dns", "usage"].includes(area)}>
             <ServerTools key={view.method ?? "ikev2"} busy={busy} post={post} perform={perform}
-              nativeProtocol={view.state === "protocolInstalled"} area={toolArea} visible={destination === "manage"} accountUsage sharedDns={view.state === "protocolInstalled" && installedMethods.filter((method) => method !== "ikev2").length > 1} />
+              nativeProtocol={view.state === "protocolInstalled"} reportMethod={practice ? undefined : view.method ?? "ikev2"} area={toolArea} visible={destination === "manage"} accountUsage sharedDns={view.state === "protocolInstalled" && installedMethods.filter((method) => method !== "ikev2").length > 1} />
           </div>}
           {view.state === "installed" && (
             <div hidden={!showAccounts}>
               <ServerGuests busy={busy} post={post} perform={perform} download={download} practice={practice} guided={guided} visible={showAccounts} connectGuide={connectGuide} connectOnly={guided && destination === "connect"}
-                addToBundle={onBundleProfile && ((login) => download(login, true))} />
+                addToBundle={onBundleProfile && ((login) => download(login, true))} exportDevice={beta && !practice ? exportDevice : undefined} />
             </div>
           )}
           {view.state === "unavailable" && (
@@ -1425,25 +1478,31 @@ export function ServerSetup({
             discardRejectedRecovery={clearRecovery}
           />
         )}
-      {guided && installed && showOverview && (
+      {!recovery && guided && installed && showOverview && (
         <DownloadNames label={fileLabel} change={setFileLabel} />
       )}
-      {guided && installed && (destination === "connect" || area === "overview" || area === "maintenance") && view?.connection && (
+      {!recovery && guided && installed && destination === "connect" && <div className="button-row">
+        <button type="button" className="button secondary" disabled={busy} onClick={() => openDestination("manage")}>
+          {copy.workspace.manageAction}
+        </button>
+      </div>}
+      {!recovery && guided && installed && destination === "manage" && area === "overview" && view?.connection && (onSaveOwnerSetup ? (
+        <SaveOwnerWorkspace compact setups={[{
+          label: fileLabel.trim() || view.connection.address,
+          entry: { server: view.connection, ...(sessionPassword.current && { password: sessionPassword.current }) },
+        }]} onSaved={(records) => records.forEach(onSaveOwnerSetup)} />
+      ) : (
         <ServerRecordPanel>
-          {onSaveOwnerSetup && <button type="button" className="button secondary" disabled={busy} onClick={() => {
-            const server = view.connection;
-            if (server) onSaveOwnerSetup({ label: fileLabel.trim() || server.address, entry: { server } });
-          }}>{copy.ownerWorkspace.add}</button>}
           <button type="button" className="button primary" disabled={busy} onClick={saveServer}>
             <Icon name="download" />{copy.workspace.recordDownload}
           </button>
-          {!onSaveOwnerSetup && <EncryptedServerRecordDownload server={view.connection} disabled={busy}
-            filename={serverDownloadFilename({ ...view.connection, label: fileLabel, encrypted: true })} save={saveFile} />}
+          <EncryptedServerRecordDownload server={view.connection} disabled={busy}
+            filename={serverDownloadFilename({ ...view.connection, label: fileLabel, encrypted: true })} save={saveFile} />
         </ServerRecordPanel>
-      )}
-      {guided && installed && destination === "manage" && area === "maintenance" && (
+      ))}
+      {!recovery && guided && installed && destination === "manage" && area === "maintenance" && (
         <div className={styles.maintenanceFooter}>
-          <button type="button" className="button quiet" disabled={busy} onClick={close}>{text.close}</button>
+          <button type="button" className="button quiet" disabled={busy} onClick={close}>{copy.workspace.workspaceBack}</button>
         </div>
       )}
       {!recovery &&
@@ -1474,6 +1533,7 @@ export function ServerSetup({
         view.state === "protocolInstalled" && (
           <ScopedAdministratorStatus
             key={`${token}:${view.method}`}
+            protocol={view.method ? singleProtocolCatalog[view.method].name : ""}
             busy={busy}
             post={post}
             perform={perform}
@@ -1495,10 +1555,11 @@ export function ServerSetup({
       <p aria-live="polite" role="status" className={styles.notice}>
         {notice}
       </p>
+      {beta && diagnosis && <SupportReport report={diagnosis} />}
       </div>
     </section>
   );
-  return <WorkerQueueContext.Provider value={queue.status}>{content}</WorkerQueueContext.Provider>;
+  return <WorkerQueueContext.Provider value={queue.status}>{content}{profileShare.dialog}</WorkerQueueContext.Provider>;
 }
 
 function PracticeProgress({

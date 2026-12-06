@@ -185,12 +185,15 @@ export function createBetaQueue({ limit = 5, maxSsh = 12, now = Date.now, record
     const phase = operationPhase(action);
     const turn = lobby.get(owner);
     const authenticated = Boolean(token && management);
-    if (!phase || (!authenticated && !turn?.hadTurn)) return view();
+    // A recovery check verifies an existing erase receipt and its pinned SSH
+    // identity at dispatch. Its form reservation can outlive a worker restart.
+    const recovery = action === "ubuntuResume" || action === "pairRecoverReconnect";
+    if (!phase || (!authenticated && !recovery && !turn?.hadTurn)) return view();
     const current = operations.get(owner);
     const session = tokenHash(token);
     if (current) return current.session === session && current.action === action
       ? view(current, workOrder()) : view({ state: "busy" });
-    if (!authenticated && turn.state !== "admitted") {
+    if (!authenticated && !recovery && turn.state !== "admitted") {
       if (turn.expirySubmissionUsed || !["expired", "waiting", "offered"].includes(turn.state) ||
           now() > turn.expires + draftTime) return view();
       turn.expirySubmissionUsed = true;

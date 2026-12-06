@@ -37,6 +37,55 @@ class PairWrapperGuards(unittest.TestCase):
                 "vpn_port": self.ports[entry_protocol],
                 "tunnel_port": 443 if exit_protocol == "awg" else self.ports[exit_protocol]}
 
+    def test_entry_traffic_excludes_unmanaged_accounts_and_invalid_samples(self):
+        plan = self.envelope(role="entry")
+        status = {"protocol": "awg", "running": True, "monitoring_available": True,
+                  "connections": [{"user": "alice", "upload": 10, "download": 4},
+                                  {"user": "private-bridge", "upload": 12, "download": 2},
+                                  {"user": "alice", "upload": 3, "download": 7}]}
+        api = Mock()
+        api.action.return_value = status
+        with patch.object(pair_remote, "account_view", return_value={"users": ["alice"]}):
+            self.assertEqual(pair_remote.entry_traffic(plan, {}, api), {"available": True, "scope": "interface",
+                             "accounts": [{"login": "alice", "upload": 13, "download": 11}]})
+            status["connections"][0]["download"] = -1
+            self.assertEqual(pair_remote.entry_traffic(plan, {}, api), {"available": False})
+            status.update(monitoring_available=False, connections=[])
+            self.assertEqual(pair_remote.entry_traffic(plan, {}, api), {"available": False})
+
+    def test_runtime_identity_exposes_only_bounded_installed_digests(self):
+        engine = Mock(GROUPS={'xray': ('xray', 'xhttp')})
+        engine.snapshot.return_value = {'private_state': 'internal'}
+        engine.current_versions.return_value = ['sha256:' + 'a' * 64]
+        self.assertEqual(pair_remote.runtime_identity(engine, 'xhttp'), {'hashes': engine.current_versions.return_value})
+        engine.snapshot.assert_called_once_with('xray')
+        engine.current_versions.return_value = ['invalid package identifier']
+        self.assertEqual(pair_remote.runtime_identity(engine, 'ikev2'), {'hashes': []})
+        engine.GROUPS = {'routes': ('trusttunnel',), 'trusttunnel': ('trusttunnel',)}
+        self.assertEqual(pair_remote.runtime_identity(engine, 'trusttunnel'), {'hashes': []})
+        engine.snapshot.assert_called_with('trusttunnel')
+        engine.snapshot.side_effect = ValueError('private diagnostic')
+        self.assertEqual(pair_remote.runtime_identity(engine, 'xray'), {'hashes': []})
+
+    def test_exit_filter_preserves_custom_or_changed_policy_and_verifies_update(self):
+        provider = Mock()
+        standard = {"enabled": True, "level": "standard"}
+        strict = {"enabled": True, "level": "strict"}
+        provider.filtering_api.return_value = {"num_dns_queries": 90, "num_blocked_filtering": 15}
+        provider.validate_policy.side_effect = lambda value: value
+        change = {"action": "filter-update", "before": standard, "after": strict}
+        provider.filter_policy.side_effect = ValueError("custom filter")
+        self.assertEqual(pair_remote.exit_filter(provider, {"action": "filter-read"}),
+                         {"policy": None, "queries": 90, "blocked": 15})
+        with self.assertRaisesRegex(pair_remote.PairRejected, "filter-changed"):
+            pair_remote.exit_filter(provider, change)
+        provider.filter_policy.side_effect = [strict, standard, strict]
+        with self.assertRaisesRegex(pair_remote.PairRejected, "filter-changed"):
+            pair_remote.exit_filter(provider, change)
+        provider.apply_policy.assert_not_called()
+        self.assertEqual(pair_remote.exit_filter(provider, change), {"policy": strict, "queries": 90, "blocked": 15})
+        provider.apply_policy.assert_called_once_with(strict)
+
     def test_management_detection_requires_a_configured_owned_member_with_matching_local_address(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "manifest.json"
@@ -149,6 +198,14 @@ class PairWrapperGuards(unittest.TestCase):
                     single.action.assert_called_with({"protocol": method, "login": "guest", "action": native_action})
             single.action.reset_mock()
             password = "fixture-vpn-password"
+            for method in self.ports.keys() - {"ikev2"}:
+                pair_remote.account_action(method, "editLabel", "guest", {"field": "person", "value": "Mina"}, single)
+                single.action.assert_called_with({"action": "edit-user", "protocol": method, "login": "guest", "person": "Mina"})
+            single.action.reset_mock()
+            pair_remote.account_action("ikev2", "editLabel", "guest", {"field": "device", "value": "Tablet"}, single)
+            admin.dispatch.assert_called_with({"action": "edit-user", "login": "guest", "device": "Tablet"})
+            pair_remote.account_action("ikev2", "rotate", "guest", {"password": password}, single)
+            admin.dispatch.assert_called_with({"action": "edit-user", "login": "guest", "password": password})
             pair_remote.account_action("ikev2", "grant", "guest", {"password": password}, single)
             admin.dispatch.assert_called_with({"action": "add-user", "login": "guest", "password": password})
             pair_remote.account_action("ikev2", "revoke", "guest", {}, single)
@@ -165,6 +222,52 @@ class PairWrapperGuards(unittest.TestCase):
                     pair_remote.account_action(method, action, "guest", fields, single)
             single.action.assert_not_called()
             admin.dispatch.assert_not_called()
+
+    def test_older_pair_uses_pinned_reader_only_for_selected_entry_account(self):
+        import importlib.machinery
+        source = (WEB.parent / "server/rookstride/admin.py").read_bytes()
+        plan = pair_remote.supported_plan(self.envelope("ikev2", "entry", "ikev2"))
+        manifest = {"version": 2, "plan": plan}
+        fields = {**plan, "ownerReader": base64.b64encode(source).decode(), "includeVpnPassword": True}
+        old_admin = SimpleNamespace(profile=lambda req: {"local": {"eap_id": req["login"]}, "remote": {"addr": plan["server"]}})
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root = Path(tmp)
+            def mapped(path):
+                return root / str(path).lstrip("/")
+            def write(name, value):
+                path = mapped(name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(value)
+            write("/usr/local/sbin/rookstride-admin", "fixture")
+            write("/etc/single-vps-vpn/network.env", "PAIR_EXIT=NO\n")
+            write("/etc/rookstride-pair/transport.json", json.dumps({"profile": {"login": "service"}}))
+            write("/etc/ipsec.secrets", 'guest : EAP "first"\nservice : EAP "service-only"\n')
+            sys.path.insert(0, str(WEB.parent / "server"))
+            stack.callback(sys.path.remove, str(WEB.parent / "server"))
+            from rookstride import admin as current
+            execute = importlib.machinery.SourceFileLoader.exec_module
+            def load(loader, module):
+                execute(loader, module)
+                if module.__name__ == "rookstride.owner_reader":
+                    module.Path, module.SECRETS, module.PAIR_ROOT = mapped, mapped("/etc/ipsec.secrets"), mapped("/etc/rookstride-pair")
+            temporary = tempfile.TemporaryDirectory
+            stack.enter_context(patch.object(importlib.machinery.SourceFileLoader, "exec_module", load))
+            stack.enter_context(patch.object(pair_remote.tempfile, "TemporaryDirectory", side_effect=lambda **kw: temporary(dir=root)))
+            stack.enter_context(patch.object(pair_remote, "owned", return_value=manifest))
+            stack.enter_context(patch.object(sys.modules["rookstride"], "admin", old_admin))
+            def export(login, **changes):
+                result = pair_remote.account_action("ikev2", "profile", login, {**fields, **changes}, None)
+                return json.loads(result["content"])["local"]
+            self.assertEqual(export("guest"), {"eap_id": "guest", "shared_secret": "first"})
+            write("/etc/ipsec.secrets", 'guest : EAP "rotated elsewhere"\nservice : EAP "service-only"\n')
+            self.assertEqual(export("guest")["shared_secret"], "rotated elsewhere")
+            self.assertEqual(export("guest", includeVpnPassword=False), {"eap_id": "guest"})
+            for login in ("service", "bridge-" + plan["pair"][:12]):
+                with self.assertRaisesRegex(ValueError, "connects the servers"):
+                    export(login)
+            for change in ({"ownerReader": base64.b64encode(source + b"!").decode()}, {"role": "exit"}, {"server": plan["exit_host"]}):
+                with self.assertRaises(pair_remote.PairRejected):
+                    export("guest", **change)
 
     def test_only_verified_runtime_assets_stage_for_the_correct_pair_member(self):
         source = (WEB.parent / "single/routes-pins.json").read_bytes()
@@ -461,6 +564,43 @@ class GatewayGuards(unittest.TestCase):
         admin.sessions.side_effect = OSError("local monitoring unavailable")
         self.assertEqual(gateway.live_ike_usage(admin), {"available": False})
 
+    def test_session_controls_recheck_daemon_generation_before_targeted_disconnect(self):
+        admin, guard, connection = Mock(), Mock(), Mock()
+        admin.Vici.return_value = contextlib.nullcontext(connection)
+        session = {"id": "7", "user": "owner", "state": "ESTABLISHED", "children": [1],
+                   "age": 60, "vpn_addresses": ["10.252.0.4"], "endpoint": "198.51.100.9"}
+        admin.connections.return_value = [session, dict(session, user="unrecognized"), dict(session, children=[])]
+        connection.request.return_value = {"success": "yes"}
+        with patch.object(gateway, "guest_inventory", return_value={"owner": "owner", "guests": []}), \
+             patch.object(gateway, "history_recording", return_value=False), \
+             patch.object(gateway, "daemon_generation", return_value=("boot", 97, "419")) as generation:
+            report = gateway.ike_session_controls(admin, guard, {"action": "ikeSessionList"}, "owner")
+            self.assertFalse(report["recording"])
+            self.assertEqual(len(report["sessions"]), 1)
+            row = report["sessions"][0]
+            self.assertEqual(set(row), {"id", "addresses", "age", "login", "review"})
+            disconnect = {"action": "ikeDisconnect", "id": "7", "review": row["review"]}
+            generation.return_value = ("boot", 98, "420")
+            self.assertEqual(gateway.ike_session_controls(admin, guard, disconnect, "owner"), {"state": "stale"})
+            self.assertNotIn("terminate", [call.args[0] for call in connection.request.call_args_list])
+            generation.return_value = ("boot", 97, "419")
+            self.assertEqual(gateway.ike_session_controls(admin, guard, disconnect, "owner"), {"disconnected": True})
+            connection.request.assert_called_with("terminate", {"ike-id": "7", "timeout": "5000"})
+            guard.require_idle.assert_called()
+
+    def test_history_switch_checks_existing_state_and_verifies_the_scoped_accounting_service(self):
+        admin, guard = Mock(), Mock()
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(gateway, "guest_inventory", return_value={"owner": "owner", "guests": []}), \
+             patch.object(gateway, "history_recording", side_effect=[None, True, False, True]):
+            admin.STATE = Path(directory) / "absent"
+            req = {"action": "ikeHistory", "enabled": True}
+            for _ in range(2):
+                self.assertEqual(gateway.ike_session_controls(admin, guard, req, "owner"), {"state": "stale"})
+            admin.dispatch.assert_not_called()
+            self.assertEqual(gateway.ike_session_controls(admin, guard, req, "owner"), {"enabled": True})
+            admin.dispatch.assert_called_once_with({"action": "stats-toggle", "enabled": True})
+
     def test_ike_monthly_usage_reads_offline_accounts_without_changing_the_ledger(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -688,10 +828,11 @@ class GatewayGuards(unittest.TestCase):
         def reply(snapshot):
             return SimpleNamespace(returncode=0, stdout=json.dumps(snapshot).encode())
 
-        with patch.object(gateway, "verified_pair_recovery_recipe") as verify, \
+        with patch.object(gateway, "read_pair_manifest", return_value=(b"", {"bundle": gateway.PAIR_RECIPE_DIGEST})), \
+             patch.object(gateway, "verified_pair_recovery_recipe") as verify, \
              patch.object(gateway.subprocess, "run", return_value=reply({**original, "created": 2.5})) as command:
             gateway.require_current_pair_snapshot(reviewed, digest)
-            verify.assert_called_once_with()
+            verify.assert_called_once_with(gateway.PAIR_RECIPE_DIGEST)
             self.assertEqual(command.call_args.args[0][-1], str(gateway.PAIR_RELEASE / "server"))
             for stale in ({"state": {**original["state"], "users": []}},
                           {"filter_policy": {"level": "standard", "enabled": False}}):
@@ -1492,6 +1633,11 @@ class GuestLifecycle(unittest.TestCase):
         first = self.action("grant", login="one", vpnPassword="old secret", revision=initial["revision"])
         second = self.action("grant", login="two", vpnPassword="separate secret", revision=first["revision"])
         profile = self.action("profile", login="one")["profile"]
+        with patch.object(gateway, "read_owned", return_value=b"PAIR_EXIT=NO\n"):
+            self.assertEqual(self.action("profile", login="owner", includeVpnPassword=True)["profile"]["local"],
+                             {"eap_id": "owner", "shared_secret": "only-a-test"})
+            self.assertEqual(self.action("profile", login="one", includeVpnPassword=True)["profile"]["local"],
+                             {"eap_id": "one", "shared_secret": "old secret"})
         with self.assertRaises(gateway.Conflict):
             self.action("rotate", login="one", vpnPassword="new secret", revision=first["revision"])
         with self.assertRaises(gateway.Conflict):
@@ -1504,6 +1650,17 @@ class GuestLifecycle(unittest.TestCase):
         self.assertNotIn("old secret", secrets)
         self.assertIn("new secret", secrets)
         self.assertIn("separate secret", secrets)
+        with patch.object(gateway, "read_owned", return_value=b"PAIR_EXIT=NO\n"):
+            current = self.action("profile", login="one", includeVpnPassword=True)
+            self.assertEqual(current["profile"]["local"], {"eap_id": "one", "shared_secret": "new secret"})
+            self.assertNotIn("separate secret", json.dumps(current))
+            self.action("revoke", login="one", revision=rotated["revision"])
+            with self.assertRaises(gateway.Conflict):
+                self.action("profile", login="one", includeVpnPassword=True)
+            self.admin.SECRETS.write_text('owner : EAP 0x1234\n')
+            self.assertEqual(self.action("profile", login="owner", includeVpnPassword=True)["profile"]["local"], {"eap_id": "owner"})
+        with patch.object(gateway, "read_owned", return_value=b"PAIR_EXIT=YES\n"), self.assertRaises(gateway.Conflict):
+            self.action("profile", login="owner", includeVpnPassword=True)
 
     def test_owner_unknown_duplicate_and_wrong_revision_rejected(self):
         revision = self.action("guests")["revision"]
@@ -1517,6 +1674,21 @@ class GuestLifecycle(unittest.TestCase):
         with self.assertRaises(gateway.Conflict):
             self.action("grant", login="guest", vpnPassword="replacement", revision=rev)
         self.assertEqual(self.action("guests")["revision"], rev)
+
+    def test_label_edits_are_revision_bound_and_preserve_password_and_other_label(self):
+        before = self.action("guests")
+        original = self.admin.SECRETS.read_bytes()
+        changed = self.action("editLabel", login="owner", field="person", value="Mina", revision=before["revision"])
+        self.assertEqual(changed["labels"]["owner"], {"person": "Mina", "device": "Shared login"})
+        self.assertNotEqual(before["revision"], changed["revision"])
+        with self.assertRaises(gateway.Conflict):
+            self.action("editLabel", login="owner", field="device", value="Tablet", revision=before["revision"])
+        for login, field in (("missing", "person"), ("owner", "password")):
+            with self.assertRaises(gateway.Conflict):
+                self.action("editLabel", login=login, field=field, value="Tablet", revision=changed["revision"])
+        after = self.action("editLabel", login="owner", field="device", value="Tablet", revision=changed["revision"])
+        self.assertEqual(after["labels"]["owner"], {"person": "Mina", "device": "Tablet"})
+        self.assertEqual(self.admin.SECRETS.read_bytes(), original)
 
     def test_active_revocation_warning_reaches_caller(self):
         rev = self.action("guests")["revision"]

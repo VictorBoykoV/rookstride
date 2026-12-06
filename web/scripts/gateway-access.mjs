@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { cleanAdministrationInventory, cleanScopedAdministration } from "../src/lib/scoped-administration.mjs";
+import { validIssuedInvitation } from "../src/lib/admin-sign-in-record.mjs";
+import { cleanAdministrationAudit, cleanAdministrationInventory, cleanScopedAdministration, validInvitationBinding } from "../src/lib/scoped-administration.mjs";
 import { executeJson } from "./gateway-ssh.mjs";
 
 // Only the checked-in inspector supplies executable source to the pinned SSH session.
@@ -27,4 +28,19 @@ export async function changeAdministrationCredential(client, address, method, ki
   });
   return { state: result && Object.keys(result).length === 1 &&
     [role ? "updated" : "revoked", "conflict"].includes(result.state) ? result.state : "unavailable" };
+}
+
+export async function readAdministrationAudit(client, address, method) {
+  return cleanAdministrationAudit(await executeAccess(client, { action: "audit", address, method }));
+}
+
+export async function readInvitationBinding(client, target, method) {
+  const result = await executeAccess(client, { action: "binding", address: target.address, method, target });
+  return validInvitationBinding(result) ? result : { state: "unavailable" };
+}
+
+export async function issueAdministrationInvitation(client, target, method, name, role, binding) {
+  const result = await executeAccess(client, { action: "issue", target, method, name, role, binding });
+  if (validIssuedInvitation(result, target, role, binding)) return result;
+  return { state: result?.state === "conflict" ? "conflict" : "unavailable" };
 }

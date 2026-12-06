@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import type { scopedAdministratorStatus } from "@/i18n/en/administrators";
 import {
-  cleanAdministrationInventory,
+  cleanAdministrationAudit, cleanAdministrationInventory, validInvitationName,
   cleanScopedAdministration,
   validAdministrationRole,
   type AdministrationEntry,
@@ -13,6 +13,7 @@ import styles from "./server-setup.module.css";
 import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
 
 type Props = {
+  protocol: string;
   busy: boolean;
   post: (payload: Record<string, unknown>) => Promise<Response>;
   perform: (
@@ -23,7 +24,7 @@ type Props = {
 };
 
 export function ScopedAdministratorStatus({
-  busy,
+  busy, protocol,
   post,
   perform,
   copy,
@@ -39,11 +40,15 @@ export function ScopedAdministratorStatus({
     token: string;
     role?: AdministrationRole;
   } | null>(null);
+  const [audit, setAudit] = useState<ReturnType<typeof cleanAdministrationAudit> | null>(null);
+  const [inviting, setInviting] = useState(false);
+  const [inviteReview, setInviteReview] = useState<{ token: string; name: string; role: AdministrationRole } | null>(null);
   const [notice, setNotice] = useState("");
 
   function check() {
     void perform(
       async () => {
+        setAudit(null); setInviting(false); setInviteReview(null);
         setStatus(null);
         setInventory(null);
         setEditing(null);
@@ -69,12 +74,56 @@ export function ScopedAdministratorStatus({
   }
 
   function showInventory() {
+    setInviting(false); setInviteReview(null);
     void perform(async () => {
       setEditing(null);
       setReview(null);
       setNotice("");
       await refreshInventory();
     }, () => setInventory({ state: "unavailable" }));
+  }
+
+  function showAudit() {
+    void perform(async () => {
+      const response = await post({ action: "administrationAudit" });
+      setAudit(cleanAdministrationAudit(response.ok ? await response.json() : null));
+    }, () => setAudit({ state: "unavailable" }));
+  }
+
+  function reviewInvitation(name: string, role: AdministrationRole, revision: number) {
+    void perform(async () => {
+      setNotice("");
+      const response = await post({ action: "administrationInviteReview", role, name, revision });
+      const result = response.ok ? await response.json() : null;
+      if (typeof result?.review !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(result.review)) {
+        setNotice(copy.changed);
+        return;
+      }
+      setInviteReview({ token: result.review, name, role });
+    }, () => setNotice(copy.changed));
+  }
+
+  function issueInvitation() {
+    if (!inviteReview) return;
+    const token = inviteReview.token;
+    setInviteReview(null);
+    setInviting(false);
+    setInventory(null);
+    setStatus(null);
+    void perform(async () => {
+      const response = await post({ action: "administrationInviteApply", review: token, confirmed: true });
+      const result = response.ok ? await response.json() : null;
+      if (result?.state !== "issued" || !result.invitation) { setNotice(copy.lost); return; }
+      const url = URL.createObjectURL(new Blob([JSON.stringify(result.invitation)], { type: "application/octet-stream" }));
+      try {
+        const download = document.createElement("a");
+        download.href = url;
+        download.download = "rookstride-administrator.rookadmin";
+        download.click();
+      } finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
+      setNotice(copy.saved);
+      await refreshInventory();
+    }, () => setNotice(copy.lost));
   }
 
   function reviewEntry(entry: AdministrationEntry, revision: number, role?: AdministrationRole) {
@@ -153,7 +202,50 @@ export function ScopedAdministratorStatus({
       {inventory && inventory.state !== "enabled" && (
         <p role="status" className={styles.notice}>{copy.states[inventory.state]}</p>
       )}
-      {inventory?.state === "enabled" && !editing && !review && (
+      {(status?.state === "enabled" || inventory?.state === "enabled") && (
+        <button type="button" className="button secondary" disabled={busy} onClick={showAudit}>{copy.audit}</button>
+      )}
+      {audit?.state === "unavailable" && <p role="status">{copy.states.unavailable}</p>}
+      {audit?.state === "enabled" && <div>
+        <h4>{copy.auditTitle} · {protocol}</h4><p>{copy.auditInfo}</p>
+        {audit.events.length ? <ul className={styles.guestList}>{audit.events.map((event, index) => (
+          <li key={index}><div><strong>{copy.operations[event.operation as keyof typeof copy.operations]}</strong>
+            <p>{new Date(event.at * 1000).toLocaleString()} · {event.actor === "@owner" ? copy.auditOwner : event.actor}</p>
+            <p>{event.outcome === "allowed" ? copy.auditAllowed : copy.auditDenied}</p></div></li>
+        ))}</ul> : <p>{copy.auditEmpty}</p>}
+        {audit.truncated && <p>{copy.auditLimited}</p>}
+      </div>}
+      {inventory?.state === "enabled" && !editing && !review && !inviting && (
+        <button type="button" className="button secondary" disabled={busy}
+          onClick={() => { setNotice(""); setInviting(true); }}>{copy.invite}</button>
+      )}
+      {inviting && inventory?.state === "enabled" && (
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          if (inviteReview) { issueInvitation(); return; }
+          const data = new FormData(event.currentTarget);
+          const name = String(data.get("name") ?? "").trim();
+          const role = data.get("role");
+          if (validInvitationName(name) && validAdministrationRole(role)) reviewInvitation(name, role, inventory.revision);
+        }}>
+          <h4>{copy.invite} · {protocol}</h4>
+          {inviteReview ? <p><strong>{inviteReview.name}</strong> · {copy.roles[inviteReview.role]}</p> : <>
+            <label>{copy.recipient}<input name="name" maxLength={80} required pattern=".*\S.*" autoComplete="off" /></label>
+            <label>{copy.role}<select name="role" defaultValue="viewer">
+              {(["viewer", "user_manager", "infrastructure"] as const).map((role) => <option key={role} value={role}>{copy.roles[role]}</option>)}
+            </select></label></>}
+          {inviteReview && <p>{copy.roleDetails[inviteReview.role]}</p>}
+          <p>{copy.scope}</p><p>{copy.inviteHint}</p>
+          <div className="button-row">
+            <button type="submit" className="button secondary" disabled={busy}>{inviteReview ? copy.issueInvite : copy.reviewInvite}</button>
+            <button type="button" className="button quiet" disabled={busy} onClick={() => {
+              setInviting(false); setInviteReview(null);
+            }}>{copy.back}</button>
+          </div>
+        </form>
+      )}
+      <WorkerQueueStatus actions={["administrationInviteReview", "administrationInviteApply", "administrationAudit"]} />
+      {inventory?.state === "enabled" && !editing && !review && !inviting && (
         <>
           {inventory.entries.length > 0 ? (
             <ul className={styles.guestList}>

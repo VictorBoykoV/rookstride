@@ -73,6 +73,21 @@ inspection scenarios, ten methods, timed installation, sample users, filtering,
 removal and labelled sample downloads. Restart starts a new exercise. Demo state
 lives in the active tab.
 
+### Shared workspace management
+
+In a saved Double VPN, **DNS filtering** manages the exit and **Live usage**
+shows estimated traffic for entry accounts. **Maintenance** can inspect the
+installed software identity for each member. To change the pair's protocols,
+review removal of the existing setup, then run a fresh installation on the
+same verified servers. Existing users will need new profiles.
+
+Under **Users and profiles**, choose a person before sharing a device file.
+For supported password-based accounts, the owner can also open readable
+sign-in details, copy them or download a text file. On a native Single VPN
+with administrator sharing already enabled, an owner can issue a one-use,
+one-hour Android invitation for the selected VPN and view its recent
+attributable administrator actions.
+
 ### Manage a server from this computer
 
 Run the app as a regular local user. The worker needs the source checkout,
@@ -99,7 +114,10 @@ operator applies the matching plan. The target verifies it again before
 installing the runtime and starting the recipe.
 
 After verification, download the native configuration for the chosen method.
-For strongSwan, import the IKEv2 profile and supply the separate VPN password.
+For strongSwan, choose whether the exported IKEv2 profile includes the selected
+VPN user's current password. An owner can request the password from a compatible
+gateway, supply it manually, or export a file that prompts on the recipient's device.
+A VPN user file grants access to the tunnel. Keep files with passwords private.
 The same page can reopen
 a gateway created here, grant an invited person access, download their profile,
 or revoke their login. Guest edits use a reviewed roster revision. Existing
@@ -114,7 +132,7 @@ independent record, then inspect both servers. Review the entry, exit and
 profile before installation. The workstation verifies egress and DNS on the
 exit before opening the entry. Download the owner profile from the browser and
 connect using a client for the entry method. IKEv2 profiles use `.sswan` and
-require the VPN password chosen during setup.
+can include the entry account’s VPN password.
 
 Use **Open existing Double VPN** with both pinned records to reopen an owned
 pair. Refresh health and users to review the entry roster. You can
@@ -129,12 +147,22 @@ AmneziaWG entry with an AmneziaWG or VLESS TCP/REALITY exit on the current
 recipe. A new exit retains existing entry profiles. A new
 entry at a different address requires its updated profile. Test the client
 before accepting the change or restore the original route while its server
-is still available. Finish the move in the same browser session.
+is still available. If the original member is unavailable, open the saved pair
+and choose **Recover a missing Double VPN server**. Check which role survives
+before approving the new server. A lost entry requires new device profiles.
+At the device-check stage, save the recovery receipt to resume using both pinned
+SSH logins after leaving the browser. The receipt contains no passwords.
 
-A saved server record contains the SSH endpoint and trusted host key
-fingerprint. To manage an existing gateway, import the record and sign in
-with the VPS root password. Load the account list to export guest profiles,
-add a user or revoke access. Keep the SSH password separate from the record.
+Open an encrypted `.rookaccess` file to manage saved setups from Android or the
+web. The owner can include SSH passwords when saving the file. If a provider
+requires a new SSH password, approve the change for the named server and save
+the updated owner file after the new login is verified.
+
+For an installed pair, **DNS filtering** shows the policy on the exit. **Live
+usage** shows estimated traffic attributable to entry VPN accounts where the
+method reports it. Custom DNS rules remain in place. For an IKEv2 server,
+the available session controls and history recording depend on the enrolled
+services. Disconnecting a session lets its user reconnect with the same profile.
 
 The local operator can review a rebuild of both supported Ubuntu disks and
 restore the same pair with `scripts/pair-rebuild.mjs`. Run it as an unprivileged

@@ -2,22 +2,103 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { encryptOwnerWorkspace, isEncryptedPairRecord, isEncryptedServerRecord, isOwnerWorkspace,
-  ownerWorkspaceLimit, unlockOwnerWorkspace, type OwnerSetup } from "@/lib/browser-record-file";
+  validOwnerSetupLabel, ownerWorkspaceLimit, unlockOwnerWorkspace, type OwnerSetup } from "@/lib/browser-record-file";
 import styles from "./server-setup.module.css";
-import { bundleNeedsPassword, bundleProfileKey, packConnectionBundle, type BundleProfile } from "@/lib/connection-bundle";
-import { singleVpnCatalog } from "@/lib/gateway-input.mjs";
+import { bundleNeedsPassword, bundleProfileKey, packConnectionBundle, selectedVpnSignIn, type BundleProfile } from "@/lib/connection-bundle";
+import { singleVpnCatalog, type webSupportReport } from "@/lib/gateway-input.mjs";
 import { hostedRequestHeaders, WorkerQueueRateLimited } from "@/lib/hosted-admission-client";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
-import { useWorkerQueue, WorkerQueueCancelled, WorkerQueueContext, WorkerQueueStatus } from "./worker-queue";
+import { WorkspaceRequestHistory, useWorkerQueue, WorkerQueueCancelled, WorkerQueueContext, WorkerQueueStatus } from "./worker-queue";
 
-export function downloadWorkspaceFile(content: string, filename: string) {
+export function downloadWorkspaceFile(content: string, filename: string, type = "application/json") {
+  downloadFile(new File([content], filename, { type }));
+}
+
+export function SupportReport({ report }: { report: ReturnType<typeof webSupportReport> }) {
+  const copy = useMessages("manage").supportReport;
+  if (!report) return null;
+  const content = JSON.stringify(report, null, 2) + "\n";
+  return <details className={styles.savedServerRecord}>
+    <summary>{copy.title}</summary>
+    <p>{copy.help}</p>
+    <pre>{content}</pre>
+    <button type="button" className="button secondary"
+      onClick={() => downloadWorkspaceFile(content, "rookstride-web-support.json")}>{copy.download}</button>
+  </details>;
+}
+
+function downloadFile(file: File) {
   const link = document.createElement("a");
-  const url = URL.createObjectURL(new Blob([content], { type: "application/json" }));
+  const url = URL.createObjectURL(file);
   link.href = url;
-  link.download = filename;
+  link.download = file.name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function useProfileShare(session: string, notify: (message: string) => void) {
+  const { workspace: text, ownerWorkspace } = useMessages("manage");
+  type Ready = { file?: File; details?: string; filename: string; showingDetails: boolean; feedback?: string };
+  const [ready, setReady] = useState<Ready>();
+  const panel = useRef<HTMLDialogElement>(null);
+  useEffect(() => { setReady(undefined); }, [session]);
+  useEffect(() => { if (ready && !panel.current?.open) panel.current?.showModal(); }, [ready]);
+  function readable(profile: BundleProfile, password?: string) {
+    const fields = selectedVpnSignIn(profile, password);
+    if (fields) return formatMessage(text.signInFields, fields) + "\n" + text.signInTrust[fields.trust];
+  }
+  function showSignIn(profile: BundleProfile, filename: string, password?: string) {
+    const details = readable(profile, password);
+    if (!details) return false;
+    setReady({ details, filename, showingDetails: true });
+    return true;
+  }
+  function fallback(file: File) {
+    downloadFile(file);
+    notify(text.shareFallback);
+  }
+  function prepare(profile: BundleProfile, filename: string) {
+    const file = new File([profile.content], filename, { type: "application/octet-stream" });
+    const details = readable(profile);
+    // File preparation can span an SSH request. The modal's button gives the OS
+    // chooser a fresh user gesture on browsers that require transient activation.
+    if (typeof navigator.share === "function" && navigator.canShare?.({ files: [file] })) {
+      setReady({ file, details, filename, showingDetails: false });
+    } else {
+      fallback(file);
+      if (details && profile.format !== "ikev2") setReady({ details, filename, showingDetails: false });
+    }
+  }
+  const file = ready?.file, details = ready?.details;
+  function copyFeedback(message: string) {
+    setReady((current) => current && current === ready ? { ...current, feedback: message } : current);
+  }
+  const title = ready?.showingDetails ? text.viewSignIn : text.shareFile;
+  return { prepare, showSignIn, dialog: ready && <dialog ref={panel} aria-label={title} onClose={() => setReady(undefined)}>
+    <h3>{title}</h3>
+    {ready.showingDetails ? <pre dir="auto" className={styles.signInDetails}>{details}</pre> : <><p><bdi>{ready.filename}</bdi></p><p>{text.shareFileHint}</p></>}
+    {ready.feedback && <p role="status">{ready.feedback}</p>}
+    <div className="button-row">
+      {ready.showingDetails && details ? <>
+        <button type="button" className="button secondary" onClick={async () => {
+          try { await navigator.clipboard.writeText(details); copyFeedback(text.signInCopied); }
+          catch { copyFeedback(text.signInCopyFailed); }
+        }}>{text.copySignIn}</button>
+        <button type="button" className="button secondary" onClick={() =>
+          downloadWorkspaceFile(details, ready.filename.replace(/\.[^.]+$/, "-sign-in.txt"), "text/plain;charset=utf-8")
+        }>{text.downloadSignIn}</button>
+      </> : ready.details && <button type="button" className="button secondary" onClick={() =>
+        setReady({ ...ready, showingDetails: true })}>{text.viewSignIn}</button>}
+      {file && !ready.showingDetails && <><button type="button" className="button primary" onClick={async () => {
+        try { await navigator.share({ files: [file] }); }
+        catch (error) { if (!(error instanceof DOMException && error.name === "AbortError")) fallback(file); }
+        finally { panel.current?.close(); }
+      }}>{text.chooseRecipient}</button>
+      <button type="button" className="button secondary" onClick={() => { downloadFile(file); panel.current?.close(); }}>{text.download}</button></>}
+      <button type="button" className="button quiet" onClick={() => panel.current?.close()}>{ownerWorkspace.cancel}</button>
+    </div>
+  </dialog> };
 }
 
 export function ConnectionBundleDraft({ profiles, onRemove, onClear }: {
@@ -75,12 +156,13 @@ function needsSshPassword({ entry, exit }: OwnerSetup) {
   return !entry.password || Boolean(exit && !exit.password);
 }
 
-export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRemove, onChecking, onCheck }: {
+export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRename, onRemove, onChecking, onCheck }: {
   setups: OwnerSetup[];
   checks: Record<string, string>;
   onConnect: () => void;
   onLoad: (setups: OwnerSetup[]) => boolean;
   onOpen: (setup: OwnerSetup) => void;
+  onRename: (setup: OwnerSetup, label: string) => void;
   onRemove: (setup: OwnerSetup) => void;
   onChecking: (value: boolean) => void;
   onCheck: (address: string, status: string) => void;
@@ -225,6 +307,8 @@ export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRe
             report(formatMessage(copy.verifiedAt, { time }));
           } else if (result.messageKey === "identityMismatch" || result.state === "identityMismatch") {
             report(gateway.identityMismatch);
+          } else if (result.state === "passwordExpired" || result.messageKey === "sshPasswordExpired") {
+            report(copy.changeExpired);
           } else if (result.messageKey === "sshAuthenticationRejected") {
             report(gateway.sshAuthenticationRejected);
           } else if (result.messageKey === "sshSudoRequired") {
@@ -298,6 +382,23 @@ export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRe
       {setups.map((setup) => <li key={setup.entry.server.address}>
         <div><strong>{setup.label}</strong><br />
           <span>{describeSetup(setup)}</span>
+          <details><summary>{copy.details}</summary>
+            {[setup.entry, ...(setup.exit ? [setup.exit] : [])].map(({ server }, index) => <dl key={server.address} className={styles.plan}>
+              <dt>{setup.exit ? (index === 0 ? "Entry VPS" : "Exit VPS") : "VPS"}</dt>
+              <dd><bdi>{server.sshUser ?? "root"}@{server.address}:{server.sshPort}</bdi></dd>
+              <dt>{copy.hostPin}</dt><dd style={{ overflowWrap: "anywhere" }}><bdi>{server.fingerprint}</bdi></dd>
+            </dl>)}
+            <form onSubmit={(event) => {
+              event.preventDefault();
+              const label = String(new FormData(event.currentTarget).get("label") ?? "").trim();
+              if (!validOwnerSetupLabel(label)) { setMessage(copy.invalidLabel); return; }
+              onRename(setup, label);
+              setMessage(copy.renamed);
+            }}>
+              <label>{copy.setupLabel}<input name="label" key={setup.label} defaultValue={setup.label} required maxLength={80} /></label>
+              <button className="button secondary" disabled={blocked}>{copy.rename}</button>
+            </form>
+          </details>
           <p role="status">{checks[setup.entry.server.address] ?? (needsSshPassword(setup) ? copy.passwordNeeded : copy.unchecked)}</p></div>
         <div className="button-row">
           <button type="button" className="button secondary" disabled={blocked} onClick={() => onOpen(setup)} aria-label={formatMessage(copy.openSetup, { setup: setup.label })}>{copy.open}</button>
@@ -314,13 +415,18 @@ export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRe
       <WorkerQueueStatus actions={["inspect", "pairAdopt"]} />
     </WorkerQueueContext.Provider>}
     {setups.length > 0 && !pending && <SaveOwnerWorkspace setups={setups} />}
+    <WorkspaceRequestHistory />
   </section>;
 }
 
-function SaveOwnerWorkspace({ setups }: { setups: OwnerSetup[] }) {
+export function SaveOwnerWorkspace({ setups, compact = false, onSaved }: {
+  setups: OwnerSetup[];
+  compact?: boolean;
+  onSaved?: (setups: OwnerSetup[]) => void;
+}) {
   const { ownerWorkspace: copy } = useMessages("manage");
   const [visible, setVisible] = useState(false);
-  const [include, setInclude] = useState(false);
+  const [include, setInclude] = useState(compact);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -334,7 +440,7 @@ function SaveOwnerWorkspace({ setups }: { setups: OwnerSetup[] }) {
       return;
     }
     const selectedSetups = setups.flatMap(({ label, entry, exit }, index) => {
-      if (!data.has(`setup-${index}`)) return [];
+      if (!compact && !data.has(`setup-${index}`)) return [];
       const member = (role: string, record: OwnerSetup["entry"]) => {
         const password = include ? String(data.get(`${role}-${index}`) ?? "") || record.password : undefined;
         return { server: record.server, ...(password && { password }) };
@@ -346,13 +452,18 @@ function SaveOwnerWorkspace({ setups }: { setups: OwnerSetup[] }) {
       setNotice(copy.chooseSetups);
       return;
     }
+    if (selectedSetups.some(({ entry, exit }) => entry.password === phrase || exit?.password === phrase)) {
+      setNotice(copy.differentPassphrase);
+      return;
+    }
     form.reset();
     setBusy(true);
     setNotice("");
     try {
       downloadWorkspaceFile(await encryptOwnerWorkspace(selectedSetups, phrase), "rookstride-owner.rookaccess");
+      onSaved?.(selectedSetups);
       setVisible(false);
-      setInclude(false);
+      setInclude(compact);
       setNotice(copy.downloaded);
     } catch {
       setNotice(copy.downloadFailed);
@@ -361,13 +472,13 @@ function SaveOwnerWorkspace({ setups }: { setups: OwnerSetup[] }) {
     }
   }
 
-  return <div>
+  return <div className={compact ? styles.ownerWorkspace : undefined}>
     {!visible && <button type="button" className="button secondary" onClick={() => { setNotice(""); setVisible(true); }}>{copy.save}</button>}
     {visible && <form method="post" autoComplete="off" onSubmit={(event) => void save(event)}>
-      <p>{copy.saveHelp}</p>
+      <p>{compact ? copy.saveForManagement : copy.saveHelp}</p>
       <fieldset disabled={busy}>
-        <legend>{copy.setupsToSave}</legend>
-        {setups.map(({ label, entry }, index) => <div key={entry.server.address}>
+        <legend>{compact ? copy.save : copy.setupsToSave}</legend>
+        {!compact && setups.map(({ label, entry }, index) => <div key={entry.server.address}>
           <label className={styles.ownerConfirm}><input type="checkbox" name={`setup-${index}`} defaultChecked />{label}</label>
           <label>{formatMessage(copy.setupName, { address: entry.server.address })}
             <input name={`label-${index}`} defaultValue={label} maxLength={80} />
@@ -379,11 +490,11 @@ function SaveOwnerWorkspace({ setups }: { setups: OwnerSetup[] }) {
         {include && setups.flatMap(({ label, entry, exit }, index) => ([{ role: "entry", member: entry }, { role: "exit", member: exit }]
           .filter(({ member }) => member && !member.password)
           .map(({ role, member }) => <label key={`${role}-${index}`}>{formatMessage(copy.optionalPassword, { setup: label, address: member?.server.address ?? "" })}
-            <input type="password" name={`${role}-${index}`} autoComplete="off" maxLength={512} />
+            <input type="password" name={`${role}-${index}`} autoComplete="off" maxLength={512} required={compact} />
           </label>)))}
         <div className="button-row">
           <button className="button primary">{copy.download}</button>
-          <button className="button quiet" type="button" onClick={() => { setVisible(false); setInclude(false); setNotice(""); }}>{copy.cancel}</button>
+          <button className="button quiet" type="button" onClick={() => { setVisible(false); setInclude(compact); setNotice(""); }}>{copy.cancel}</button>
         </div>
       </fieldset>
     </form>}

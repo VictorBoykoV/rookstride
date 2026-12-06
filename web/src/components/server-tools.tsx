@@ -2,11 +2,13 @@
 
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { useMessages } from "@/i18n/client";
-import { filterPresets, singleProtocolCatalog, singleVpnCatalog } from "@/lib/gateway-input.mjs";
+import { filterPresets, singleProtocolCatalog, singleVpnCatalog, webSupportReport } from "@/lib/gateway-input.mjs";
 import { gatewayMessage } from "@/lib/gateway-messages";
 import { formatMessage } from "@/i18n/format";
 import styles from "./server-setup.module.css";
-import { AccountActions, AccountTable, ConnectionProfileAction, DnsPresetGuide, ProfileActions, type ManagementArea } from "./guided-workspace";
+import { AccountActions, AccountLabelEditor, AccountTable, ConnectionProfileAction, DnsPresetGuide, ProfileActions, ProfileDownloadOptions, type AccountLabels, type LabelChange, type ManagementArea } from "./guided-workspace";
+import type { DeviceExportTarget } from "@/lib/connection-bundle";
+import { SupportReport } from "./owner-workspace";
 import { Icon } from "./icons";
 import { showWorkspaceDetails } from "./gateway-frame";
 import { WorkerQueueStatus } from "./worker-queue";
@@ -89,7 +91,7 @@ type ProtocolProps = Props & {
   connectGuide?: string;
   additional?: boolean;
   onInstall: (body: Record<string, unknown>) => void;
-  save: (blob: Blob, filename: string, login?: string) => void | Promise<void>;
+  save: (blob: Blob, filename: string, login?: string, target?: DeviceExportTarget) => void | Promise<void>;
   bundle?: (blob: Blob, filename: string, login: string) => Promise<void>;
 };
 export type SingleMethod = keyof typeof singleProtocolCatalog;
@@ -124,6 +126,7 @@ export function ProtocolTools({
     users: string[];
     revision: string;
     createdAt?: Record<string, number>;
+    labels?: AccountLabels;
   } | null>(null);
   const [revoking, setRevoking] = useState("");
   const [rosterRequested, setRosterRequested] = useState(false);
@@ -148,7 +151,7 @@ export function ProtocolTools({
     return result;
   }
 
-  function updateRoster(action: string, login?: string, onApplied?: () => void) {
+  function updateRoster(action: string, login?: string, onApplied?: () => void, label?: LabelChange) {
     const work = perform(async () => {
       setNotice("");
       const body = await (
@@ -157,6 +160,7 @@ export function ProtocolTools({
           ...(login && { login }),
           ...(login && { revision: roster?.revision }),
           ...(action === "protocolRevoke" && { confirmed: true }),
+          ...(action === "protocolEditLabel" && { confirmed: true, ...label }),
         })
       ).json();
       if (
@@ -168,6 +172,7 @@ export function ProtocolTools({
         throw new Error(text.unavailable);
       setRoster(body);
       setRevoking("");
+      if (action === "protocolEditLabel") setNotice(copy.workspace.labelSaved);
       if (login && action === "protocolGrant") {
         onApplied?.();
         setNotice(formatMessage(copy.workspace.userAdded, { login }));
@@ -211,8 +216,7 @@ export function ProtocolTools({
 
   function install(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const confirmed =
-      practice || new FormData(event.currentTarget).get("confirmed") === "on";
+    const confirmed = practice || guided || new FormData(event.currentTarget).get("confirmed") === "on";
     if (!review) return;
     void perform(async () => {
       const response = await request({
@@ -224,7 +228,7 @@ export function ProtocolTools({
     });
   }
 
-  function downloadProfile(login: string, toBundle = false) {
+  function downloadProfile(login: string, toBundle = false, target?: DeviceExportTarget) {
     void perform(async () => {
       setNotice("");
       const response = await request({ action: "protocolProfile", login });
@@ -234,8 +238,8 @@ export function ProtocolTools({
       const name = `rookstride-${login}.${singleProtocolCatalog[method].extension}`;
       if (toBundle && bundle) await bundle(file, name, login);
       else {
-        await save(file, name, login);
-        setNotice(copy.live.notices.downloading);
+        await save(file, name, login, target);
+        if (target !== "share") setNotice(target === "copy" ? copy.workspace.configurationCopied : copy.live.notices.downloading);
       }
     });
   }
@@ -272,6 +276,9 @@ export function ProtocolTools({
         addToBundle={bundle && (() => downloadProfile(login, true))}
         label={practice ? copy.practice.download : undefined}
         accessibleLabel={practice ? formatMessage(copy.practice.downloadFor, { login }) : undefined}>
+        {bundle && <ProfileDownloadOptions login={login} busy={busy} download={(user, target) => downloadProfile(user, false, target)} />}
+        {!practice && <AccountLabelEditor login={login} labels={roster?.labels} busy={busy}
+          save={(label) => updateRoster("protocolEditLabel", login, undefined, label)} />}
         {login !== owner && revoking !== login && (
           <button
             className="button quiet"
@@ -309,7 +316,8 @@ export function ProtocolTools({
 
   if (connectOnly && installed) return (
     <>
-      <ConnectionProfileAction owner={roster?.owner} busy={busy} download={downloadProfile} connectGuide={connectGuide} />
+      <ConnectionProfileAction owner={roster?.owner} busy={busy} download={downloadProfile} connectGuide={connectGuide}
+        exportDevice={bundle ? (login, target) => downloadProfile(login, false, target) : undefined} />
       {!roster && !busy && rosterRequested && (
         <button type="button" className="button secondary" onClick={() => updateRoster("protocolUsers")}>
           {copy.workspace.retryProfile}
@@ -364,7 +372,7 @@ export function ProtocolTools({
                   singleProtocolCatalog[review.method].transport.toUpperCase(),
               })}
             </p>
-            {!practice && (
+            {!practice && !guided && (
               <label className={styles.check}>
                 <input type="checkbox" name="confirmed" required />
                 {text.confirmed}
@@ -423,7 +431,7 @@ export function ProtocolTools({
               ))}
             </ul>
           )}
-          <WorkerQueueStatus actions={["protocolProfile", "protocolRevoke"]} />
+          <WorkerQueueStatus actions={["protocolProfile", "protocolRevoke", "protocolEditLabel"]} />
           {!guided && addAccountForm}
         </>
       )}
@@ -597,17 +605,83 @@ export function LifecycleTools({
   );
 }
 
+type IkeSession = { id: string; review: string; login: string; age: number; addresses: string[] };
+type IkeReport = { recording: boolean | null; sessions: IkeSession[] | null; limited: boolean };
+
+function IkeUsageControls({ busy, post, perform }: Props) {
+  const messages = useMessages("manage");
+  const text = messages.ikeUsage;
+  const [view, setView] = useState<IkeReport | null>(null);
+  const [selection, setSelection] = useState<IkeSession | "history" | null>(null);
+  const [notice, setNotice] = useState("");
+  async function request(input: Record<string, unknown>) {
+    const response = await post(input);
+    const result = await response.json().catch(() => null);
+    if (!result || !response.ok)
+      throw new Error(gatewayMessage(messages.gateway, result?.messageKey, messages.gateway.maintenanceResultUnknown));
+    return result;
+  }
+  function refresh() {
+    setSelection(null);
+    setNotice("");
+    void perform(async () => { setView(null); setView(await request({ action: "ikeSessionList" })); });
+  }
+  function change() {
+    if (!view || !selection) return;
+    setSelection(null);
+    setView(null);
+    setNotice("");
+    void perform(async () => {
+      if (selection === "history") {
+        const result = await request({ action: "ikeHistory", enabled: !view.recording, confirmed: true });
+        setNotice(result.enabled ? text.on : text.off);
+      } else {
+        await request({ action: "ikeDisconnect", id: selection.id, review: selection.review, confirmed: true });
+        setNotice(text.disconnected);
+      }
+      setView(await request({ action: "ikeSessionList" }));
+    });
+  }
+  return <section className={styles.accountUsage}>
+    <button type="button" className="button secondary" disabled={busy} onClick={refresh}>{view ? text.refresh : text.show}</button>
+    <WorkerQueueStatus actions={["ikeSessionList", "ikeHistory", "ikeDisconnect"]} />
+    {view && <>
+      <h4>{text.title}</h4>
+      {view.sessions?.length ? <table aria-label={text.title}>
+        <thead><tr>{[text.account, text.id, text.age, text.address, ""].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+        <tbody>{view.sessions.map((row) => <tr key={row.review}><th scope="row">{row.login}</th><td>{row.id}</td>
+          <td>{row.age}</td><td><bdi>{row.addresses.join(", ") || "–"}</bdi></td>
+          <td><button type="button" className="button quiet" disabled={busy} onClick={() => setSelection(row)}>{text.disconnect}</button></td>
+        </tr>)}</tbody></table> : <p>{view.sessions ? text.none : text.unavailable}</p>}
+      {view.limited && <p>{text.limited}</p>}
+      <p>{view.recording === null ? text.historyUnavailable : view.recording ? text.on : text.off}</p>
+      {view.recording !== null && <button type="button" className="button secondary" disabled={busy}
+        onClick={() => setSelection("history")}>{view.recording ? text.disable : text.enable}</button>}
+      {selection && <div>
+        <p>{selection === "history" ? text.historyReview : formatMessage(text.disconnectReview, { id: selection.id, login: selection.login })}</p>
+        <div className="button-row">
+          <button type="button" className="button primary" disabled={busy} onClick={change}>{text.confirm}</button>
+          <button type="button" className="button secondary" disabled={busy} onClick={() => setSelection(null)}>{text.cancel}</button>
+        </div>
+      </div>}
+    </>}
+    {notice && <p role="status">{notice}</p>}
+  </section>;
+}
+
 export function ServerTools({
   busy,
   post,
   perform,
   nativeProtocol = false,
+  reportMethod,
   accountUsage = false,
   sharedDns = false,
   area = "all",
   visible = true,
 }: Props & {
   nativeProtocol?: boolean;
+  reportMethod?: SetupMethod;
   accountUsage?: boolean;
   sharedDns?: boolean;
   area?: ManagementArea | "all";
@@ -696,8 +770,9 @@ export function ServerTools({
   const showDns = area === "all" || area === "dns";
   const showUsage = area === "all" || area === "usage";
   const showHealth = !nativeProtocol && (area === "all" || area === "overview");
+  const showReport = Boolean(reportMethod && area === "overview");
   return (
-    <section hidden={!showDns && !showUsage && !showHealth}
+    <section hidden={!showDns && !showUsage && !showHealth && !showReport}
       className={area === "all" ? styles.guests : styles.managementPanel} aria-labelledby="gateway-tools">
       <h3 id="gateway-tools" tabIndex={-1}>
         {area === "all" ? nativeProtocol ? text.protocolTitle : text.title : copy.workspace.areas[area]}
@@ -778,6 +853,7 @@ export function ServerTools({
       </form>}
       {showDns && area !== "all" && <DnsPresetGuide />}
       {showDns && sharedDns && <p>{text.sharedDns}</p>}
+      {showReport && <SupportReport report={webSupportReport("single", "installed", reportMethod, undefined, services)} />}
       {showHealth && services && (
         <ul className={styles.plan}>
           {(Object.keys(text.services) as Service[]).map((key) => (
@@ -824,6 +900,7 @@ export function ServerTools({
       {showUsage && usage?.available && usage.accounts && (
         <TrafficByAccount title={text.accountUsage} accounts={usage.accounts} empty={text.noAccountUsage} />
       )}
+      {showUsage && area === "usage" && accountUsage && reportMethod === "ikev2" && <IkeUsageControls busy={busy} post={post} perform={perform} />}
       {showUsage && accountUsage && !nativeProtocol && usage && (
         <section className={styles.accountUsage}>
           {usage.monthly ? (

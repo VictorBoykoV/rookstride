@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { openHostedBrowser, queueCommand, savedReceipt, savedWorkspace, type OperationReceipt, type QueueState } from "@/lib/hosted-admission-client";
-import { mergeOwnerWorkspace, ownerSetupLimit, type OwnerSetup } from "@/lib/browser-record-file";
+import type { RenewedPassword } from "./ssh-password-renewal";
+import { updateSavedSshPassword, mergeOwnerWorkspace, ownerSetupLimit, type OwnerSetup } from "@/lib/browser-record-file";
 import { bundleLimit, bundleProfileKey, type BundleProfile } from "@/lib/connection-bundle";
 import { AdminSignIn } from "./admin-sign-in";
 import { focusWorkspaceStep, GatewayFrame } from "./gateway-frame";
@@ -94,7 +95,7 @@ function admissionFrom(invite: string, response: Response) {
 }
 
 export function HostedSetup({ beta = false, practice = false, connectGuide }: { beta?: boolean; practice?: boolean; connectGuide?: string }) {
-  const { hosted: copy, queue: queueCopy, delegatedAdministrator, ownerWorkspace, practice: sample } = useMessages("manage");
+  const { hosted: copy, queue: queueCopy, delegatedAdministrator, ownerWorkspace, practice: sample, pair } = useMessages("manage");
   const [admission, setAdmission] = useState<ReturnType<typeof admissionFrom> | null>(() => practice
     ? { ...admissionFrom("", new Response()), pair: true, flexibleTargets: true, allPairMethods: true }
     : null);
@@ -104,6 +105,8 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
   const [savedSetups, setSavedSetups] = useState<OwnerSetup[]>([]);
   const [setupChecks, setSetupChecks] = useState<Record<string, string>>({});
   const [openingSetup, setOpeningSetup] = useState<OwnerSetup>();
+  const [pendingProtocolChanges, setPendingProtocolChanges] = useState<OwnerSetup[]>([]);
+  const [fixedSetup, setFixedSetup] = useState<OwnerSetup>();
   const [savedNotice, setSavedNotice] = useState("");
   const [checkingLibrary, setCheckingLibrary] = useState(false);
   const [bundle, setBundle] = useState<BundleProfile[]>([]);
@@ -260,6 +263,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
     setDetectedPair(undefined);
     detectedPassword.current = "";
     setOpeningSetup(undefined);
+    setFixedSetup(undefined);
     setManaging(next === "manage");
     setSetup(next);
     if (beta && renew) void openBeta();
@@ -267,11 +271,39 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
 
   const returnToServer = beta && setup === "pair" && managing && !openingSetup;
   const backFromForm = useCallback(() => {
-    returnTo(returnToServer ? "manage" : managing ? "library" : null, false);
-  }, [managing, returnTo, returnToServer]);
+    returnTo(returnToServer ? "manage" : managing || fixedSetup ? "library" : null, false);
+  }, [fixedSetup, managing, returnTo, returnToServer]);
   const closeSetup = useCallback(() => returnTo(beta || managing ? "library" : null, true), [beta, managing, returnTo]);
+  const renewAfterRecovery = useCallback(() => {
+    setResume(undefined);
+    setReceipt(savedReceipt());
+    setDraftSettled(false);
+    void queueCommand("join").then(updateLobby).catch(() => setLobbyInterrupted(true));
+  }, [updateLobby]);
   const formBackLabel = returnToServer ? ownerWorkspace.backToServer
-    : managing ? ownerWorkspace.backToManage : copy.backToSetup;
+    : managing || fixedSetup ? ownerWorkspace.backToManage : copy.backToSetup;
+
+  function startProtocolSetup(record: OwnerSetup) {
+    const saved = savedSetups.find((item) => JSON.stringify(item.entry.server) === JSON.stringify(record.entry.server) &&
+      JSON.stringify(item.exit?.server) === JSON.stringify(record.exit?.server));
+    setResume(undefined);
+    setDetectedPair(undefined);
+    setOpeningSetup(undefined);
+    setFixedSetup(saved ?? record);
+    setManaging(false);
+    setDraftSettled(false);
+    setSetup("pair");
+  }
+
+  function protocolHandoff(record: OwnerSetup, continueNow: boolean) {
+    setPendingProtocolChanges((previous) => [...previous.filter((item) => item.entry.server.address !== record.entry.server.address), record]);
+    if (continueNow) startProtocolSetup(record);
+    else closeSetup();
+  }
+
+  const protocolInstalled = useCallback((record: OwnerSetup) => {
+    setPendingProtocolChanges((previous) => previous.filter((item) => item.entry.server.address !== record.entry.server.address));
+  }, []);
 
   function openSetup(record: OwnerSetup) {
     setSavedNotice("");
@@ -300,6 +332,11 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
     setSavedSetups((previous) => previous.filter((item) => item !== record));
     clearSetupChecks([record]);
   }
+
+  const passwordVerified: RenewedPassword = (target, password) => {
+    setSavedSetups((records) => records.map((record) => updateSavedSshPassword(record, target, password)));
+    setOpeningSetup((record) => record && updateSavedSshPassword(record, target, password));
+  };
 
   function saveSetup(record: OwnerSetup) {
     const original = openingSetup ?? savedSetups.find(({ entry }) => entry.server.address === record.entry.server.address);
@@ -463,12 +500,19 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
               <Icon name="back" />{copy.backToSetup}
             </button>
             <h2 ref={setupTitle} tabIndex={-1} className={styles.betaChoiceHeading}>{ownerWorkspace.title}</h2>
+            {pendingProtocolChanges.map((record) => <button className="button secondary" type="button" key={record.entry.server.address}
+              disabled={checkingLibrary} onClick={() => startProtocolSetup(record)}>
+              {formatMessage(pair.reconfigure.resume, { label: record.label })}
+            </button>)}
             {practice && <button type="button" className="button primary" onClick={() => choose("manage")}>
               {sample.openExisting}
             </button>}
             {beta && <OwnerWorkspace setups={savedSetups} checks={setupChecks} onLoad={importSetups}
               onConnect={() => choose("manage")} onOpen={openSetup} onChecking={setCheckingLibrary}
               onCheck={(address, status) => setSetupChecks((previous) => ({ ...previous, [address]: status }))}
+              onRename={(setup, label) => setSavedSetups((items) => items.map((item) =>
+                item.entry.server.address === setup.entry.server.address && item.entry.server.fingerprint === setup.entry.server.fingerprint
+                  ? { ...item, label } : item))}
               onRemove={removeSetup} />}
             {sharingDraft}
           </section>
@@ -476,6 +520,10 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
           <AdminSignIn invite={admission.invite} onClose={() => setSetup(null)} />
         ) : (canChooseSetup ? setup === "pair" : admission.pair) ? (
           <PairInspection
+            key={fixedSetup ? "new-protocols" : "pair"}
+            fixedSetup={fixedSetup}
+            onProtocolHandoff={beta && !practice ? protocolHandoff : undefined}
+            onProtocolInstalled={protocolInstalled}
             practice={practice}
             connectGuide={connectGuide}
             invite={admission.invite}
@@ -495,6 +543,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
             connectionStarted={beta ? connectionStarted : undefined}
             savedSetup={openingSetup}
             onSaveOwnerSetup={beta ? saveSetup : undefined}
+            onPasswordVerified={beta ? passwordVerified : undefined}
             onCloseOwnerSetup={showWorkspaceChoices ? closeSetup : undefined}
             onBundleProfile={beta ? addBundleProfile : undefined}
           />
@@ -511,12 +560,14 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
             backLabel={formBackLabel}
             manageExisting={setup === "manage"}
             onPairDetected={setup === "manage" && beta && canPair ? openDetectedPair : undefined}
+            onRecoveryFinished={beta ? renewAfterRecovery : undefined}
             onOpenPairRecord={setup === "manage" && beta && canPair ? () => setSetup("pair") : undefined}
             resumeSession={resume?.mode === "single" ? resume.token : undefined}
             resumeReceipt={receipt?.mode === "single" ? receipt : undefined}
             connectionStarted={beta ? connectionStarted : undefined}
             savedSetup={openingSetup}
             onSaveOwnerSetup={beta ? saveSetup : undefined}
+            onPasswordVerified={beta ? passwordVerified : undefined}
             onCloseOwnerSetup={showWorkspaceChoices ? closeSetup : undefined}
             onBundleProfile={beta ? addBundleProfile : undefined}
           />

@@ -14,7 +14,7 @@ import unittest
 
 WEB = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(WEB / "scripts"), str(WEB.parent / "server")]
-from gateway_access import CONFIG_MARKER, HELPER, HELPER_LAUNCHER, SSH_CONFIG, SUDO_CONFIG, change_credential, inspect
+from gateway_access import CONFIG_MARKER, HELPER, HELPER_LAUNCHER, SSH_CONFIG, SUDO_CONFIG, change_credential, inspect, issue_invitation
 from scoped_access import Access, Denied, make_key, proof_message
 
 
@@ -161,7 +161,7 @@ class StandaloneAuthorityTests(unittest.TestCase):
                          {"state": "conflict"})
         self.assertEqual(forwarded, [{
             "schema": 1, "operation": "invitations.revoke", "invitation_id": eligible,
-            "expected_revision": 1,
+            "expected_revision": 1, "object_id": self.binding,
         }])
         self.assertEqual(revoked, [account])
         self.assertFalse(access.get("invitation", broader)["revoked"])
@@ -170,6 +170,74 @@ class StandaloneAuthorityTests(unittest.TestCase):
                                 os.getuid(), dispatcher), {"state": "revoked"})
         self.assertEqual(revoked, [account, device_account])
         self.assertEqual(self.status(list_request)["entries"], [])
+
+    def test_issue_uses_authority_bootstrap_and_exact_checked_protocol_and_endpoint(self):
+        access = self.install()
+        self.write(HELPER, HELPER_LAUNCHER, 0o755)
+        self.write("opt/rookstride-access/scoped_access.py", b"fixture", 0o644)
+        (self.root / "run").mkdir(mode=0o755)
+        access.system = SimpleNamespace(account=lambda *args: None)
+        name = b"ssh-ed25519"
+        wire = len(name).to_bytes(4, "big") + name + (32).to_bytes(4, "big") + bytes(32)
+        pin = "SHA256:" + base64.b64encode(hashlib.sha256(wire).digest()).decode().rstrip("=")
+        endpoint = {"host": self.address, "port": 2222, "fingerprint": pin,
+                    "host_key": "ssh-ed25519 " + base64.b64encode(wire).decode()}
+        config = access.get("meta", "config")
+        access.put("meta", "config", config | {"endpoint": endpoint})
+        target = {"address": self.address, "sshPort": 2222, "fingerprint": pin, "keyType": "ssh-ed25519"}
+        binding = inspect(self.request | {"action": "binding"}, self.root, os.getuid(), target=target)
+        self.assertEqual(binding, {"state": "enabled", "server": self.server, "object": self.binding, "revision": 1})
+        request = {"action": "issue", "target": target, "method": self.method, "role": "viewer",
+                   "name": "Example administrator", "binding": binding}
+        calls = []
+        def dispatcher(command, input, **options):
+            self.assertEqual(command, [str(self.root / HELPER)])
+            payload = json.loads(input)
+            calls.append(payload)
+            self.assertEqual(payload["scope"], {"kind": "protocol", "id": self.binding, "users": "own"})
+            native = access.request("@owner", payload)
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "result": native}).encode())
+        def issue(changes):
+            return issue_invitation(request | changes, self.root, os.getuid(), dispatcher)
+        for fields in ({"scope": {"kind": "server"}}, {"role": "owner"}, {"name": "a\nb"}):
+            with self.assertRaises(ValueError): issue(fields)
+        for changed in ({"sshPort": 22}, {"fingerprint": "SHA256:" + "B"*43}, {"keyType": "ecdsa-sha2-nistp256"}):
+            self.assertEqual(issue({"target": target | changed}), {"state": "conflict"})
+        self.assertEqual(issue({"binding": binding | {"object": "vpn-" + "0"*24}}), {"state": "conflict"})
+        self.assertFalse(calls)
+        result = issue({})
+        self.assertEqual(result["state"], "issued")
+        invitation = result["invitation"]
+        self.assertEqual(invitation["role"], "viewer")
+        self.assertEqual(invitation["endpoint"], endpoint)
+        self.assertTrue(invitation["bootstrap"]["private_key"].startswith("-----BEGIN RSA PRIVATE KEY-----\n"))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(issue({}), {"state": "conflict"})
+        challenge = access.request(invitation["bootstrap"]["account"], {"schema": 1, "operation": "enrollment.challenge"})
+        self.assertEqual(invitation["invitation_id"], challenge["invitation_id"])
+        self.assertLessEqual(invitation["expires"], time.time()+3600)
+        self.assertNotIn("PRIVATE KEY", json.dumps(self.status(self.request | {"action":"inventory"})))
+        self.assertEqual(self.status(self.request | {"action":"audit"})["events"][0]["operation"], "invitations.create")
+
+    def test_activity_only_reports_bounded_supported_events_attributed_to_the_selected_instance(self):
+        access = self.install()
+        for i in range(43):
+            access.db.execute("INSERT INTO audit(at,actor,operation,object_id,revision,result) VALUES(?,?,?,?,?,?)",
+                              (self.now+i, "@owner", "usage.read", self.binding, 2, "allowed"))
+        for obj, operation, actor, outcome in (("", "invitations.create", "@owner", "allowed"),
+                ("another-vpn", "users.create", "@owner", "allowed"), (self.binding, "private.event", "@owner", "allowed"),
+                (self.binding, "users.update", "PRIVATE-ACTOR", "allowed"), (self.binding, "users.list", "@owner", "private-outcome")):
+            access.db.execute("INSERT INTO audit(at,actor,operation,object_id,revision,result) VALUES(?,?,?,?,?,?)",
+                              (self.now, actor, operation, obj, 2, outcome))
+        report = self.status(self.request | {"action": "audit"})
+        self.assertTrue(report["truncated"])
+        self.assertTrue(0 < len(report["events"]) <= 40)
+        self.assertTrue(all(row["actor"] == "@owner" and row["operation"] == "usage.read" for row in report["events"]))
+        self.assertEqual(report["events"][0]["at"], self.now+42)
+        for secret in ("private", "PRIVATE", "another-vpn"):
+            self.assertNotIn(secret, json.dumps(report))
+        self.write("etc/rookstride-pair/manifest.json", {})
+        with self.assertRaises(ValueError): self.status(self.request | {"action":"audit"})
 
     def test_role_change_preserves_the_current_protocol_scope_and_enforces_the_new_grant(self):
         access = self.install()
@@ -228,7 +296,7 @@ class StandaloneAuthorityTests(unittest.TestCase):
         self.assertEqual(run(request), {"state": "updated"})
         self.assertEqual(run(request), {"state": "conflict"})
         self.assertEqual(forwarded, [{"schema": 1, "operation": "grants.update", "grant_id": grant,
-                                      "role": "viewer", "scope": scope, "expected_revision": revision}])
+                                      "role": "viewer", "scope": scope, "expected_revision": revision, "object_id": self.binding}])
         self.assertEqual(access.get("device", device), saved_device)
         self.assertEqual(access.get("grant", grant), current_grant | {"role": "viewer"})
         self.assertEqual((self.root / self.native).read_bytes(), vpn)

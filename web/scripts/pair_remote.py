@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 import fcntl
 import gzip
 import hashlib
+import importlib.util
 import io
 from ipaddress import IPv4Address
 import json
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ENTRY = '/etc/rookstride-pair/manifest.json'
 RELEASE = Path('/opt/rookstride-pair')
@@ -337,15 +339,23 @@ def replacement_bridge(plan, state, operation):
     operation = pair.ident(operation)
     bridge = lifecycle.read(lifecycle.ROOT / 'entry-bridges' / (operation + '.json'))
     login = 'migration-' + operation[:16]
-    if (node_protocol(plan) not in ('awg', 'xray') or not bridge
+    if (not bridge
             or bridge != {'operation': operation, 'instance': state['instance'], 'state': 'ready'}
             or not any(user['login'] == login and user.get('enabled', True) for user in state['users'])):
         raise PairRejected('ownership-mismatch')
+    if node_protocol(plan) == 'ikev2':
+        import recovery
+        import recovery_ike
+        identity = recovery.adapters.decode_files(state, recovery.adapters.files(state))
+        network = dict(line.split('=', 1) for line in native_pair.IKE_NETWORK.read_text().splitlines() if '=' in line)
+        return {'protocol': 'ikev2', 'endpoint': plan['exit_host'],
+                'profile': recovery_ike.profile(state, login, identity),
+                'dns': {'address': network['DNS_IP'], 'dns_port': 53}}
     dns = native_pair.filtering.load()
     return {
         'protocol': node_protocol(plan), 'endpoint': plan['exit_host'],
         'profile': native_pair.runtime.profile(state, login),
-        'dns': {'address': dns['address'], 'dns_port': 53 if node_protocol(plan) == 'xray' else dns['dns_port']},
+        'dns': {'address': dns['address'], 'dns_port': 53 if native_pair.model.proxy_protocol(node_protocol(plan)) else dns['dns_port']},
     }
 
 
@@ -366,13 +376,23 @@ def account_view(plan, state):
         user['login']: user['created'] for user in state['users']
         if user.get('enabled', True) and type(user.get('created')) is int and 0 < user['created'] <= 253402300799
     }
-    return {'owner': owner, 'users': users, 'revision': revision,
+    labels = {user['login']: {field: user[field] for field in ('person', 'device') if user.get(field)}
+              for user in state['users'] if user['login'] in users and (user.get('person') or user.get('device'))}
+    return {'owner': owner, 'users': users, 'revision': revision, **({'labels': labels} if labels else {}),
             **({'createdAt': created_at} if created_at else {})}
 
 
 def account_action(protocol, action, login, request, single_api):
-    if (protocol == 'ikev2' and action == 'grant') != ('password' in request):
+    if (action == 'rotate' and protocol != 'ikev2') or (protocol == 'ikev2' and action in ('grant', 'rotate')) != ('password' in request):
         raise ValueError('account password')
+    if action == 'editLabel':
+        if request.get('field') not in ('person', 'device'):
+            raise ValueError('account label')
+        update = {'action': 'edit-user', 'login': login, request['field']: request['value']}
+        if protocol != 'ikev2':
+            return single_api.action({**update, 'protocol': protocol})
+        from rookstride import admin
+        return admin.dispatch(update)
     if protocol != 'ikev2':
         return single_api.action({
             'action': {'profile': 'profile', 'grant': 'add-user', 'revoke': 'remove-user'}[action],
@@ -382,12 +402,40 @@ def account_action(protocol, action, login, request, single_api):
     from rookstride import admin
     if action == 'profile':
         profile = admin.profile({'login': login})
+        if request.get('includeVpnPassword') is True:
+            if (request.get('role') != 'entry' or request.get('entry_protocol') != 'ikev2'
+                    or profile.get('local') != {'eap_id': login}
+                    or profile.get('remote', {}).get('addr') != request['server']):
+                raise PairRejected('ownership-mismatch')
+            manifest = owned()
+            if not manifest or manifest['plan'] != supported_plan(request):
+                raise PairRejected('ownership-mismatch')
+            password = selected_pair_password(admin, login, manifest, request['ownerReader'])
+            if password is not None:
+                profile['local']['shared_secret'] = password
         return {'format': 'ikev2', 'name': 'rookstride-' + login + '.sswan',
                 'content': json.dumps(profile, separators=(',', ':'))}
-    args = {'action': 'add-user' if action == 'grant' else 'remove-user', 'login': login}
-    if action == 'grant':
+    args = {'action': {'grant': 'add-user', 'revoke': 'remove-user', 'rotate': 'edit-user'}[action], 'login': login}
+    if action in ('grant', 'rotate'):
         args['password'] = request['password']
     return admin.dispatch(args)
+
+
+def selected_pair_password(admin, login, manifest, encoded_reader):
+    if hasattr(admin, 'device_password'):
+        return admin.device_password(login, manifest)
+    # Older installed pairs retain their reviewed recipe. Use the exact alpha14
+    # reader and the installed package dependencies on this pinned SSH connection.
+    source = base64.b64decode(encoded_reader, validate=True)
+    if hashlib.sha256(source).hexdigest() != 'f020b9fc6c5e4b36e1ca7e8e097498fbe0616be5023ebc94248067eb2ddaa5e7':
+        raise PairRejected('ownership-mismatch')
+    with tempfile.TemporaryDirectory(prefix='rookstride-share-', dir='/run') as tmp:
+        path = Path(tmp) / 'owner_reader.py'
+        path.write_bytes(source)
+        spec = importlib.util.spec_from_file_location('rookstride.owner_reader', path)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        return reader.device_password(login, manifest)
 
 
 @contextmanager
@@ -399,6 +447,82 @@ def management_lock():
             handle = locks.enter_context(Path(path).open('a'))
             fcntl.flock(handle, fcntl.LOCK_EX)
         yield
+
+
+def entry_traffic(plan, state, single_api):
+    logins = set(account_view(plan, state)['users'])
+    protocol = node_protocol(plan)
+    try:
+        if protocol == 'ikev2':
+            from rookstride import admin
+            rows = [session for session in admin.connections(admin.sessions())
+                    if session['state'] == 'ESTABLISHED' and session['children']]
+            scope = 'active-sessions'
+        else:
+            report = single_api.action({'action': 'status', 'protocol': protocol})
+            if (report.get('protocol') != protocol or report.get('running') is not True
+                    or report.get('monitoring_available') is not True):
+                return {'available': False}
+            rows = report['connections']
+            scope = {'awg': 'interface', 'openvpn': 'active-sessions'}.get(protocol, 'daemon')
+        if not isinstance(rows, list) or len(rows) > 1024 or scope not in ('interface', 'daemon', 'active-sessions'):
+            return {'available': False}
+        totals = {}
+        for row in rows:
+            name = row['user']
+            if name not in logins:
+                continue
+            account = totals.setdefault(name, {'login': name, 'upload': 0, 'download': 0})
+            for key in ('upload', 'download'):
+                value = row[key]
+                if type(value) is not int or value < 0 or account[key] + value > 2**53 - 1:
+                    return {'available': False}
+                account[key] += value
+        return {'available': True, 'scope': scope, 'accounts': [totals[name] for name in sorted(totals)]}
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError, subprocess.SubprocessError):
+        return {'available': False}
+
+
+def runtime_identity(engine, protocol):
+    group = protocol if protocol in ('ikev2', 'trusttunnel') else next(
+        (key for key, methods in engine.GROUPS.items() if protocol in methods), None)
+    if group is None:
+        return {'hashes': []}
+    try:
+        hashes = engine.current_versions(engine.snapshot(group))
+        if 0 < len(hashes) <= 8 and all(
+                isinstance(value, str) and re.fullmatch(r'(?:sha256:)?[a-f0-9]{64}', value)
+                for value in hashes):
+            return {'hashes': hashes}
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError, subprocess.SubprocessError):
+        pass
+    return {'hashes': []}
+
+
+def exit_filter(recovery, request):
+    change = request['action'] == 'filter-update'
+    try:
+        current = recovery.filter_policy()
+    except ValueError:
+        if change:
+            raise PairRejected('filter-changed') from None
+        current = None
+    if change:
+        before = recovery.validate_policy(request['before'])
+        after = recovery.validate_policy(request['after'])
+        if current != before:
+            raise PairRejected('filter-changed')
+        if current != after:
+            recovery.apply_policy(after)
+            current = recovery.filter_policy()
+            if current != after:
+                raise ValueError('Unconfirmed filtering change')
+    stats = recovery.filtering_api('stats')
+    counts = [stats.get('num_dns_queries'), stats.get('num_blocked_filtering')]
+    result = {'policy': current}
+    if all(type(value) is int and 0 <= value < 2**53 for value in counts):
+        result.update(queries=counts[0], blocked=counts[1])
+    return result
 
 
 def manage(mode, request, expected):
@@ -420,6 +544,13 @@ def manage(mode, request, expected):
         if any_bridge is not None and any_bridge != bridge:
             raise PairRejected('ownership-mismatch')
         action = request.get('action')
+        if mode == 'management' and action == 'runtime-info':
+            import engine_updates
+            return runtime_identity(engine_updates, node_protocol(plan))
+        if mode == 'management' and action == 'traffic' and entry:
+            return entry_traffic(plan, state, single_api)
+        if mode == 'management' and action in ('filter-read', 'filter-update') and not entry:
+            return exit_filter(recovery, request)
         if mode == 'management' and action == 'node':
             health = node_health(plan, state)
             healthy = health['services']['protocol'] is True
@@ -440,7 +571,7 @@ def manage(mode, request, expected):
                 result['dnsHealthy'] = health['services']['adguard'] is True
             return result
 
-        if mode == 'management' and action in ('grant', 'revoke', 'profile') and entry:
+        if mode == 'management' and action in ('grant', 'revoke', 'editLabel', 'rotate', 'profile') and entry:
             view = account_view(plan, state)
             login = request['login']
             if not isinstance(login, str) or not PAIR_LOGIN.fullmatch(login):
@@ -452,12 +583,12 @@ def manage(mode, request, expected):
                 return account_action(protocol, action, login, request, single_api)
             if request.get('revision') != view['revision']:
                 raise PairRejected('roster-changed')
-            if login == view['owner'] or (action == 'grant') == (login in view['users']):
+            if (login == view['owner'] and action != 'editLabel') or (action == 'grant') == (login in view['users']):
                 raise PairRejected('account-unavailable')
             if action == 'grant' and len(state['users']) >= 252:
                 raise PairRejected('account-unavailable')
             result = account_action(protocol, action, login, request, single_api)
-            if not (result.get('login') == login if action == 'grant' else result.get('removed') is True):
+            if not (result.get('removed') is True if action == 'revoke' else result.get('login') == login):
                 raise ValueError('account change')
             return account_view(plan, node_state(plan))
 
@@ -513,7 +644,7 @@ def remember_pair_removal(address, deployment):
         return
 
 
-def replace_member(request, expected):
+def replace_member(request, expected, lost=False):
     with management_lock():
         manifest = owned()
         if (not manifest or manifest.get('version') != 2 or manifest.get('resetting')
@@ -536,14 +667,29 @@ def replace_member(request, expected):
         journal = lifecycle.read(lifecycle.ROOT / 'operations' / operation / 'journal.json')
         previous = journal.get('previous') if journal else None
         previous_plan = dict(base, exit_host=previous['route']['exit_host']) if previous else base
-        if (info['read_only'] is not False or plan['entry_protocol'] != 'awg'
-                or plan['exit_protocol'] not in ('awg', 'xray') or
+        if lost and action not in ('endpoint', 'policy', 'apply-policy', 'bridge', 'record-revision', 'profile',
+                                   'prepare-exit', 'status', 'stage', 'cutover', 'accept', 'verify-candidate', 'check-entry-bridge'):
+            raise PairRejected('ownership-mismatch')
+        inventory = lifecycle.read(lifecycle.ROOT / 'inventory.json') or {}
+        repeat_revision = (lost and action in ('record-revision', 'check-entry-bridge') and inventory.get('entry_operation') == operation
+                           and inventory.get('entry_endpoint') == request.get('entry_endpoint')
+                           and inventory.get('revision') == request.get('revision') + int(action == 'check-entry-bridge')
+                           and plan == dict(base, server=plan['server'], exit_host=info['exit_host']))
+        if (info['read_only'] is not False or (not lost and (plan['entry_protocol'] != 'awg'
+                or plan['exit_protocol'] not in ('awg', 'xray'))) or
                 (plan != dict(base, exit_host=info['exit_host'])
                  and not (journal and journal['deployment'] == plan['pair']
-                          and plan == previous_plan))):
+                          and plan == previous_plan) and not repeat_revision)):
             raise PairRejected('ownership-mismatch')
         binding = {'operation': operation, 'deployment': plan['pair']}
+        if lost and action == 'record-revision' and inventory.get('revision') == request.get('revision') and (
+                inventory.get('entry_operation') != operation or
+                inventory.get('entry_endpoint') != request.get('entry_endpoint', plan['server'])):
+            raise PairRejected('ownership-mismatch')
         if plan['role'] == 'exit':
+            if action == 'check-entry-bridge' and lost:
+                replacement_bridge(plan, node_state(plan), operation)
+                return {'ready': info['revision'] == request['revision'] or repeat_revision}
             if action == 'endpoint':
                 return native_pair.dispatch({'command': 'overview'}, manifest)
             if action == 'policy':
@@ -607,7 +753,7 @@ def replace_member(request, expected):
             if not info['active'] or login not in account_view(plan, state)['users']:
                 raise PairRejected('account-unavailable')
             import run as single_api
-            return account_action('awg', 'profile', login, request, single_api)
+            return account_action(node_protocol(plan), 'profile', login, request, single_api)
         if action in ('verify-candidate', 'candidate-ready', 'commit', 'record-revision', 'rollback-entry'):
             fields = {key: request[key] for key in ('revision', 'expected_exit_ip', 'filtering_enabled') if key in request}
             if action == 'commit':
@@ -779,6 +925,9 @@ def run(stream):
         raise ValueError('request')
     if mode == 'probe':
         return probe()
+    if mode == 'boot':
+        boot = uuid.UUID(read('/proc/sys/kernel/random/boot_id', 64).decode('ascii').strip())
+        return {'fingerprint': hashlib.sha256(boot.bytes).hexdigest() if boot.version == 4 else ''}
     if mode == 'resolver':
         return resolver(data['request']['address'])
     expected, request = data['bundle'], data['request']
@@ -786,8 +935,8 @@ def run(stream):
         raise ValueError('request')
     if mode == 'restore':
         return restore_operation(stream, request, expected)
-    if mode == 'replacement':
-        return replace_member(request, expected)
+    if mode in ('replacement', 'member-recovery'):
+        return replace_member(request, expected, mode == 'member-recovery')
     if mode in ('management', 'reset', 'recovery'):
         return manage(mode, request, expected)
     target_plan = supported_plan(request)

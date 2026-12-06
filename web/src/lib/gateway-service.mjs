@@ -9,6 +9,8 @@ import {
 } from "./gateway-files.mjs";
 import {
   accountCreationFields,
+  accountLabelFields,
+  validAccountLabel,
   filterPresets,
   singleProtocolCatalog,
   readUbuntuRecovery,
@@ -16,6 +18,8 @@ import {
   ubuntuVersions,
   validLogin,
   validSshUser,
+  validSshRenewal,
+  validTerminalPassword,
   validVpnPassword,
 } from "./gateway-input.mjs";
 import { personalGatewayEnabled } from "./web-runtime.mjs";
@@ -24,15 +28,17 @@ import {
   replacementServer,
 } from "./hosted-ubuntu.mjs";
 import {
+  cleanAdministrationAudit, validInvitationBinding, validInvitationName,
   cleanAdministrationInventory,
   cleanScopedAdministration,
   validAdministrationRevision,
   validAdministrationRole,
   validAdministrationSubject,
 } from "./scoped-administration.mjs";
+import { validIssuedInvitation } from "./admin-sign-in-record.mjs";
 import { fork } from "node:child_process";
 import { randomBytes, X509Certificate } from "node:crypto";
-import { isIPv4 } from "node:net";
+import { isIP, isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 
@@ -220,6 +226,18 @@ function validSshInput(input, eligibleTarget) {
   );
 }
 
+function validIkeSessionReport(report) {
+  if (!exact(report, ["recording", "sessions", "limited"]) || typeof report.limited !== "boolean" ||
+      (report.recording !== null && typeof report.recording !== "boolean")) return false;
+  if (report.sessions === null) return !report.limited;
+  if (!Array.isArray(report.sessions) || report.sessions.length > 32) return false;
+  return report.sessions.every((row) => exact(row, ["id", "review", "login", "age", "addresses"]) &&
+    typeof row.id === "string" && /^[0-9]{1,12}$/.test(row.id) &&
+    typeof row.review === "string" && /^[a-f0-9]{64}$/.test(row.review) && validLogin(row.login) &&
+    Number.isSafeInteger(row.age) && row.age >= 0 && Array.isArray(row.addresses) &&
+    row.addresses.length <= 4 && row.addresses.every((ip) => typeof ip === "string" && isIP(ip)));
+}
+
 export function startWorker({
   dir = process.env.ROOKSTRIDE_WEB_ROOT,
   pilot,
@@ -244,6 +262,7 @@ export function startWorker({
     "src/lib/gateway-input.mjs",
     "src/lib/hosted-ubuntu.mjs",
     "src/lib/scoped-administration.mjs",
+    "src/lib/admin-sign-in-record.mjs",
     ...new Set(
       [...recipePaths, ...accountPaths, ...lifecyclePaths, ...singlePaths].map(
         (name) => "../" + name,
@@ -292,7 +311,7 @@ export function startWorker({
     pending = null;
     clearTimeout(timer);
     if (msg?.ok) finish(msg.result);
-    else reject(new Error(["pin", "authentication", "sudo"].includes(msg?.error) ? msg.error : "connection"));
+    else reject(new Error(["pin", "authentication", "sudo", "ssh-expired", "ssh-renewal-unsupported", "ssh-renewal-uncertain"].includes(msg?.error) ? msg.error : "connection"));
   });
   return {
     request(input) {
@@ -304,7 +323,7 @@ export function startWorker({
             abort();
             child.kill();
           },
-          input.action === "install"
+          input.action === "renewSshPassword" ? 90_000 : input.action === "install"
             ? maxInstallTime
             : ["removeApply", "protocolRemoveApply"].includes(input.action)
               ? maxRemoveTime
@@ -330,7 +349,7 @@ export function startWorker({
   };
 }
 
-function cleanProfile(profile, address, expectedLogin) {
+function cleanProfile(profile, address, expectedLogin, includeVpnPassword = false) {
   const cert = profile?.remote?.cert;
   if (
     profile?.type !== "ikev2-eap" ||
@@ -355,7 +374,8 @@ function cleanProfile(profile, address, expectedLogin) {
     name: "Rookstride VPN · " + profile.local.eap_id,
     type: "ikev2-eap",
     remote: { addr: address, id: address, cert },
-    local: { eap_id: profile.local.eap_id },
+    local: { eap_id: profile.local.eap_id, ...(includeVpnPassword && validVpnPassword(profile.local.shared_secret) &&
+      { shared_secret: profile.local.shared_secret }) },
     mtu: 1280,
     "split-tunneling": { "block-ipv4": true, "block-ipv6": true },
   };
@@ -421,6 +441,20 @@ export function createGatewayService(
     if (attempts.length + count > attemptLimit) deny(429, "tooManyAttempts");
     for (let i = 0; i < count; i++) attempts.push(now);
   }
+  // Only metadata survives the initial rejection. One challenge per verified browser.
+  let renewal;
+  function offerPasswordRenewal(node, role, token) {
+    if (!validTerminalPassword(node.password))
+      deny(422, "sshRenewalUnsupported");
+    const { address, sshPort, fingerprint, keyType, sshUser } = node;
+    const challenge = randomBytes(24).toString("base64url");
+    renewal = { challenge, token, expires: Date.now() + 5 * 60_000,
+      target: { address, sshPort, fingerprint, ...(keyType && { keyType }), ...(sshUser && { sshUser }) } };
+    return { state: "passwordExpired", role, challenge };
+  }
+  const validChallenge = (token, input) => renewal && renewal.expires > Date.now() &&
+    renewal.token === token && (!token || pair?.hasSession?.(token)) && renewal.challenge === input?.challenge &&
+    renewal.target.address === input?.address;
   const pair = pairFactory?.({
     canReserve: () => !checkingPair && sessions.size === 0,
     validateNode: (node) => (!node.keyType || allowEcdsa) && validSshInput(node, pairTarget),
@@ -428,7 +462,7 @@ export function createGatewayService(
     reserveAttempts,
     onDeploymentVerified,
     reserveTargets,
-    ...(betaSession && { betaSession, idleMs, recordOperationPhase }),
+    ...(betaSession && { betaSession, idleMs, recordOperationPhase, offerPasswordRenewal }),
   });
   function release(record) {
     if (!sessions.delete(record.token)) return;
@@ -799,6 +833,32 @@ export function createGatewayService(
           releaseTargets?.();
         }
       }
+      if (betaSession && input?.action === "renewSshPassword") {
+        if (!exact(input, ["action", "address", "challenge", "password", "replacement", "confirmed"]) ||
+            input.confirmed !== true || !validSshRenewal(input.password, input.replacement)) deny(400, "sshRenewalInvalid");
+        if (!validChallenge(token, input)) deny(409, "sshRenewalStale");
+        const target = renewal.target;
+        renewal = undefined;
+        const release = reserveTargets?.([target.address]);
+        if (reserveTargets && !release) deny(409, "targetInUse");
+        let worker;
+        try {
+          worker = open(target);
+          const result = await worker.request({ action: input.action, ...target, password: input.password,
+            replacement: input.replacement, confirmed: true });
+          if (result?.state !== "passwordVerified") deny(502, "sshRenewalUncertain");
+          return { state: "passwordVerified" };
+        } catch (error) {
+          if (isGatewayError(error)) throw error;
+          if (error.message === "pin") deny(409, "identityMismatch");
+          if (error.message === "authentication") deny(422, "sshAuthenticationRejected");
+          if (["ssh-expired", "ssh-renewal-unsupported"].includes(error.message)) deny(422, "sshRenewalUnsupported");
+          deny(502, "sshRenewalUncertain");
+        } finally {
+          worker?.stop();
+          release?.();
+        }
+      }
       if (pair?.handles(input?.action))
         return pair.post(input, token);
       if (pairOnly) deny(400, "unknownAction");
@@ -958,6 +1018,7 @@ export function createGatewayService(
           return status(record);
         } catch (error) {
           release(record);
+          if (betaSession && error.message === "ssh-expired") return offerPasswordRenewal(input, "single");
           deny(
             422,
             error.message === "pin"
@@ -1050,6 +1111,47 @@ export function createGatewayService(
       }
       if (record.state === "ubuntuReinstalling" && !(record.ubuntuResult && exact(input, ["action"]) && input.action === "close"))
         deny(409, "ubuntuReinstalling");
+      if (scopedAdministration && ["administrationAudit", "administrationInviteReview", "administrationInviteApply"].includes(input?.action)) {
+        if (record.busy || record.state !== "protocolInstalled") deny(409, "verifiedSessionRequired");
+        record.busy = true;
+        expire(record, idleMs);
+        try {
+          if (input.action === "administrationAudit") {
+            if (!exact(input, ["action"])) deny(400, "invalidMaintenanceDetails");
+            return cleanAdministrationAudit(await record.worker.request({ action: input.action, method: record.method }));
+          }
+          if (input.action === "administrationInviteReview") {
+            delete record.administrationReview;
+            if (!exact(input, ["action", "name", "role", "revision"]) || !validInvitationName(input.name) ||
+                !validAdministrationRole(input.role) || !validAdministrationRevision(input.revision)) deny(400, "invalidMaintenanceDetails");
+            if (record.administrationInventory?.revision !== input.revision) deny(409, "administratorReviewRequired");
+            const binding = await record.worker.request({ action: "administrationInviteBinding", method: record.method });
+            if (!validInvitationBinding(binding) || binding.revision !== input.revision) deny(409, "administratorReviewRequired");
+            const review = randomBytes(24).toString("base64url");
+            record.administrationReview = { kind: "issue", method: record.method, review, name: input.name,
+              role: input.role, binding, expires: Date.now() + 120_000 };
+            return { review };
+          }
+          if (!exact(input, ["action", "review", "confirmed"]) || typeof input.review !== "string" || input.confirmed !== true)
+            deny(400, "invalidMaintenanceDetails");
+          const plan = record.administrationReview;
+          if (plan?.kind !== "issue" || plan.method !== record.method || plan.review !== input.review || Date.now() >= plan.expires)
+            deny(409, "administratorReviewRequired");
+          delete record.administrationReview;
+          delete record.administrationInventory;
+          const result = await record.worker.request({ action: "administrationIssue", method: plan.method,
+            name: plan.name, role: plan.role, binding: plan.binding });
+          if (validIssuedInvitation(result, record.connection, plan.role, plan.binding)) return result;
+          if (exact(result, ["state"]) && result.state === "conflict") deny(409, "administratorReviewRequired");
+          deny(502, "administratorInvitationUnknown");
+        } catch (error) {
+          if (isGatewayError(error)) throw error;
+          if (input.action === "administrationInviteApply") deny(502, "administratorInvitationUnknown");
+          return { state: "unavailable" };
+        } finally {
+          record.busy = false;
+        }
+      }
       if (scopedAdministration && input?.action === "administrationInventory") {
         if (!exact(input, ["action"])) deny(400, "invalidMaintenanceDetails");
         if (record.busy || record.state !== "protocolInstalled")
@@ -1102,7 +1204,7 @@ export function createGatewayService(
         if (record.busy || record.state !== "protocolInstalled")
           deny(409, "verifiedSessionRequired");
         const plan = record.administrationReview;
-        if (!plan || plan.review !== input.review || plan.method !== record.method || Boolean(plan.role) !== roleChange ||
+        if (!plan || plan.kind === "issue" || plan.review !== input.review || plan.method !== record.method || Boolean(plan.role) !== roleChange ||
             Date.now() >= plan.expires) deny(409, "administratorReviewRequired");
         delete record.administrationReview;
         delete record.administrationInventory;
@@ -1276,6 +1378,7 @@ export function createGatewayService(
           protocolUsers: ["action"],
           protocolProfile: ["action", "login"],
           protocolGrant: ["action", "login", "revision"],
+          protocolEditLabel: ["action", "login", "revision", "field", "value", "confirmed"],
           protocolRevoke: ["action", "login", "revision", "confirmed"],
         };
         if (
@@ -1285,6 +1388,7 @@ export function createGatewayService(
           (review && !availableMethods.includes(input.method ?? "xray")) ||
           (Object.hasOwn(input, "login") && !validProtocolLogin(input.login)) ||
           (Object.hasOwn(input, "confirmed") && input.confirmed !== true) ||
+          (action === "protocolEditLabel" && !validAccountLabel(input.field, input.value)) ||
           (Object.hasOwn(input, "revision") &&
             (typeof input.revision !== "string" ||
               !/^[a-f0-9]{64}$/.test(input.revision))) ||
@@ -1344,6 +1448,7 @@ export function createGatewayService(
                   action: select ? "protocolStatus" : action,
                   ...(input.login && { login: input.login }),
                   ...(input.revision && { revision: input.revision }),
+                  ...(action === "protocolEditLabel" && { field: input.field, value: input.value }),
                   ...(review && { method: input.method ?? "xray" }),
                   ...(review && additional && { additional: true }),
                   ...(select ? { method: input.method } :
@@ -1404,7 +1509,7 @@ export function createGatewayService(
           if (action === "protocolProfile")
             return singleProfile(report, record, input.login);
           if (
-            ["protocolUsers", "protocolGrant", "protocolRevoke"].includes(
+            ["protocolUsers", "protocolGrant", "protocolRevoke", "protocolEditLabel"].includes(
               action,
             ) &&
             validProtocolLogin(report.owner) &&
@@ -1421,6 +1526,7 @@ export function createGatewayService(
               users: report.users,
               revision: report.revision,
               ...accountCreationFields(report.users, report.createdAt),
+              ...accountLabelFields(report.users, report.labels),
             };
         } catch (error) {
           if (
@@ -1562,6 +1668,36 @@ export function createGatewayService(
         }
         deny(502, "maintenanceResultUnknown");
       }
+      if (betaSession && ["ikeSessionList", "ikeHistory", "ikeDisconnect"].includes(input?.action)) {
+        if (record.busy || record.state !== "installed") deny(409, "verifiedSessionRequired");
+        const { action } = input;
+        const fields = action === "ikeSessionList" ? [] : action === "ikeHistory" ? ["enabled", "confirmed"] : ["id", "review", "confirmed"];
+        if (!exact(input, ["action", ...fields]) || (fields.length && input.confirmed !== true))
+          deny(400, "invalidMaintenanceDetails");
+        const reviewed = record.ikeUsageReview;
+        delete record.ikeUsageReview;
+        if (action === "ikeHistory" && (typeof input.enabled !== "boolean" || reviewed?.recording !== !input.enabled) ||
+            action === "ikeDisconnect" && !reviewed?.sessions?.some((row) => row.id === input.id && row.review === input.review))
+          deny(409, "ikeUsageReviewRequired");
+        record.busy = true;
+        try {
+          const report = await record.worker.request({ action, ...(action === "ikeHistory" && { enabled: input.enabled }),
+            ...(action === "ikeDisconnect" && { id: input.id, review: input.review }) });
+          if (report?.state === "stale") deny(409, "ikeUsageReviewRequired");
+          if (action === "ikeHistory" && report?.enabled === input.enabled) return { enabled: input.enabled };
+          if (action === "ikeDisconnect" && report?.disconnected === true) return { disconnected: true };
+          if (action !== "ikeSessionList" || !validIkeSessionReport(report))
+            deny(502, "maintenanceResultUnknown");
+          record.ikeUsageReview = { recording: report.recording,
+            sessions: report.sessions?.map(({ id, review }) => ({ id, review })) };
+          return report;
+        } catch (error) {
+          if (isGatewayError(error)) throw error;
+          deny(502, "maintenanceResultUnknown");
+        } finally {
+          record.busy = false;
+        }
+      }
       if (["health", "filter", "usage", "protocolFilter", "protocolUsage"].includes(input?.action)) {
         const { action, level, enabled } = input;
         const native = action.startsWith("protocol");
@@ -1660,7 +1796,7 @@ export function createGatewayService(
         deny(502, "maintenanceResultUnknown");
       }
       if (
-        ["profile", "guests", "grant", "rotate", "revoke"].includes(
+        ["profile", "guests", "grant", "rotate", "revoke", "editLabel"].includes(
           input?.action,
         )
       ) {
@@ -1670,9 +1806,10 @@ export function createGatewayService(
         const hasLogin = Object.hasOwn(input, "login");
         const fields = {
           guests: ["action"],
-          profile: hasLogin ? ["action", "login"] : ["action"],
+          profile: hasLogin ? ["action", "login", ...(input.includeVpnPassword === true ? ["includeVpnPassword"] : [])] : ["action"],
           grant: ["action", "login", "vpnPassword", "revision"],
           rotate: ["action", "login", "vpnPassword", "confirmed", "revision"],
+          editLabel: ["action", "login", "field", "value", "confirmed", "revision"],
           revoke: ["action", "login", "confirmed", "revision"],
         };
         if (
@@ -1680,8 +1817,9 @@ export function createGatewayService(
           (hasLogin && !validLogin(input.login)) ||
           (["grant", "rotate"].includes(action) &&
             !validVpnPassword(input.vpnPassword)) ||
-          (["rotate", "revoke"].includes(action) && input.confirmed !== true) ||
-          (["grant", "rotate", "revoke"].includes(action) &&
+          (["rotate", "revoke", "editLabel"].includes(action) && input.confirmed !== true) ||
+          (action === "editLabel" && !validAccountLabel(input.field, input.value)) ||
+          (["grant", "rotate", "revoke", "editLabel"].includes(action) &&
             (typeof input.revision !== "string" ||
               !/^[0-9a-f]{64}$/.test(input.revision)))
         )
@@ -1697,6 +1835,7 @@ export function createGatewayService(
                 result.profile,
                 record.address,
                 input.login,
+                input.includeVpnPassword === true,
               ),
             };
           if (
@@ -1713,6 +1852,7 @@ export function createGatewayService(
           return {
             owner: result.owner,
             guests: result.guests,
+            ...accountLabelFields([result.owner, ...result.guests], result.labels),
             revision: result.revision,
             ...(result.activeSessionsUncertain === true
               ? { activeSessionsUncertain: true }
@@ -1750,14 +1890,15 @@ export function createGatewayService(
       return Boolean(record && record.state !== "connecting" || pair?.hasSession?.(token));
     },
     active() {
-      return checkingPair || checkingHostedUbuntu || sessions.size > 0 || Boolean(pair?.active());
+      return Boolean(renewal && renewal.expires > Date.now()) || checkingPair || checkingHostedUbuntu || sessions.size > 0 || Boolean(pair?.active());
     },
     operation(action, token) {
       const operation = sessions.get(token)?.operation;
       if (operation?.action === action) return operation.done;
       return pair?.operation?.(action, token);
     },
-    operationTargets(token, action) {
+    operationTargets(token, action, input) {
+      if (action === "renewSshPassword") return validChallenge(token, input) ? [renewal.target.address] : [];
       const record = lookup(token);
       return record?.connection ? [record.address] : pair?.operationTargets?.(token, action) ?? [];
     },

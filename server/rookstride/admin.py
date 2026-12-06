@@ -86,6 +86,7 @@ def health():
              for s in ('strongswan-starter','adguardhome','unbound','rookstride-stats')}
     result={'version':VERSION,'services':service,'monitoring_available':Path('/var/run/charon.vici').exists(),
             'users':user_inventory(),'statistics_enabled':service['rookstride-stats'],'edit_users':True,
+            'owner_ike_profile_password':True,
             'account_updates':{'schema':1,'metadata':'live','add':'live','revoke':'targeted','password':'live','restart_fallback':False},
             'password_policy':{'minimum':1,'maximum_utf8_bytes':127,'recommended_minimum':8,'generated_length':15,'composition_required':False,'advisory':True}}
     marker=Path('/etc/rookstride-pair/manifest.json')
@@ -186,6 +187,52 @@ def update_user(req,remove=False):
             'warning':'Login revoked; check Sessions because an active connection could not be closed' if failures else ''}
 
 
+def device_password(login, manifest):
+    """Return one managed device's literal EAP password for an explicit owner export."""
+    enrollment = Path('/usr/local/sbin/rookstride-admin')
+    single = Path('/etc/single-vps-vpn/network.env')
+    entry = Path('/etc/twohop-vpn/entry.env')
+    if not enrollment.is_file() or enrollment.is_symlink() or SECRETS.is_symlink():
+        return None
+    if manifest:
+        plan = manifest['plan']
+        if plan['role'] != 'entry' or plan.get('entry_protocol', 'ikev2') != 'ikev2':
+            raise ValueError('Export a device profile from the entry server')
+        if login == 'bridge-' + plan['pair'][:12]:
+            raise ValueError('This account connects the servers and cannot be shared')
+        if manifest.get('version') == 2 and plan.get('exit_protocol') == 'ikev2':
+            transport = PAIR_ROOT / 'transport.json'
+            if transport.is_symlink() or not transport.is_file():
+                return None
+            if login == json.loads(transport.read_text())['profile']['login']:
+                raise ValueError('This account connects the servers and cannot be shared')
+    if single.is_file() and not single.is_symlink():
+        if 'PAIR_EXIT=YES' in single.read_text().splitlines():
+            raise ValueError('Export a device profile from the entry server')
+    elif not (manifest and entry.is_file() and not entry.is_symlink()):
+        return None
+
+    password = None
+    with SECRETS.open() as secrets:
+        for line in secrets:
+            try:
+                parts = shlex.split(line, comments=True)
+            except ValueError:
+                continue
+            if parts[:3] != [login, ':', 'EAP']:
+                continue
+            # The installer and account editor write double-quoted literals.
+            # External providers, encoded material and ambiguous logins stay opaque.
+            if password is not None or len(parts) != 4 or not re.fullmatch(
+                    r'\s*' + re.escape(login) + r'\s+:\s+EAP\s+"(?:[^"\\]|\\["\\])*"\s*(?:#.*)?', line.rstrip('\n')):
+                return None
+            try:
+                password = vpn_password(parts[3])
+            except ValueError:
+                return None
+    return password
+
+
 def profile(req):
     login=username(req.get('login'))
     if login not in [u['login'] for u in user_inventory()]: raise ValueError('Unknown login')
@@ -205,6 +252,7 @@ def profile(req):
     if public and public['identity']==identity:remote.pop('id',None)  # Normal address-bound certificate validation, without an explicit IKE ID hint.
     if not public or public['identity']!=identity:remote['cert']=base64.b64encode(cert).decode()
     pair=Path('/etc/rookstride-pair/manifest.json')
+    manifest=None
     if pair.exists():
         manifest=json.loads(pair.read_text());pair_plan=manifest['plan']
         if pair_plan['role']=='entry' and pair_plan.get('vpn_port',500)!=500:remote['port']=pair_plan['vpn_port']
@@ -213,10 +261,16 @@ def profile(req):
         port=req['port']
         if type(port) is not int or not 1<=port<=65535:raise ValueError('Invalid phone VPN port')
         if port!=500:remote['port']=port
-    return {'uuid':str(uuid.uuid4()),'name':label(req.get('name','Rookstride VPN')),'type':'ikev2-eap',
+    result={'uuid':str(uuid.uuid4()),'name':label(req.get('name','Rookstride VPN')),'type':'ikev2-eap',
             'remote':remote,
             'local':{'eap_id':login},'mtu':mtu,
             'split-tunneling':{'block-ipv4':True,'block-ipv6':True}}
+    if req.get('include_vpn_password') is True:
+        result['owner_profile_password_supported']=True
+        password=device_password(login,manifest)
+        if password is not None:
+            result['local']['shared_secret']=password
+    return result
 
 
 FILTERS={
@@ -299,7 +353,7 @@ def dispatch(req):
     raise ValueError('Unsupported management action')
 
 
-def main():
+def main(handler=dispatch):
     import sys
     os.umask(0o077)
     try:
@@ -311,7 +365,7 @@ def main():
         STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
         with Path('/run/rookstride-management.lock').open('a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
-            result=dispatch(req)
+            result=handler(req)
         print(json.dumps({'ok':True,'result':result}))
     except (ValueError,PermissionError,RuntimeError,OSError,subprocess.TimeoutExpired) as e:
         # Errors contain our messages, never a request dump or password.

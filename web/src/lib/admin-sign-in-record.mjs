@@ -35,3 +35,16 @@ export function readAdminInvitation(value) {
     ...(keyType !== "ssh-ed25519" && { keyType }),
   });
 }
+
+// An issued native file is returned to the requesting owner once. Drop responses
+// containing additional fields before any bytes reach the browser download.
+export function validIssuedInvitation(value, target, role, binding) {
+  const invite = value?.invitation;
+  if (value?.state !== "issued" || Object.keys(value).length !== 2 || !readAdminInvitation(invite)) return false;
+  return invite.role === role && invite.server_id === binding.server && invite.scope.id === binding.object &&
+    invite.scope.users === "own" && Object.keys(invite.scope).length === 3 && Object.keys(invite.bootstrap).length === 2 &&
+    invite.bootstrap.private_key.startsWith("-----BEGIN RSA PRIVATE KEY-----\n") &&
+    Object.keys(invite.endpoint).length === 4 && invite.endpoint.host === target.address && invite.endpoint.port === target.sshPort &&
+    invite.endpoint.fingerprint === target.fingerprint && invite.endpoint.host_key.split(" ")[0] === (target.keyType ?? "ssh-ed25519") &&
+    invite.expires > Date.now() / 1000 && invite.expires <= Date.now() / 1000 + 3610;
+}

@@ -418,6 +418,11 @@ export function createPracticePair(now = Date.now) {
   const users = new Set<string>();
   let revision = 0;
   let removalReviewed = false;
+  let filter = { level: "standard", enabled: true };
+  const validPolicy = (value: unknown): value is typeof filter => {
+    if (!value || typeof value !== "object" || !("level" in value) || !("enabled" in value)) return false;
+    return ["standard", "strong", "strict"].includes(String(value.level)) && typeof value.enabled === "boolean";
+  };
   const nodes = {
     entry: { address: practicePairServers.entry.address, os: "Ubuntu 24.04" },
     exit: { address: practicePairServers.exit.address, os: "Ubuntu 24.04" },
@@ -445,6 +450,7 @@ export function createPracticePair(now = Date.now) {
     if (payload.action === "pairClose" && state !== "installing") {
       state = undefined;
       users.clear();
+      filter = { level: "standard", enabled: true };
       removalReviewed = false;
       return new Response(null, { status: 204 });
     }
@@ -471,6 +477,20 @@ export function createPracticePair(now = Date.now) {
       return Response.json({ state, stage: stages[0] });
     }
     if (state !== "installed") return fail("verifiedSessionRequired");
+    if (payload.action === "pairFilterUpdate") {
+      if (payload.confirmed !== true || !validPolicy(payload.before) || !validPolicy(payload.after))
+        return fail("invalidMaintenanceDetails");
+      if (payload.before.level !== filter.level || payload.before.enabled !== filter.enabled)
+        return fail("pairFilterChanged");
+      filter = { level: payload.after.level, enabled: payload.after.enabled };
+    }
+    if (payload.action === "pairFilter" || payload.action === "pairFilterUpdate")
+      return Response.json({ policy: filter, queries: 72, blocked: 8 });
+    if (payload.action === "pairRuntimeInfo") return Response.json({ readings: [
+      { role: "entry", hashes: ["1".repeat(64)] }, { role: "exit", hashes: ["2".repeat(64)] },
+    ] });
+    if (payload.action === "pairUsage") return Response.json({ available: true, scope: "interface",
+      accounts: [owner, ...users].map((login, i) => ({ login, upload: i ? 0 : 8192, download: i ? 0 : 32768 })) });
     if (payload.action === "pairManage") return roster();
     if (payload.action === "pairAccount" && payload.confirmed === true &&
         payload.revision === revision.toString(16).padStart(64, "0") &&

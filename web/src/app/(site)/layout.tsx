@@ -33,7 +33,7 @@ export default async function Layout({ children }: { children: ReactNode }) {
           {copy.skip}
         </a>
         <div className="site-content">
-          <Header navigationOrigin={navigationOrigin} />
+          <Header navigationOrigin={navigationOrigin} workspace={beta?.href} />
           <div id="main" tabIndex={-1}>
             {children}
           </div>

@@ -13,8 +13,11 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
+import socket
+import struct
 import sqlite3
 import ssl
 import stat
@@ -36,7 +39,8 @@ PAIR_RELEASE = Path("/opt/rookstride-pair")
 PAIR_RECIPE_FOLDERS = ("server", "twohop", "gateway", "single")
 MAX_PAIR_RECIPE_BYTES = 8 * 1024 * 1024
 MAX_PAIR_SNAPSHOT_BYTES = 1572864 + 4096
-PAIR_RECIPE_DIGEST = "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780"
+PAIR_RECIPE_DIGEST = "7adff462e515e1646405707bc303b2ba07cbc824de84ebfe40199b82d98f3247"
+PAIR_RECIPE_DIGESTS = (PAIR_RECIPE_DIGEST, "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780")
 PAIR_UBUNTU_FIELDS = {"pair", "role", "operation"}
 PAIR_ENTRY_PORTS = {
     "awg": 51820, "ikev2": 500, "openvpn": 1194, "xray": 443, "xhttp": 443,
@@ -72,7 +76,7 @@ PINNED = {
 GUEST_PINNED = {
     "server/ike_public.py": "6fefb816f191dab1c23f17b5443b9a4ee8ace36b89de16697a8b6a5570020a6a",
     "server/rookstride/__init__.py": "a0b2ecc7bdf77a0c54aa31a67bed2176f5568e2170bcb6ff0bb897343ed55ac2",
-    "server/rookstride/admin.py": "e27d826dcffb75fc16f12744afa82b48488337117f57cdfa25dfae038d3eabcb",
+    "server/rookstride/admin.py": "f020b9fc6c5e4b36e1ca7e8e097498fbe0616be5023ebc94248067eb2ddaa5e7",
     "server/rookstride/engine_guard.py": "741b990fef0557ff93cc6ecc9039b2dc06abd8b6d8d405bec09a17ac9cadce98",
     "server/rookstride/passwords.py": "40fb1a3aa397382f9bfe9f0594bbf278ba75628070c9b97233d44f9752e92236",
     "server/rookstride/usage.py": "654b58bcf9fa62a114bb4724d3949a7effb9e0035866f296d8f68b4398e90222",
@@ -961,13 +965,18 @@ def single_action(single, req, action, address, login, stream=None):
     if action == "protocolUsage":
         return protocol_usage(single, method, req.get("byAccount") is True)
     roster = protocol_roster(method)
-    if action in ("protocolGrant", "protocolRevoke"):
+    if action in ("protocolGrant", "protocolRevoke", "protocolEditLabel"):
         if req["revision"] != roster["revision"]:
             raise Conflict("The VPN accounts changed. Refresh the list.")
         if login == roster["owner"] and action == "protocolRevoke":
             raise Conflict("The VPN owner cannot be revoked.")
         if action == "protocolGrant" and len(roster["users"]) >= 256:
             raise GuardError("The VPN account list is full.")
+        if action == "protocolEditLabel":
+            if login not in roster["users"] or req.get("field") not in ("person", "device"):
+                raise Conflict("That VPN account or label is unavailable.")
+            single.action({**request, "action": "edit-user", req["field"]: req["value"]})
+            return protocol_roster(method)
         single.action({**request, "action": "add-user" if action == "protocolGrant" else "remove-user"})
         return protocol_roster(method)
     return roster
@@ -982,7 +991,13 @@ def protocol_roster(method):
         if type(user.get("created")) is int and 0 < user["created"] <= 253402300799
     }
     return {"owner": config["initialLogin"], "users": sorted(user["login"] for user in enabled),
-            "revision": hashlib.sha256(raw).hexdigest(), **({"createdAt": created_at} if created_at else {})}
+            "revision": hashlib.sha256(raw).hexdigest(), **account_labels(enabled), **({"createdAt": created_at} if created_at else {})}
+
+
+def account_labels(users):
+    labels = {user["login"]: {key: user[key] for key in ("person", "device") if user.get(key)}
+              for user in users if user.get("person") or user.get("device")}
+    return {"labels": labels} if labels else {}
 
 
 def web_counter(value):
@@ -1373,14 +1388,44 @@ def guest_inventory(admin, owner):
     if os.path.lexists(admin.STATE / "users.json"):
         with owned_file(admin.STATE / "users.json", 512 * 1024, private=True):
             pass
-    names = sorted(admin.username(user["login"]) for user in admin.user_inventory())
+    inventory = admin.user_inventory()
+    names = sorted(admin.username(user["login"]) for user in inventory)
     if owner not in names or len(set(names)) != len(names):
         raise Conflict("The original account list has changed. Review this server.")
     if len(names) > 257:
         raise GuardError("This account list is too large for the browser workspace.")
     result = {"owner": owner, "guests": [name for name in names if name != owner]}
-    result["revision"] = hashlib.sha256(json.dumps([metadata, names]).encode()).hexdigest()
+    result.update(account_labels(inventory))
+    result["revision"] = hashlib.sha256(json.dumps([metadata, names, result.get("labels", {})], sort_keys=True).encode()).hexdigest()
     return result
+
+
+def single_device_password(admin, login):
+    if os.path.lexists("/usr/local/sbin/rookstride-admin"):
+        return admin.device_password(login, None)
+    # A verified browser-only installation has a web owner marker instead of
+    # Android's enrolled administrator wrapper. Accept the same literal EAP format.
+    network = read_owned(Path("/etc/single-vps-vpn/network.env"), 8192)
+    if b"PAIR_EXIT=YES" in network.splitlines() or os.path.lexists("/etc/twohop-vpn"):
+        raise Conflict("Export this device profile from its VPN entry.")
+    password = None
+    literal = re.compile(r'\s*' + re.escape(login) + r'\s+:\s+EAP\s+"(?:[^"\\]|\\["\\])*"\s*(?:#.*)?')
+    with owned_file(admin.SECRETS, 256 * 1024, private=True) as stream:
+        for raw in stream:
+            line = raw.decode("utf-8").rstrip("\n")
+            try:
+                fields = shlex.split(line, comments=True)
+            except ValueError:
+                continue
+            if fields[:3] != [login, ":", "EAP"]:
+                continue
+            if password is not None or len(fields) != 4 or not literal.fullmatch(line):
+                return None
+            try:
+                password = admin.vpn_password(fields[3])
+            except ValueError:
+                return None
+    return password
 
 
 def guest_action(admin, guard, req, marker, ca):
@@ -1396,9 +1441,20 @@ def guest_action(admin, guard, req, marker, ca):
     if action == "profile":
         if login != owner and login not in before["guests"]:
             raise Conflict("That VPN account is no longer present.")
-        return client_profile(req["address"], login, marker, ca)
+        result = client_profile(req["address"], login, marker, ca)
+        if req.get("includeVpnPassword") is True and req.get("login") == login:
+            password = single_device_password(admin, login)
+            if password is not None:
+                result["profile"]["local"]["shared_secret"] = password
+        return result
     if before["revision"] != req["revision"]:
         raise Conflict("The guest list changed. Refresh it and review the change again.")
+    if action == "editLabel":
+        if (login != owner and login not in before["guests"]) or req.get("field") not in ("person", "device"):
+            raise Conflict("That VPN account or label is unavailable.")
+        guard.require_idle()
+        admin.edit_user({"login": login, req["field"]: req["value"]})
+        return guest_inventory(admin, owner)
     if login == owner:
         raise Conflict("The server owner’s VPN account is protected.")
     if action in ("grant", "rotate"):
@@ -1481,6 +1537,89 @@ def live_ike_usage(admin, logins=None):
         return {"available": False}
 
 
+def history_recording():
+    # A hosted owner may toggle the existing Rookstride accounting service.
+    # An unrelated unit or a local override requires its own operator review.
+    unit = Path("/etc/systemd/system/rookstride-stats.service")
+    try:
+        if hashlib.sha256(read_owned(unit, 8192)).hexdigest() != "7fd1e61d3d2396117ac7c7b1c99c4b47bfa79fc4a0e17560d196589bc453a858":
+            return None
+        values = dict(row.split("=", 1) for row in run([
+            "/usr/bin/systemctl", "show", "rookstride-stats.service", "-p", "LoadState",
+            "-p", "FragmentPath", "-p", "DropInPaths", "-p", "UnitFileState", "-p", "ActiveState",
+        ]).splitlines())
+        if values.get("LoadState") != "loaded" or values.get("FragmentPath") != str(unit) or values.get("DropInPaths"):
+            return None
+        status = (values.get("UnitFileState"), values.get("ActiveState"))
+        return {("enabled", "active"): True, ("disabled", "inactive"): False}.get(status)
+    except (OSError, ValueError, GuardError, subprocess.SubprocessError):
+        return None
+
+
+def daemon_generation(connection):
+    pid, _uid, _gid = struct.unpack("3i", connection.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    start = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+    return (Path("/proc/sys/kernel/random/boot_id").read_text().strip(), pid, start)
+
+
+def current_ike_sessions(admin, connection, logins):
+    generation = daemon_generation(connection)
+    sessions = admin.connections(connection.request("list-sas", event="list-sa"))
+    result = []
+    for session in sessions:
+        ident, login = session["id"], session["user"]
+        if session["state"] != "ESTABLISHED" or not session["children"] or login not in logins:
+            continue
+        if not re.fullmatch(r"[0-9]{1,12}", ident):
+            continue
+        addresses = [str(ipaddress.ip_address(value)) for value in session["vpn_addresses"][:4]]
+        binding = hashlib.sha256(json.dumps([generation, ident, login]).encode()).hexdigest()
+        result.append({"id": ident, "login": login, "addresses": addresses, "age": session["age"], "review": binding})
+        if len(result) > 32:
+            break
+    return result
+
+
+def ike_session_controls(admin, guard, req, owner):
+    roster = guest_inventory(admin, owner)
+    logins = {owner, *roster["guests"]}
+    action = req["action"]
+    if action == "ikeHistory":
+        desired = req.get("enabled")
+        if type(desired) is not bool:
+            raise GuardError("A recording preference is required.")
+        if history_recording() is not (not desired):
+            return {"state": "stale"}
+        if os.path.lexists(admin.STATE):
+            require_secure_directory(admin.STATE)
+        if os.path.lexists(admin.STATE / "usage.db"):
+            with owned_file(admin.STATE / "usage.db", 256 * 1024 * 1024):
+                pass
+        admin.dispatch({"action": "stats-toggle", "enabled": desired})
+        if history_recording() is not desired:
+            raise Conflict("The accounting state could not be verified.")
+        return {"enabled": desired}
+    try:
+        with admin.Vici() as connection:
+            rows = current_ike_sessions(admin, connection, logins)
+            if action == "ikeDisconnect":
+                guard.require_idle()
+                ident = req.get("id")
+                if not any(row["id"] == ident and row["review"] == req.get("review") for row in rows[:32]):
+                    return {"state": "stale"}
+                # Both operations use one socket to the same daemon. A restarted
+                # charon cannot recycle this reviewed ID on a new connection.
+                reply = connection.request("terminate", {"ike-id": ident, "timeout": "5000"})
+                if reply.get("success") != "yes":
+                    raise Conflict("The session disconnect could not be verified.")
+                return {"disconnected": True}
+            return {"recording": history_recording(), "sessions": rows[:32], "limited": len(rows) > 32}
+    except (OSError, ValueError, RuntimeError, KeyError, IndexError):
+        if action == "ikeSessionList":
+            return {"recording": history_recording(), "sessions": None, "limited": False}
+        raise
+
+
 def manage_guests(req):
     files = bundle(req["files"], GUEST_PINNED)
     with exclusive_install():
@@ -1493,6 +1632,8 @@ def manage_guests(req):
             sys.path.insert(0, path)
             try:
                 from rookstride import admin, engine_guard
+                if req["action"] in ("ikeSessionList", "ikeHistory", "ikeDisconnect"):
+                    return ike_session_controls(admin, engine_guard, req, marker["login"])
                 if req["action"] == "filter":
                     return manage_filter(admin, engine_guard, req)
                 if req["action"] == "usage":
@@ -1609,7 +1750,7 @@ def read_pair_manifest():
         raise GuardError("The owned Double VPN manifest exceeds its size limit.")
     manifest = json.loads(raw)
     if (not isinstance(manifest, dict) or manifest.get("version") != 2
-            or manifest.get("bundle") != PAIR_RECIPE_DIGEST or manifest.get("resetting")):
+            or manifest.get("bundle") not in PAIR_RECIPE_DIGESTS or manifest.get("resetting")):
         raise Conflict("The owned Double VPN configuration could not be verified.")
     return raw, manifest
 
@@ -1685,7 +1826,7 @@ def private_reinstall_plan():
     return json.loads(raw)
 
 
-def verified_pair_recovery_recipe():
+def verified_pair_recovery_recipe(expected=PAIR_RECIPE_DIGEST):
     """Verify the native installed recipe in pair_remote.py's bundle order."""
     digest = hashlib.sha256()
     remaining = MAX_PAIR_RECIPE_BYTES
@@ -1701,7 +1842,7 @@ def verified_pair_recovery_recipe():
             remaining -= len(raw)
             digest.update(path.relative_to(PAIR_RELEASE).as_posix().encode())
             digest.update(raw)
-    if not hmac.compare_digest(digest.hexdigest(), PAIR_RECIPE_DIGEST):
+    if expected not in PAIR_RECIPE_DIGESTS or not hmac.compare_digest(digest.hexdigest(), expected):
         raise GuardError("The owned Double VPN recipe has changed.")
 
 
@@ -1728,7 +1869,8 @@ def recovery_snapshot_digest(snapshot):
 def require_current_pair_snapshot(plan, snapshot_digest):
     if not is_hex_id(snapshot_digest, 64):
         raise GuardError("Invalid Double VPN recovery identity.")
-    verified_pair_recovery_recipe()
+    _, manifest = read_pair_manifest()
+    verified_pair_recovery_recipe(manifest["bundle"])
     # The caller already holds all three lifecycle locks. Invoke only export
     # through the verified helper without its CLI's second lock acquisition.
     source = "import sys,json;sys.path.insert(0,sys.argv[1]);import recovery;print(json.dumps(recovery.dispatch({'action':'export'})))"
@@ -1908,8 +2050,11 @@ def dispatch(req, stream=None):
     expected = {"inspect": (base, {"action"}), "inspectPairNode": (base,), "install": (base | {"login", "vpnPassword", "files"},),
                 "ikeCoexistReview": (base,),
                 "health": (base,), "filter": (accounts, accounts | {"level"}), "usage": (accounts,),
+                "ikeSessionList": (accounts,), "ikeHistory": (accounts | {"enabled"},),
+                "ikeDisconnect": (accounts | {"id", "review"},),
                 "guests": (accounts,), "profile": (accounts, accounts | {"login"}),
                 "grant": (accounts | {"login", "vpnPassword", "revision"},),
+                "editLabel": (accounts | {"login", "field", "value", "revision"},),
                 "rotate": (accounts | {"login", "vpnPassword", "revision"},),
                 "revoke": (accounts | {"login", "revision"},),
                 "removeReview": (accounts,), "ubuntuCheck": (accounts,),
@@ -1931,11 +2076,14 @@ def dispatch(req, stream=None):
                                   accounts | {"login", "method", "port", "runtimeArchitecture"}),
                 "protocolProfile": (accounts | {"login"},),
                 "protocolGrant": (accounts | {"login", "revision"},),
+                "protocolEditLabel": (accounts | {"login", "field", "value", "revision"},),
                 "protocolRevoke": (accounts | {"login", "revision"},),
                 "protocolRemoveReview": (accounts,),
                 "protocolRemoveApply": (accounts | {"token", "confirmation"},)}
     if action == "inspect" and req.get("detectPair") is True:
         expected[action] += (base | {"detectPair"},)
+    if action == "profile" and req.get("includeVpnPassword") is True:
+        expected[action] = (accounts | {"login", "includeVpnPassword"},)
     if action == "install" and req.get("additional") is True:
         expected[action] = tuple(keys | {"additional"} for keys in expected[action])
     if isinstance(action, str):

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type InputHTMLAttributes, type RefObject } from "react";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { encryptPairRecord, encryptServerRecord, isEncryptedPairRecord, isEncryptedServerRecord, serverRecordFileLimit, unlockPairRecord, unlockServerRecord } from "@/lib/browser-record-file";
@@ -12,7 +12,35 @@ import styles from "./server-setup.module.css";
 const fingerprintPattern = String.raw`SHA256:[A-Za-z0-9+\/]{43}`;
 const validFingerprint = new RegExp(`^${fingerprintPattern}$`);
 
-type ServerConnection = {
+export function PasswordField({ label, generate, ...input }: InputHTMLAttributes<HTMLInputElement> & {
+  label: string;
+  generate?: boolean;
+}) {
+  const copy = useMessages("manage");
+  const id = useId();
+  const field = useRef<HTMLInputElement>(null);
+  const [visible, setVisible] = useState(false);
+  return <div className={styles.passwordField}>
+    <label htmlFor={id}>{label}</label>
+    <div className={styles.passwordRow}>
+      <input {...input} ref={field} id={id} type={visible ? "text" : "password"} />
+      <button type="button" className={`button secondary ${styles.passwordToggle}`}
+        aria-label={visible ? copy.live.hidePassword : copy.live.showPassword} aria-controls={id}
+        disabled={input.disabled}
+        onClick={() => setVisible(!visible)}>
+        <Icon name={visible ? "eye-off" : "eye"} width={22} height={22} />
+      </button>
+    </div>
+    {generate && <button type="button" className="button quiet" disabled={input.disabled} onClick={() => {
+      if (!field.current) return;
+      const bytes = crypto.getRandomValues(new Uint8Array(18));
+      field.current.value = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_");
+      field.current.focus();
+    }}>{copy.workspace.generatePassword}</button>}
+  </div>;
+}
+
+export type ServerConnection = {
   address: string;
   sshPort: number;
   fingerprint: string;

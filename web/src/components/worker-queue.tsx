@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { needsWorker } from "@/lib/beta-operation.mjs";
@@ -35,6 +35,39 @@ export const WorkerQueueContext = createContext<{
   cancel: () => void;
 } | null>(null);
 
+type RecentRequest = { id: number; mode: GatewayWorkspace; action: string; time: number; outcome: "answered" | "rejected" | "unknown" };
+const emptyHistory: RecentRequest[] = [];
+let recentRequests = emptyHistory;
+let historySequence = 0;
+const historyListeners = new Set<() => void>();
+function notifyHistory() { for (const listener of historyListeners) listener(); }
+function subscribeHistory(listener: () => void) {
+  historyListeners.add(listener);
+  return () => { historyListeners.delete(listener); };
+}
+function recordRequest(mode: GatewayWorkspace, action: string, outcome: RecentRequest["outcome"]) {
+  recentRequests = [{ id: ++historySequence, mode, action, time: Date.now(), outcome }, ...recentRequests.slice(0, 29)];
+  notifyHistory();
+}
+
+export function WorkspaceRequestHistory() {
+  const { ownerWorkspace: copy, hosted, queue } = useMessages("manage");
+  const rows = useSyncExternalStore(subscribeHistory, () => recentRequests, () => emptyHistory);
+  if (!rows.length) return null;
+  return <details className={styles.ownerWorkspace}>
+    <summary>{copy.recentActivity}</summary>
+    <p>{copy.activityHelp}</p>
+    <ol>{rows.map((row) => <li key={row.id}>
+      <time dateTime={new Date(row.time).toISOString()}>{new Date(row.time).toLocaleTimeString()}</time>
+      {" · "}{row.mode === "pair" ? hosted.double : hosted.single}{" · "}
+      {queue.running[row.action as keyof typeof queue.running] ?? copy.serverRequest}{" · "}{copy.requestOutcome[row.outcome]}
+    </li>)}</ol>
+    <button type="button" className="button secondary" onClick={() => { recentRequests = emptyHistory; notifyHistory(); }}>
+      {copy.clearActivity}
+    </button>
+  </details>;
+}
+
 function workerIntent(action: string, payload: Record<string, unknown>) {
   if (action === "filter" || action === "protocolFilter") {
     if ("level" in payload) return "preset";
@@ -43,7 +76,7 @@ function workerIntent(action: string, payload: Record<string, unknown>) {
     return "read";
   }
   if (action === "profile" || action === "pairProfile") return payload.login ? "guest" : "owner";
-  if (action === "pairAccount") return payload.operation === "grant" ? "grant" : "revoke";
+  if (action === "pairAccount" && typeof payload.operation === "string") return payload.operation;
 }
 
 export function useWorkerQueue(enabled: boolean, mode: GatewayWorkspace) {
@@ -110,7 +143,11 @@ export function useWorkerQueue(enabled: boolean, mode: GatewayWorkspace) {
       operation.dispatched = true;
       setActivity({ action, intent, phase: "running" });
       started?.();
-      const response = await fetch(path, { ...options, ...sameOriginOptions, headers });
+      const response = await fetch(path, { ...options, ...sameOriginOptions, headers }).catch((error) => {
+        recordRequest(mode, action, "unknown");
+        throw error;
+      });
+      recordRequest(mode, action, response.ok ? "answered" : "rejected");
       if (response.status === 403 && response.headers.get("X-Rookstride-Reverify") === "1")
         throw new WorkerReverificationRequired();
       return response;

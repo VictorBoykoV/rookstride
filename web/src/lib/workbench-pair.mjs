@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as runtime from "./pair-deployment.mjs";
 import { pairRebuildConfirmation } from "./pair-rebuild.mjs";
-import { hostedPairExits, isMixedPairEntry, isMixedPairExit, readServerRecord, ubuntuVersions, validVpnPassword } from "./gateway-input.mjs";
+import { hostedPairExits, isMixedPairEntry, isMixedPairExit, readServerRecord, ubuntuVersions, validAccountLabel, validVpnPassword } from "./gateway-input.mjs";
 import {
   decryptPairRecovery,
   encryptPairRecovery,
@@ -10,7 +10,7 @@ import {
 
 const actions = new Set([
   "pairInspect", "pairReview", "pairAdopt", "pairApply", "pairStatus", "pairProfile", "pairClose",
-  "pairManage", "pairAccount", "pairRemoveReview", "pairRemoveApply",
+  "pairManage", "pairAccount", "pairRemoveReview", "pairRemoveApply", "pairUsage", "pairFilter", "pairFilterUpdate", "pairRuntimeInfo",
   "pairBackup", "pairRehearse",
 ]);
 const rebuildPayloads = {
@@ -102,16 +102,20 @@ export function createWorkbenchPair({
   deny,
   reserveAttempts = () => {},
   reserveTargets,
+  offerPasswordRenewal,
   inspectServers = runtime.inspectPairServers,
   review = runtime.reviewPair,
   adopt = runtime.adoptPair,
   deploy = runtime.deployPair,
   profile = runtime.exportPairProfile,
   manage = runtime.readPairManagement,
+  pairTools = runtime.pairTools,
   account = runtime.changePairAccount,
   removalReview = runtime.reviewPairRemoval,
   replacementReview = runtime.reviewPairExitReplacement,
   memberReview = runtime.reviewPairMemberReplacement,
+  recoveryReview = runtime.reviewPairMemberRecovery,
+  pairDecisionAccess,
   replaceMember = runtime.replacePairMember,
   remove = runtime.removePair,
   capture = runtime.capturePairRecovery,
@@ -151,7 +155,7 @@ export function createWorkbenchPair({
   function expire(current) {
     if (record !== current || current.expiresAt > now() || current.reading || current.rebuildRunning) return;
     if (
-      ["checked", "reviewed", "installed", "removed", "reconnected", "restored"].includes(current.state) ||
+      ["checked", "reviewed", "installed", "removed", "reconnected", "restored", "recovering"].includes(current.state) ||
       current.state === "needsAttention" && (betaSession || !current.uncertain)
     ) release(current);
   }
@@ -171,6 +175,7 @@ export function createWorkbenchPair({
   function result(current) {
     return {
       state: current.state,
+      ...(current.state === "removed" && current.reconfigureRecords && { reconfigure: true }),
       ...(current.stage && { stage: current.stage }),
       ...(current.uncertain && { uncertain: true }),
     };
@@ -264,7 +269,10 @@ export function createWorkbenchPair({
       refresh(current);
       return { ...display, session: current.token };
     } catch (error) {
+      const node = current.nodes[error?.role];
       release(current);
+      if (offerPasswordRenewal && error?.code === "ssh-expired" && node && roles.includes(error.role))
+        return offerPasswordRenewal(node, error.role);
       pairFailure(error);
     }
   }
@@ -296,7 +304,10 @@ export function createWorkbenchPair({
         ...(current.approval && { approval: current.approval.id }),
       };
     } catch (error) {
+      const node = current.nodes[error?.role];
       release(current);
+      if (adopting && offerPasswordRenewal && error?.code === "ssh-expired" && node && roles.includes(error.role))
+        return offerPasswordRenewal(node, error.role);
       pairFailure(error);
     }
   }
@@ -514,6 +525,7 @@ export function createWorkbenchPair({
   }
 
   const payloads = {
+    pairFilterUpdate: ["confirmed", "before", "after"],
     pairApply: ["confirmed"],
     pairAccount: ["operation", "login", "revision", "confirmed"],
     pairRemoveApply: ["review", "confirmation"],
@@ -570,6 +582,10 @@ export function createWorkbenchPair({
       reserved = true;
       return { ...view, role, review: id };
     } catch (error) {
+      if (error?.code === "ssh-expired" && offerPasswordRenewal) {
+        if (error.role === "candidate") return offerPasswordRenewal(candidate, "candidate", current.token);
+        deny(409, "sshRenewalReopenPair");
+      }
       if (error?.code === "replacement-unsupported") deny(409, "pairReplacementUnsupported");
       if (error?.code === "ssh-pin-mismatch") deny(409, "identityMismatch");
       if (error?.code === "same-node") deny(409, "pairReplacementDistinct");
@@ -581,16 +597,84 @@ export function createWorkbenchPair({
     }
   }
 
+  async function checkMissingMember(input, token) {
+    const { role, retired, entry, exit, login } = input;
+    if (!roles.includes(role) || !exact(input, ["action", "role", "retired", "entry", "exit", ...(role === "entry" ? ["login"] : [])]) ||
+        !readServerRecord(retired) || role === "entry" && (typeof login !== "string" || !loginPattern.test(login)))
+      deny(400, "invalidServerDetails");
+    const current = reservePair({ entry, exit }, token, true);
+    try {
+      const plan = await recoveryReview({ entry, exit, role, retired, login });
+      const id = randomBytes(16).toString("hex");
+      current.review = plan.previous;
+      current.state = "recovering";
+      current.replacement = { id, role, candidate: current.nodes[role], expires: now() + reviewLifetime,
+        plan, state: "reviewed", ...(role === "entry" && { freshPassword: randomBytes(24).toString("base64url") }) };
+      refresh(current);
+      return { session: current.token, recovery: recoveryView(current.replacement) };
+    } catch (error) {
+      release(current);
+      if (offerPasswordRenewal && error?.code === "ssh-expired" && roles.includes(error.role))
+        return offerPasswordRenewal(input[error.role], error.role);
+      if (error?.code === "same-node") deny(409, "pairReplacementDistinct");
+      if (error?.code === "occupied" || error?.code === "preflight-rejected") deny(409, "pairReplacementOccupied");
+      if (error?.code === "ownership-mismatch") deny(409, "pairRecoveryOwnership");
+      pairFailure(error);
+    }
+  }
+
+  async function reconnectDecision(input, token) {
+    if (!exact(input, ["action", "entry", "exit", "decision"])) deny(400, "invalidRequest");
+    const authorized = pairDecisionAccess.open(input.decision);
+    if (!authorized) deny(409, "pairReplacementChanged");
+    const { plan, receipt, role, id } = authorized.checkpoint;
+    const current = reservePair(input, token, true);
+    try {
+      const pending = { plan, receipt, id, role, candidate: current.nodes[role], state: "clientCheck" };
+      await replaceMember({ ...current.nodes, candidate: pending.candidate, review: plan.previous,
+        plan, receipt, role, operation: id, action: "reconnect" });
+      if (!authorized.claim()) deny(409, "pairReplacementChanged");
+      current.review = plan.previous;
+      current.replacement = pending;
+      current.state = "recovering";
+      refresh(current);
+      return { session: current.token, recovery: recoveryView(pending) };
+    } catch (error) {
+      release(current);
+      if (error?.messageKey) throw error;
+      if (offerPasswordRenewal && error?.code === "ssh-expired" && roles.includes(error.role))
+        return offerPasswordRenewal(input[error.role], error.role);
+      pairFailure(error);
+    }
+  }
+
+  function recoveryView(pending) {
+    const { previous, candidateReview } = pending.plan;
+    if (pending.state === "clientCheck" && !pending.decision && pairDecisionAccess) {
+      const { id, role, plan, receipt } = pending;
+      pending.decision = pairDecisionAccess.seal({ id, role, plan, receipt });
+    }
+    const servers = Object.fromEntries(roles.map(role => {
+      const { address, sshPort, fingerprint, keyType, sshUser } = candidateReview[role];
+      const ecdsa = keyType === "ecdsa-sha2-nistp256";
+      return [role, { version: ecdsa ? 2 : 1, address, sshPort, fingerprint, ...(ecdsa && { keyType }), ...(sshUser && { sshUser }) }];
+    }));
+    return { ...replacementView(pending), ...(pending.decision && { bookmark: {
+      format: "rookstride-pair-decision-v1", decision: pending.decision, ...servers,
+    } }), retired: previous[pending.role].address,
+      pair: pairDisplay(candidateReview), ...(pending.state === "clientCheck" && { expectedExitIp: pending.receipt.expectedExitIp }) };
+  }
+
   function replacementView(replacement) {
     const { id: review, role, state, stage, attempted, receipt } = replacement;
-    return { review, role, state, ...(stage && { stage }), ...(attempted && { attempted }),
-      ...(state === "attention" && attempted === "prepare" && receipt && { canRollback: true }) };
+    return { review, role, state, ...(state === "clientCheck" && receipt?.expectedExitIp && { expectedExitIp: receipt.expectedExitIp }), ...(stage && { stage }), ...(attempted && { attempted }),
+      ...(state === "attention" && attempted === "prepare" && receipt && !replacement.plan.lost && { canRollback: true }) };
   }
 
   async function runReplacement(current, pending, options, action, resume) {
     try {
       const response = await replaceMember({
-        ...options, action, resume, role: pending.role, operation: pending.id,
+        ...options, action, resume, role: pending.role, operation: pending.id, freshPassword: pending.freshPassword,
         candidate: pending.candidate, plan: pending.plan, receipt: pending.receipt,
         onProgress({ stage }) { pending.stage = stage; },
         onCheckpoint(receipt) { pending.receipt = receipt; },
@@ -599,6 +683,8 @@ export function createWorkbenchPair({
         pending.receipt = response;
       } else if (action === "accept" && response.state === "accepted" && response.review === pending.plan.candidateReview) {
         current.review = response.review;
+        current.state = "installed";
+        delete pending.freshPassword;
         current.nodes[pending.role] = pending.candidate;
         if (pending.releaseCandidate) (current.retainedCandidates ??= []).push(pending.releaseCandidate);
         pending.releaseCandidate = undefined;
@@ -636,7 +722,7 @@ export function createWorkbenchPair({
       try {
         return await replaceMember({ ...options, action: "profile", role: pending.role,
           operation: pending.id, candidate: pending.candidate, plan: pending.plan,
-          receipt: pending.receipt, login: input.login });
+          receipt: pending.receipt, login: input.login, freshPassword: pending.freshPassword });
       } catch {
         deny(409, "invalidProfile");
       } finally {
@@ -648,6 +734,7 @@ export function createWorkbenchPair({
     const prepare = input.action === "pairReplacementApply";
     const action = prepare ? "prepare" : input.operation;
     const resume = pending.state === "attention";
+    if (pending.plan.lost && action === "rollback") deny(409, "pairReplacementUnavailable");
     if (prepare) {
       if (pending.state !== "reviewed" && !(resume && pending.attempted === "prepare") ||
           pending.state === "reviewed" && now() >= pending.expires)
@@ -668,13 +755,18 @@ export function createWorkbenchPair({
 
   async function post(input, token) {
     const action = input?.action;
+    if (pairDecisionAccess && action === "pairRecoverReconnect") return reconnectDecision(input, token);
+    if (betaSession && allowMemberReplacement && action === "pairRecoverReview") return checkMissingMember(input, token);
     if (rebuild && Object.hasOwn(rebuildPayloads, action)) return rebuildPost(input, token);
     if (!actions.has(action) && !(allowExitReplacementReview && action === replacementAction) &&
         !(allowMemberReplacement && memberActions.has(action))) deny(400, "unknownAction");
     if (action === "pairInspect") return checkServers(input, token);
     if (action === "pairReview" || action === "pairAdopt") return inspect(input, token);
     const fields = action === "pairApply" && betaSession ? ["confirmed", "review"] :
-      action === "pairProfile" && Object.hasOwn(input, "login") ? ["login"] :
+      action === "pairRemoveReview" && betaSession && input.reconfigure === true ? ["reconfigure"] :
+      action === "pairAccount" && input.operation === "editLabel" ? [...payloads.pairAccount, "field", "value"] :
+      action === "pairProfile" && Object.hasOwn(input, "login")
+        ? ["login", ...(input.includeVpnPassword === true ? ["includeVpnPassword"] : [])] :
       action === replacementAction && allowMemberReplacement ? ["candidate", "role"] : payloads[action] ?? [];
     const suppliedPassword = ["pairApply", "pairAccount"].includes(action) && Object.hasOwn(input, "vpnPassword");
     if (!exact(input, ["action", ...fields, ...(suppliedPassword ? ["vpnPassword"] : [])]))
@@ -684,15 +776,16 @@ export function createWorkbenchPair({
 
     const current = record;
     const needsPassword = current.review?.entryProtocol === "ikev2" &&
-      (action === "pairApply" || action === "pairAccount" && input.operation === "grant");
+      (action === "pairApply" || action === "pairAccount" && ["grant", "rotate"].includes(input.operation));
     if (suppliedPassword !== needsPassword || (needsPassword && !validVpnPassword(input.vpnPassword)))
       deny(400, "invalidInstallDetails");
     if (action === "pairStatus") {
       if (!betaSession && ["reviewed", "installed", "removed"].includes(current.state)) refresh(current);
-      const servers = betaSession && serverRecords(current);
+      const servers = betaSession && (current.state === "removed" ? current.reconfigureRecords : serverRecords(current));
       return {
         ...result(current),
-        ...(betaSession && current.review && { pair: pairDisplay(current.review, allowExitReplacementReview, allowMemberReplacement) }),
+        ...(current.state === "recovering" && { recovery: recoveryView(current.replacement) }),
+        ...(betaSession && current.review && current.state !== "recovering" && { pair: pairDisplay(current.review, allowExitReplacementReview, allowMemberReplacement) }),
         ...(current.approval && { approval: current.approval.id }),
         ...(servers && { servers }),
       };
@@ -726,7 +819,7 @@ export function createWorkbenchPair({
 
     if (action === "pairRemoveApply" && typeof input.review === "string" &&
         input.confirmation === "DELETE PAIR" && current.removalReceipt === input.review) return result(current);
-    if (current.state !== "installed") deny(409, "verifiedSessionRequired");
+    if (current.state !== "installed" && !(current.state === "recovering" && memberActions.has(action))) deny(409, "verifiedSessionRequired");
     const options = {
       ...current.nodes, review: current.review, ...(current.allowSshRelay && { allowSshRelay: true }),
     };
@@ -739,6 +832,7 @@ export function createWorkbenchPair({
         deny(409, "removalReviewRequired");
       delete current.removal;
       current.removalReceipt = plan.id;
+      if (plan.reconfigure) current.reconfigureRecords = serverRecords(current);
       current.state = "removing";
       delete current.stage;
       clearTimeout(current.timer);
@@ -753,24 +847,37 @@ export function createWorkbenchPair({
           return await checkExitReplacement(current, input, options);
         case "pairManage":
           return await manage(options);
+        case "pairRuntimeInfo":
+        case "pairUsage":
+        case "pairFilter":
+          return await pairTools({ ...options, action });
+        case "pairFilterUpdate":
+          if (input.confirmed !== true || !runtime.validPairFilterPolicy(input.before) ||
+              !runtime.validPairFilterPolicy(input.after)) deny(400, "invalidMaintenanceDetails");
+          return await pairTools({ ...options, action, before: input.before, after: input.after });
         case "pairAccount":
-          if (!["grant", "revoke"].includes(input.operation) ||
+          if (!["grant", "revoke", "editLabel", "rotate"].includes(input.operation) ||
+              (input.operation === "editLabel" && !validAccountLabel(input.field, input.value)) ||
+              (input.operation === "rotate" && current.review.entryProtocol !== "ikev2") ||
               typeof input.login !== "string" || !loginPattern.test(input.login) ||
               typeof input.revision !== "string" || !revisionPattern.test(input.revision) || input.confirmed !== true)
             deny(400, "invalidMaintenanceDetails");
           delete current.removal;
           return await account({ ...options, operation: input.operation, login: input.login, revision: input.revision,
+            ...(input.operation === "editLabel" && { field: input.field, value: input.value }),
             ...(needsPassword && { password: input.vpnPassword }) });
         case "pairProfile":
-          if (fields.length && (typeof input.login !== "string" || !loginPattern.test(input.login)))
+          if ((input.includeVpnPassword === true && current.review.entryProtocol !== "ikev2") ||
+              (fields.length && (typeof input.login !== "string" || !loginPattern.test(input.login))))
             deny(400, "invalidMaintenanceDetails");
-          return await profile({ ...options, ...(fields.length && { login: input.login }) });
+          return await profile({ ...options, ...(fields.length && { login: input.login }),
+            ...(input.includeVpnPassword === true && { includeVpnPassword: true }) });
         case "pairRemoveReview": {
           delete current.removal;
           const expires = now() + reviewLifetime;
           const removal = await removalReview(options);
           const id = randomBytes(24).toString("base64url");
-          current.removal = { id, expires, review: removal };
+          current.removal = { id, expires, review: removal, reconfigure: input.reconfigure === true };
           return { review: id };
         }
         case "pairBackup":
@@ -791,6 +898,7 @@ export function createWorkbenchPair({
       if (typeof error?.messageKey === "string") throw error;
       if (error?.code === "ssh-pin-mismatch") deny(409, "identityMismatch");
       if (error?.code === "roster-changed") deny(409, "rosterChanged");
+      if (error?.code === "filter-changed") deny(409, "pairFilterChanged");
       if (action === "pairProfile") deny(409, "invalidProfile");
       if (action === "pairBackup" || action === "pairRehearse") deny(409, "pairRecoveryUnavailable");
       deny(409, "maintenanceResultUnknown");
@@ -816,7 +924,7 @@ export function createWorkbenchPair({
         return [...new Set(targets.filter(Boolean))];
       },
     }),
-    handles: (action) => actions.has(action) || allowExitReplacementReview && action === replacementAction ||
+    handles: (action) => actions.has(action) || Boolean(pairDecisionAccess && action === "pairRecoverReconnect") || betaSession && allowMemberReplacement && action === "pairRecoverReview" || allowExitReplacementReview && action === replacementAction ||
       allowMemberReplacement && memberActions.has(action) ||
       Boolean(rebuild && Object.hasOwn(rebuildPayloads, action)),
     requestLimit(token, action) {

@@ -11,7 +11,7 @@ import { gunzipSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import ssh2 from "ssh2";
-import { discoverSshHostKey, executeGateway, openSsh, recipeFiles } from "../scripts/gateway-ssh.mjs";
+import { discoverSshHostKey, executeGateway, openSsh, renewSshPassword, recipeFiles } from "../scripts/gateway-ssh.mjs";
 import { createPilotAdminSignIn } from "../scripts/pilot-admin-sign-in.mjs";
 import { loadPairRecipe } from "../scripts/pair-ssh.mjs";
 import { createPairRuntime } from "../src/lib/pair-deployment.mjs";
@@ -21,7 +21,11 @@ import { createWorkbenchPair } from "../src/lib/workbench-pair.mjs";
 test("the reviewed standalone VLESS DNS recipe preserves the pinned Double VPN archive", async () => {
   const recipe = await recipeFiles("single");
   const { digest, archive } = await loadPairRecipe();
-  assert.equal(digest, "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780");
+  assert.equal(digest, "7adff462e515e1646405707bc303b2ba07cbc824de84ebfe40199b82d98f3247");
+  const legacyDigest = "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780";
+  const legacy = await loadPairRecipe(legacyDigest);
+  assert.equal(legacy.digest, legacyDigest);
+  assert.notDeepEqual(legacy.archive, archive);
   const pairFiles = new Map(JSON.parse(gunzipSync(archive)));
   const standaloneFiles = JSON.parse(gunzipSync(Buffer.from(recipe, "base64")));
   assert.equal(standaloneFiles["single/model_common.py"], pairFiles.get("single/model.py"));
@@ -865,4 +869,98 @@ test("delegated browser admission uses pinned key-only SSH with native challenge
   assert.equal(operations.filter((entry) => entry[1] === "enrollment.accept").length, 1);
   assert(authentication.every(([kind, username]) => ["none", "publickey"].includes(kind) && /^rs[bd][a-f0-9]{20}$/.test(username)));
   assert.equal(held, false);
+});
+
+test("pinned mandatory password renewal recognizes forced OpenSSH, verifies fresh authentication and never repeats the change", async (t) => {
+  const { privateKey, fingerprint } = await fixtureHostKey();
+  const old = randomBytes(16).toString("hex"), replacement = randomBytes(16).toString("hex");
+  let scenario, valid = old, changes = 0, inputs = 0, authAttempts = 0;
+  const peers = new Set();
+  const server = new ssh2.Server({ hostKeys: [privateKey] }, (peer) => {
+    peers.add(peer);
+    peer.on("error", () => {});
+    peer.once("close", () => peers.delete(peer));
+    peer.on("authentication", (auth) => {
+      if (auth.method !== "password") return auth.reject(["password"]);
+      authAttempts++;
+      if (auth.username !== "operator" || auth.password !== valid) return auth.reject();
+      if (scenario === "rfc" && valid === old) return auth.requestChange("Provider change required", (next) => {
+        assert(next === replacement);
+        valid = replacement;
+        changes++;
+        auth.accept();
+      });
+      auth.accept();
+    });
+    peer.on("session", (accept) => {
+      let terminal = false;
+      const session = accept();
+      session.on("pty", (allow, _deny, info) => {
+        assert.equal(info.term, "dumb");
+        // ssh2 1.17 server fixtures omit zero-valued PTY modes when decoding.
+        terminal = true;
+        allow();
+      });
+      session.on("exec", (allow, _deny, { command }) => {
+        const channel = allow();
+        channel.on("error", () => {});
+        if (!terminal) {
+          if (valid === replacement) return complete(channel, "{}");
+          channel.stderr.write("WARNING: Your password has expired.\nPassword change required but no TTY available.\n");
+          return complete(channel, "", 1);
+        }
+        assert.equal(command, "/usr/bin/id -u");
+        if (scenario === "working") return complete(channel, "1001");
+        const line = "WARNING: Your password has expired.\r\n";
+        channel.write(line + (scenario === "unknown" ? "Recovery code:" : "Current password:"));
+        let step = 0;
+        channel.on("data", (chunk) => {
+          inputs++;
+          const value = chunk.toString();
+          assert(value === (step === 0 ? old : replacement) + "\n");
+          if (++step === 1) {
+            channel.write("\r\nNew pass");
+            channel.write("word:");
+          } else if (step === 2) {
+            if (scenario === "interrupted") return peer.end();
+            channel.write("\r\nRetype new UNIX password:");
+          } else {
+            changes++;
+            valid = replacement;
+            peer.end();
+          }
+        });
+      });
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    for (const peer of peers) peer.end();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const node = { address: "127.0.0.1", sshPort: server.address().port, fingerprint, sshUser: "operator", password: old };
+  await assert.rejects(openSsh(node), { message: "ssh-expired" });
+  const attempts = authAttempts;
+  await assert.rejects(renewSshPassword({ ...node, fingerprint: "SHA256:" + "A".repeat(43) }, replacement), { message: "pin" });
+  assert.equal(authAttempts, attempts);
+  for (scenario of ["unknown", "working"]) {
+    await assert.rejects(renewSshPassword(node, replacement), { message: "ssh-renewal-unsupported" });
+    assert.equal(inputs, 0);
+  }
+  scenario = "interrupted";
+  await assert.rejects(renewSshPassword(node, replacement), { message: "ssh-renewal-uncertain" });
+  assert.equal(inputs, 2);
+  assert.equal(changes, 0);
+  scenario = "success";
+  assert.deepEqual(await renewSshPassword(node, replacement), { state: "passwordVerified" });
+  assert.equal(changes, 1);
+  assert.equal(inputs, 5);
+  scenario = "rfc";
+  valid = old;
+  await assert.rejects(openSsh(node), { message: "ssh-expired" });
+  assert.equal(changes, 1);
+  assert.deepEqual(await renewSshPassword(node, replacement), { state: "passwordVerified" });
+  assert.equal(changes, 2);
+  assert.equal(inputs, 5);
 });

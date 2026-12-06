@@ -6,7 +6,7 @@ import {
   reinstallPaths,
   singlePaths,
 } from "../src/lib/gateway-files.mjs";
-import { validSshUser } from "../src/lib/gateway-input.mjs";
+import { validSshRenewal, validSshUser } from "../src/lib/gateway-input.mjs";
 import ssh2 from "ssh2";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
@@ -141,10 +141,10 @@ export async function openSsh(target, socket) {
   client.once("close", () => sudoPasswords.delete(client));
   try {
     await executeJson(client, "/usr/bin/printf '%s\\n' '{}'");
-  } catch {
+  } catch (error) {
     sudoPasswords.delete(client);
     client.destroy();
-    throw new Error("sudo");
+    throw error.message === "ssh-expired" ? error : new Error("sudo");
   }
   return client;
 }
@@ -155,7 +155,7 @@ export function openAdminSsh(target, username, privateKey, signal) {
   return connectPinned(target, { username, privateKey }, undefined, signal);
 }
 
-function connectPinned({ address, sshPort, fingerprint, keyType = "ssh-ed25519" }, authentication, socket, signal) {
+function connectPinned({ address, sshPort, fingerprint, keyType = "ssh-ed25519" }, authentication, socket, signal, renewal) {
   return new Promise((resolveClient, reject) => {
     if (!hostKeyTypes.includes(keyType) || signal?.aborted) {
       reject(new Error("connection"));
@@ -166,6 +166,15 @@ function connectPinned({ address, sshPort, fingerprint, keyType = "ssh-ed25519" 
     let unexpectedFingerprint;
     const cancel = () => client.destroy();
     signal?.addEventListener("abort", cancel, { once: true });
+    client.on("change password", (_serverText, change) => {
+      if (sawHostKey && !unexpectedFingerprint && renewal && !renewal.submitted) {
+        renewal.submitted = true;
+        change(renewal.replacement);
+      } else {
+        reject(new Error("ssh-expired"));
+        client.destroy();
+      }
+    });
     client.once("ready", () => resolveClient(client));
     client.on("error", (cause) => {
       client.destroy();
@@ -202,6 +211,95 @@ function connectPinned({ address, sshPort, fingerprint, keyType = "ssh-ed25519" 
   });
 }
 
+const expiryNotices = new Set([
+  "WARNING: Your password has expired.",
+  "You are required to change your password immediately (administrator enforced).",
+]);
+
+// OpenSSH can enforce an expired password after authentication, before exec.
+// Only its forced dialogue may consume input. The fixed command itself never reads stdin.
+async function forcedChange(client, current, renewal) {
+  return new Promise((resolve, reject) => {
+    let channel, line = "", bytes = 0, forced = false, step = 0, finished = false;
+    const timer = setTimeout(() => finish(), 30_000);
+    const closed = () => finish();
+    function finish() {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      client.removeListener("close", closed);
+      channel?.destroy();
+      if (renewal.submitted) resolve();
+      else reject(new Error("ssh-renewal-unsupported"));
+    }
+    client.once("close", closed);
+    client.exec("/usr/bin/id -u", { pty: { term: "dumb", modes: { ECHO: 0, ECHONL: 0 } } }, (err, stream) => {
+      if (err) return finish();
+      if (finished) return stream.destroy();
+      channel = stream;
+      stream.once("error", closed);
+      stream.once("close", closed);
+      stream.stderr.resume();
+      stream.on("data", (chunk) => {
+        if (finished) return;
+        bytes += chunk.length;
+        if (bytes > 8192) return finish();
+        for (const byte of chunk) {
+          if (byte === 10 || byte === 13) {
+            if (expiryNotices.has(line.trim())) forced = true;
+            line = "";
+            continue;
+          }
+          line += String.fromCharCode(byte);
+          if (!forced || byte !== 58) continue;
+          const prompt = line.trim();
+          let value;
+          if (step === 0 && ["Current password:", "(current) UNIX password:"].includes(prompt)) {
+            value = current;
+            step = 1;
+          } else if (step <= 1 && ["New password:", "Enter new UNIX password:"].includes(prompt)) {
+            value = renewal.replacement;
+            renewal.submitted = true;
+            step = 2;
+          } else if (step === 2 && ["Retype new password:", "Retype new UNIX password:"].includes(prompt)) {
+            value = renewal.replacement;
+            step = 3;
+          } else return finish();
+          line = "";
+          stream.write(value + "\n");
+        }
+      });
+    });
+  });
+}
+
+export async function renewSshPassword(target, replacement) {
+  const username = target.sshUser ?? "root";
+  if (!validSshUser(username) || !validSshRenewal(target.password, replacement))
+    throw new Error("ssh-renewal-unsupported");
+  const renewal = { submitted: false, replacement };
+  let client;
+  try {
+    client = await connectPinned(target, { username, password: target.password }, undefined, undefined, renewal);
+    if (!renewal.submitted) await forcedChange(client, target.password, renewal);
+  } catch (error) {
+    if (!renewal.submitted) throw error;
+  } finally {
+    client?.destroy();
+  }
+  // Even if the mutation disconnected or the reply was lost, only verify on a new pinned transport.
+  let verified;
+  try {
+    verified = await connectPinned(target, { username, password: replacement });
+    await executeJson(verified, "/usr/bin/printf '%s\\n' '{}'");
+    return { state: "passwordVerified" };
+  } catch {
+    throw new Error("ssh-renewal-uncertain");
+  } finally {
+    verified?.destroy();
+  }
+}
+
 export async function executeGateway(client, request, archive) {
   if (archive && (!Buffer.isBuffer(archive) || archive.length > maxArchiveBytes))
     throw new Error("transport");
@@ -236,12 +334,14 @@ export function executeJsonWithLimit(client, command, maxBytes, ...parts) {
     let started = !nonce;
     let channel;
     const startup = nonce ? setTimeout(() => { channel?.destroy(); fail(); }, 12_000) : undefined;
+    let expiryDiagnostic = "";
     function fail() {
       if (settled) return;
       settled = true;
       clearTimeout(startup);
       client.removeListener("close", fail);
-      reject(new Error("transport"));
+      const expired = expiryDiagnostic.split(/[\r\n]+/).some((line) => expiryNotices.has(line.trim()));
+      reject(new Error(expired ? "ssh-expired" : "transport"));
     }
     client.once("close", fail);
     client.exec(command, { pty: false }, (error, stream) => {
@@ -257,8 +357,10 @@ export function executeJsonWithLimit(client, command, maxBytes, ...parts) {
         for (const part of parts) channel.write(part);
         channel.end();
       }
-      if (!nonce) channel.stderr.resume();
-      else channel.stderr.on("data", (chunk) => {
+      channel.stderr.on("data", (chunk) => {
+        if (expiryDiagnostic.length < 2048) expiryDiagnostic += chunk.subarray(0, 2048 - expiryDiagnostic.length).toString("latin1");
+      });
+      if (nonce) channel.stderr.on("data", (chunk) => {
         if (started || answered) return;
         diagnostic += chunk.toString();
         if (diagnostic.includes(prompt)) {

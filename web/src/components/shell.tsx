@@ -5,7 +5,7 @@ import styles from "./site-guide.module.css";
 
 const { shell: copy, connect } = getMessages("site");
 
-export function Header({ navigationOrigin = "" }: { navigationOrigin?: string }) {
+export function Header({ navigationOrigin = "", workspace = "/manage" }: { navigationOrigin?: string; workspace?: string }) {
   return (
     <header className={styles.masthead}>
       <div className={`page-width ${styles.mastheadInner}`}>
@@ -15,9 +15,15 @@ export function Header({ navigationOrigin = "" }: { navigationOrigin?: string })
         </Link>
         <nav className={styles.menu} aria-label={copy.mainNav}>
           <Link href={`${navigationOrigin}/how-it-works`}>{copy.how}</Link>
+          <Link href={workspace}>{copy.webApp}</Link>
           <Link href={`${navigationOrigin}/connect`}>{connect.navLabel}</Link>
-          <Link href={`${navigationOrigin}/journal`}>{copy.journal}</Link>
-          <Link href={`${navigationOrigin}/comics`}>{copy.comics}</Link>
+          <details className={styles.journalNav}>
+            <summary>{copy.journal}</summary>
+            <div>
+              <Link href={`${navigationOrigin}/journal`}>{copy.articles}</Link>
+              <Link href={`${navigationOrigin}/comics`}>{copy.comics}</Link>
+            </div>
+          </details>
           <Link href={`${navigationOrigin}/providers`}>{copy.providers}</Link>
         </nav>
         <Link href={`${navigationOrigin}/start`} className={styles.startLink}>

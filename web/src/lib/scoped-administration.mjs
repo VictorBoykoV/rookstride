@@ -107,3 +107,40 @@ export function cleanAdministrationInventory(result) {
   ) return { state: "unavailable" };
   return { state: "enabled", revision: result.revision, entries: result.entries, truncated: result.truncated };
 }
+
+export const auditOperations = [
+  "invitations.create", "invitations.revoke", "devices.revoke", "grants.update", "users.list", "users.create", "users.update", "users.revoke", "users.profile",
+  "usage.read", "services.review", "services.apply", "filtering.read", "filtering.review", "filtering.apply",
+];
+
+/** @param {unknown} value */
+export function validInvitationName(value) {
+  return typeof value === "string" && value === value.trim() && value.length >= 1 && value.length <= 80 &&
+    !/[\x00-\x1f\x7f]/.test(value);
+}
+
+/** @param {unknown} value */
+export function validInvitationBinding(value) {
+  return record(value) && Object.keys(value).length === 4 && value.state === "enabled" &&
+    typeof value.server === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value.server) &&
+    typeof value.object === "string" && /^vpn-[a-f0-9]{24}$/.test(value.object) &&
+    validAdministrationRevision(value.revision);
+}
+
+/** @typedef {{at: number, actor: string, operation: string, outcome: "allowed" | "denied-or-failed"}} AuditEvent */
+/** @param {unknown} value @returns {value is AuditEvent} */
+function validAuditEvent(value) {
+  return record(value) && Object.keys(value).length === 4 &&
+    validAdministrationRevision(value.at) && value.at <= 253402300799 &&
+    typeof value.actor === "string" && /^(@owner|dev-[0-9a-f]{32}|rs[bd][0-9a-f]{20})$/.test(value.actor) &&
+    typeof value.operation === "string" && auditOperations.includes(value.operation) &&
+    ["allowed", "denied-or-failed"].includes(String(value.outcome));
+}
+
+/** @param {unknown} value @returns {{state:"enabled",events:AuditEvent[],truncated:boolean}|{state:"unavailable"}} */
+export function cleanAdministrationAudit(value) {
+  if (!record(value) || value.state !== "enabled" || Object.keys(value).length !== 3 ||
+      !Array.isArray(value.events) || value.events.length > 40 || !value.events.every(validAuditEvent) ||
+      typeof value.truncated !== "boolean") return { state: "unavailable" };
+  return { state: "enabled", events: value.events, truncated: value.truncated };
+}

@@ -42,8 +42,11 @@ test("Ubuntu recovery binds both host keys and the approved job across a worker 
   assert.equal(receipts.finishUbuntuRecovery(recovery, "waiting"), false);
   assert.equal(receipts.begin(other, owner, "install", [firstAddress]), false);
   const queue = createBetaQueue({ limit: 1, unresolved: receipts.pending });
-  assert.equal(queue.lobbyCommand(owner, "join").state, "admitted");
-  assert.equal(queue.request(owner, "ubuntuResume").state, "granted");
+  assert.equal(queue.request(owner, "inspect").state, "expired");
+  const status = queue.request(owner, "ubuntuResume");
+  assert.equal(status.state, "granted");
+  assert.equal(queue.claim(owner, status.ticket, "ubuntuApply"), undefined);
+  assert.equal(typeof queue.claim(owner, status.ticket, "ubuntuResume"), "function");
   assert.equal(receipts.finishUbuntuRecovery(recovery, "complete"), true);
   assert.equal(receipts.begin(other, owner, "install", [firstAddress]), true);
   for (const value of [firstAddress, recovery.job, recovery.fingerprint, recovery.server.fingerprint])
@@ -458,4 +461,23 @@ test("confirmed login rejections require a fresh browser proof for the same targ
   verifiedAt = ++now;
   assert.equal((await attempt(firstAddress)).status, 422);
   assert.equal(calls, 5);
+});
+
+for (const action of ["renewSshPassword", "administrationInviteApply"]) test(
+  `an interrupted ${action} releases its synchronous target and retains only the result state`, (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "rookstride-renewal-receipt-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, "receipts.sqlite");
+  const owner = "Z".repeat(43);
+  const first = "A".repeat(32), second = "B".repeat(32), third = "C".repeat(32);
+  let receipts = openBetaReceipts(file);
+  assert(receipts.begin(first, owner, action, [firstAddress]));
+  assert.equal(receipts.begin(second, owner, action, [firstAddress]), false);
+  receipts.finish(first, "needsAttention");
+  assert(receipts.begin(second, owner, action, [firstAddress]));
+  receipts.close();
+  receipts = openBetaReceipts(file);
+  t.after(() => receipts.close());
+  assert.deepEqual({ ...receipts.read(second, owner) }, { action: action, state: "needsAttention" });
+  assert(receipts.begin(third, owner, "install", [firstAddress]));
 });
