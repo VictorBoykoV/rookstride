@@ -35,6 +35,7 @@ flowchart LR
 | [Local browser](../web/README.md#start-locally) | The loopback workspace uses the workstation’s SSH connection for operations supported by the local runtime. |
 | [Local operator MCP](../web/README.md#operate-one-real-vps-with-a-local-assistant) | Runs over stdio on the operator’s computer. Uses a private target file and a separate terminal approval for installation, management changes, sensitive downloads and recovery. |
 | [Public MCP](https://rookstride.com/mcp) | Serves read-only examples over Streamable HTTP. [Assistant setup](https://rookstride.com/agents) |
+| Workspace MCP in private testing | An enrolled client signs in on the workspace origin. The owner approves access to a specific VPN and the SSH worker executes eligible operations. Device profiles are delivered to the owner’s browser. [Connection guide and request diagram](CONNECT-AN-ASSISTANT.md#how-a-hosted-request-reaches-your-vps) |
 | Ubuntu gateways | Run the VPN service, own its user list and apply DNS filtering where supported. The browser exports a profile for a compatible device client. |
 
 ## The workspace on Web and Android

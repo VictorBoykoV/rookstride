@@ -1,0 +1,130 @@
+# Connect an AI assistant to Rookstride
+
+MCP (Model Context Protocol) lets an assistant discover tools and call them when
+you ask a question. The MCP server URL tells the assistant where to find
+Rookstride’s tools. You enter your own VPS address later if you choose to
+manage a real VPN.
+
+## Try the public example
+
+**From your agent’s settings.** Add a remote MCP server named
+`rookstride-preview`. Choose **HTTP** (also called **Streamable HTTP**) and
+enter the full URL below. The example accepts requests without sign-in.
+[Setup by assistant](https://rookstride.com/agents)
+
+```text
+https://rookstride.com/mcp
+```
+
+**From Codex CLI on a Mac.** You can also add the connection in Terminal. The
+first command saves it in your Codex settings. The second lists your configured
+connections. [Codex MCP documentation](https://developers.openai.com/codex/mcp/)
+
+```sh
+codex mcp add rookstride-preview --url https://rookstride.com/mcp
+codex mcp list
+```
+
+**Make your first request.** Open a new chat after adding the server. Ask the
+assistant to call a tool so you can verify it reached Rookstride.
+
+> Use Rookstride’s `get_capabilities` tool. Which examples can I try?
+
+The response includes `mode: "fixture"`, `serverContacted: false` and the
+scenarios `fresh`, `existing`, `unreachable` and `changed-key`. Follow up
+with a request about server identity.
+
+> Inspect the changed-key example at 192.0.2.10. Explain why setup stops.
+
+The expected state is `blocked`. The example represents a server that
+presented a different SSH identity. On a real VPS, check the fingerprint with
+your hosting provider before you approve a new identity.
+
+## Manage a real VPN
+
+**On your own Mac or Linux computer.** Select a **local command** or
+**stdio** server in the assistant. Set the Node executable, Rookstride script
+and private SSH target file using the [local operator instructions](../web/README.md#operate-one-real-vps-with-a-local-assistant).
+Your assistant starts the connector on your computer. When you request a
+change, open its generated review in a separate terminal. It identifies the
+servers and action you are approving.
+
+**In an enrolled hosted workspace.** Authenticated remote management is in
+private testing. Open **Overview → Assistant access** for the VPN. For a
+registered OAuth client, use **Copy sign-in URL**. Its path is `/vpn/mcp`
+on your workspace’s domain. The client ID and exact callback URL must match the
+registration for that workspace. Sign in through your assistant to open
+Rookstride’s approval screen in a browser. Review the setup, client and
+requested permissions.
+
+For manual token access, choose **Copy token access URL** instead. The path is
+`/vpn/api`. Create the assistant grant in that workspace and enter its token
+in your client's bearer-token setting. Keep it out of chat and the URL.
+
+![Example Assistant access panel with separate URL fields and copy buttons for browser sign-in and token access](../web/public/brand/assistant-workspace-access.webp)
+
+*Private workspace preview. The addresses shown use a sample domain. Copy the
+address from your own enabled workspace.*
+
+Enter the VPS credentials in the workspace. The worker checks the approved SSH
+identity before authenticating. Keep the SSH password, owner-access file and
+VPN profiles out of the chat.
+
+### What to ask
+
+| Task | Example request | What you should see |
+| --- | --- | --- |
+| Check a local setup | “Use `inspect_gateway` to check my configured server. Tell me whether I can install a VPN.” | The local connector checks the configured VPS over pinned SSH and reports the result. Double VPN uses `inspect_pair` for the two configured servers. |
+| Read an enrolled workspace | “Which protocol is installed on the VPN I approved? Is DNS filtering enabled?” | With suitable read permission, the agent can report the selected protocol and the DNS settings the gateway exposes. |
+| Add a guest | “Create the VPN user I just approved for this setup.” | Review the exact account in the workspace. The agent can apply that approved creation once. |
+| Get a device connected | “Prepare the device profile for the guest I approved. Tell me where to download it.” | Approve the profile separately. The agent receives a download status. Open **Assistant profile downloads** in the workspace and download the file yourself. Import it in the compatible VPN app on the device. |
+| End agent access | “I’m finished. Where can I revoke this assistant’s access?” | In the workspace, choose **Revoke assistant access**. Ending agent access leaves the VPN running. To remove a guest’s VPN access, revoke that guest separately. |
+
+### How a hosted request reaches your VPS
+
+```mermaid
+flowchart TD
+    User["You in the workspace"] -->|Approve a setup and permissions| MCP["Rookstride MCP service"]
+    Agent["Your AI assistant"] -->|HTTPS tool call| MCP
+    MCP -->|Authorized operation| Worker["Workspace SSH worker"]
+    Worker -->|SSH with a verified host key| VPS["Your VPN server"]
+    Worker -->|Status or result| MCP
+    MCP -->|Scoped result| Agent
+    Worker -->|Approved profile download| User
+    Device["Your device's VPN client"] -->|VPN traffic| VPS
+```
+
+The MCP service checks the grant. The worker queues the requested operation
+and runs the gateway’s management commands. The VPS holds the VPN accounts and settings.
+Your device sends its VPN traffic to the gateway once you import a profile
+and connect. In Double VPN, the traffic enters one VPS and leaves through
+the second. [Architecture](WEB-ARCHITECTURE.md)
+
+### Which features carry over?
+
+Installation, guest management, profile delivery and reading DNS settings
+are shared server tasks. In an end-to-end test, a registered MCP client
+installed IKEv2 on a real VPS, created a guest and prepared its profile.
+The signed Android app on an emulator connected with that profile, and a
+separate app saw the VPS’s public IPv4 over HTTPS. Guest revocation restored
+the original roster.
+
+The available tools depend on the connector, server, protocol and permissions.
+Hosted Double VPN replacement and recovery have separate two-server acceptance
+checks. Pair-member protocol additions and engine and helper upgrades still
+require work in the hosted connector. **Connect** and **Split tunneling** on
+Android control traffic on that device.
+
+## If the connection looks wrong
+
+- **The browser opens a page about MCP.** That is the browser view of the
+  public endpoint. Enter the same full URL into the assistant’s MCP settings
+  and try `get_capabilities`.
+- **The assistant only offers two example tools.** You reached the public
+  example. Choose the local operator to manage a VPS today, or use the
+  connection details for a workspace where hosted management is enabled.
+- **The agent can read reports but cannot create a guest.** Open the affected
+  setup and approve that specific guest operation. Refresh the client’s tool list.
+- **Sign-in is rejected, expires or returns to the wrong client.** Check that
+  the client is registered for this exact workspace and callback address.
+  Reconnect and review the new request in the owner workspace.

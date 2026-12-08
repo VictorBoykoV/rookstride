@@ -215,26 +215,29 @@ assert.ok(agentsHtml.includes("mcp-gateway.mjs"));
 assert.ok(agentsHtml.includes("mcp_servers.rookstride-operator"));
 assert.ok(agentsHtml.includes("ROOKSTRIDE_MCP_TARGET_FILE"));
 assert.ok(agentsHtml.includes("Double VPN"));
-assert.ok(
-  agentsHtml.includes(
-    "Compatibility with each installed app still needs its own check.",
-  ),
-);
-pass(
-  "visible agent route, real local connector configuration and honest qualification",
-);
+assert.ok(agentsHtml.includes("get_capabilities") && agentsHtml.includes("inspect_example"));
+assert.ok(agentsHtml.includes("codex mcp add rookstride-preview --url https://rookstride.com/mcp"));
+pass("public example instructions and local operator configuration");
 const startHtml = await request("/start").then((r) => r.text());
 for (const href of ["/downloads", "/manage", "/agents"])
   assert.ok(startHtml.includes(`href="${href}"`));
 assert.ok(startHtml.includes("Planned"));
 const cursorHtml = await request("/agents?client=cursor").then((r) => r.text());
-for (const client of ["claude", "cursor", "gemini"]) {
+for (const client of ["claude", "cursor", "gemini", "antigravity"]) {
   const html = client === "cursor" ? cursorHtml
     : await request(`/agents?client=${client}`).then((r) => r.text());
-  const config = JSON.parse(
-    html.match(/<pre[^>]*><code>([\s\S]+?)<\/code><\/pre>/)[1].replaceAll("&quot;", '"'),
-  );
-  const operator = config.mcpServers["rookstride-operator"];
+  const setup = html.split('id="assistant-setup"')[1];
+  const [practice, local] = setup.split('id="local-operator"');
+  const code = section => section.match(/<pre[^>]*><code>([\s\S]+?)<\/code><\/pre>/)[1].replaceAll("&quot;", '"');
+  const endpoint = "https://rookstride.com/mcp";
+  if (client === "cursor" || client === "antigravity") {
+    const preview = JSON.parse(code(practice));
+    assert.deepEqual(preview.mcpServers["rookstride-preview"], client === "cursor" ? { url: endpoint } : { serverUrl: endpoint });
+  } else {
+    const prefix = client === "claude" ? "claude mcp add --scope local" : "gemini mcp add --scope project";
+    assert.equal(code(practice), `${prefix} --transport http rookstride-preview ${endpoint}`);
+  }
+  const operator = JSON.parse(code(local)).mcpServers["rookstride-operator"];
   assert.ok(operator.command.endsWith("/node"));
   assert.ok(operator.args[0].endsWith("/scripts/mcp-gateway.mjs"));
   assert.deepEqual(operator.env, { ROOKSTRIDE_MCP_TARGET_FILE: "/path/to/private/target.json" });

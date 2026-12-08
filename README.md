@@ -215,6 +215,10 @@ route and use dedicated test servers. [Pair contract and test scope](docs/PAIR-M
 | [Local browser app](web/README.md#start-locally) | Manage your own single server or Double VPN from a loopback workspace. |
 | [Agent setup](https://rookstride.com/agents) | Use read-only examples over public MCP or run the local operator connector for real, approved actions. |
 
+[Connect an AI assistant](docs/CONNECT-AN-ASSISTANT.md) includes the public MCP URL,
+a first request to try, and the owner approval and profile download steps for an
+enrolled workspace.
+
 [Web app architecture](docs/WEB-ARCHITECTURE.md) explains the processes,
 credential handling and the difference between local and hosted support.
 
