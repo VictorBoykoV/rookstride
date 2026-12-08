@@ -4,6 +4,7 @@ const repository = androidRelease.repository;
 const source = repository + "/blob/main";
 const alpha14 = repository + "/blob/v0.4.0-alpha14";
 const alpha7 = repository + "/blob/v0.4.0-alpha7";
+const managedMcpUrl = "https://mcp.rookstride.com/mcp";
 
 type Reference = { title: string; href: string };
 export type DocSection = {
@@ -30,21 +31,21 @@ const pages: DocPage[] = [
   },
   {
     path: "assistant", label: "Connect an AI assistant", title: "Connect your AI assistant to Rookstride",
-    intro: "MCP lets your assistant discover Rookstride tools and call them on your behalf. Start with the public example to check that your client can connect.",
+    intro: "In your assistant, add a remote MCP server using Streamable HTTP. Choose an address below.",
     sections: [{
       id: "manage", title: "Manage your VPN",
       paragraphs: ["For a real server, choose a connection method that can reach a VPS you control."],
       terms: [
         { term: "From your computer", meaning: "In your assistant’s setup instructions, open the local operator section. Give the connector a private target file with your server details and verified SSH fingerprint. Your client starts the connector locally over stdio, so this method has no server URL." },
-        { term: "From an enabled workspace", meaning: "Open your VPN in the web workspace. Under Overview, open Assistant access and choose Copy sign-in URL. Enter that address in your registered client and review the client, setup and permissions in the browser. For manual access, use Copy token access URL and enter the grant in the client’s private bearer-token setting." },
+        { term: "From a hosted workspace", meaning: "Open your VPN in the web workspace. Under Overview, open Assistant access and choose Copy sign-in URL. Enter that address in your registered client and review the client, setup and permissions in the browser. A self-hosted workspace supplies its own sign-in address and client registration. For manual access, use Copy token access URL and enter the grant in the client’s private bearer-token setting." },
       ],
       links: [{ title: "Open the VPN workspace", href: "https://web.rookstride.com/" }, { title: "How MCP requests work", href: "/docs/mcp-architecture" }],
     }, {
       id: "codex-sign-in", title: "Sign in to your workspace with Codex",
-      paragraphs: ["For a workspace with the registered Rookstride Codex client enabled, add these settings to ~/.codex/config.toml. Replace PASTE_THE_SIGN_IN_URL_HERE with the address you copied from Assistant access."],
+      paragraphs: ["For Rookstride’s hosted workspace, add these settings to ~/.codex/config.toml. For a self-hosted workspace, use its sign-in URL, registered client ID and callback settings."],
       example: {
         label: "Codex configuration for workspace sign-in",
-        code: '[mcp_servers.rookstride]\nurl = "PASTE_THE_SIGN_IN_URL_HERE"\n\n[mcp_servers.rookstride.oauth]\nclient_id = "rookstride-codex"\ncallback_port = 44165\ncallback_url = "http://127.0.0.1:44165/callback"',
+        code: `[mcp_servers.rookstride]\nurl = "${managedMcpUrl}"\n\n[mcp_servers.rookstride.oauth]\nclient_id = "rookstride-codex"\ncallback_port = 44165\ncallback_url = "http://127.0.0.1:44165/callback"`,
         after: "Run codex mcp login rookstride in Terminal. When your browser opens, choose the VPN setup you want the assistant to manage and approve the requested access. Return to Codex to list the tools your grant permits.",
       },
       links: [{ title: "Codex configuration reference", href: "https://developers.openai.com/codex/config-reference/" }],
@@ -197,6 +198,11 @@ const pages: DocPage[] = [
 ];
 
 export const docs = {
+  managedMcpUrl,
+  managedConnection: "Manage my own VPS",
+  managedScope: "Sign in to the web workspace and approve access to your VPN.",
+  tryExample: "Try the public example",
+  exampleScope: "Explore read-only tools with sample data. No VPS or sign-in needed.",
   pages,
   title: "Docs",
   contents: "Browse docs",

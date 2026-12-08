@@ -5,6 +5,11 @@ you ask a question. The MCP server URL tells the assistant where to find
 Rookstride’s tools. You enter your own VPS address later if you choose to
 manage a real VPN. [Online connection guide](https://rookstride.com/docs/assistant) · [MCP architecture](https://rookstride.com/docs/mcp-architecture)
 
+| What you want to do | Remote MCP URL (Streamable HTTP) | Access |
+| --- | --- | --- |
+| [Manage my own VPS](#manage-a-real-vpn) | `https://mcp.rookstride.com/mcp` | Sign in and approve access to your VPN setup in the web workspace. |
+| [Try the public example](#try-the-public-example) | `https://rookstride.com/mcp` | Read-only examples with sample data. No VPS or sign-in needed. |
+
 ## Try the public example
 
 **From your agent’s settings.** Add a remote MCP server named
@@ -41,6 +46,25 @@ presented a different SSH identity. On a real VPS, check the fingerprint with
 your hosting provider before you approve a new identity.
 
 ## Manage a real VPN
+
+**Connect Codex to Rookstride’s hosted workspace.** Add the following to
+`~/.codex/config.toml`. The callback returns the sign-in to Codex on your
+computer. [Codex configuration reference](https://developers.openai.com/codex/config-reference/)
+
+```toml
+[mcp_servers.rookstride]
+url = "https://mcp.rookstride.com/mcp"
+
+[mcp_servers.rookstride.oauth]
+client_id = "rookstride-codex"
+callback_port = 44165
+callback_url = "http://127.0.0.1:44165/callback"
+```
+
+Run `codex mcp login rookstride`. In the browser, choose your VPN setup,
+review the client and permissions, then approve access. Return to Codex
+and ask which tools the grant permits. For a self-hosted workspace, use
+the sign-in URL, client ID and callback registered for that installation.
 
 **On your own Mac or Linux computer.** Select a **local command** or
 **stdio** server in the assistant. Set the Node executable, Rookstride script

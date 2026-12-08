@@ -117,6 +117,20 @@ export function DocsReader({ page, initialHost, previewUrl, operator }: {
         </header>
         {isHome ? <Landing /> : (
           <>
+            {isAssistant && (
+              <div className={styles.cards}>
+                <section className={styles.card}>
+                  <strong><a className="text-link" href="#codex-sign-in">{docs.managedConnection}</a></strong>
+                  <code dir="ltr" style={{ overflowWrap: "anywhere" }}>{docs.managedMcpUrl}</code>
+                  <p>{docs.managedScope}</p>
+                </section>
+                <section className={styles.card}>
+                  <strong><a className="text-link" href="#assistant-setup">{docs.tryExample}</a></strong>
+                  <code dir="ltr" style={{ overflowWrap: "anywhere" }}>{previewUrl}</code>
+                  <p>{docs.exampleScope}</p>
+                </section>
+              </div>
+            )}
             <nav className={styles.onPage} aria-label={docs.onThisPage}>
               <strong>{docs.onThisPage}</strong>
               {isAssistant && <a href="#assistant-setup">{docs.assistantSetup}</a>}
