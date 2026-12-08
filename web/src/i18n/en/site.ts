@@ -448,7 +448,7 @@ export const site = {
     ],
     parityTitle: "Which tasks can I do?",
     parity: [
-      { title: "Verified on a real Single VPN", body: "An MCP client installed IKEv2 and tested adding OpenVPN and AmneziaWG 3.1 separately. For all three protocols, the guest credentials matched across the native file and .rookbundle. For IKEv2, both contained the newly rotated password. Removing each extra protocol and its guest preserved IKEv2. The DNS test applied Strong, then Strict, and restored Standard." },
+      { title: "Verified on a real Single VPN", body: "An MCP client installed IKEv2, then added OpenVPN, AmneziaWG 3.1, VLESS TCP/REALITY, VLESS XHTTP/REALITY, Hysteria 2, Outline, Shadowsocks, TrustTunnel and NaïveProxy one at a time. All ten produced matching guest credentials in the native file and .rookbundle. After each removal, the original IKEv2 setup passed its checks. The client also changed and restored DNS filtering." },
       { title: "Double VPN and maintenance", body: "The hosted candidate includes reviewed pair setup, member replacement and backup tools. These workflows have automated coverage. The full two-server journey still needs live qualification. Pair-member extra protocols, runtime upgrades and helper updates remain gaps." },
       { title: "On your device", body: "Turn on the tunnel in your VPN app. In separate emulator tests, the Rookstride Android app connected with IKEv2 and OpenVPN guest profiles. Another app saw the VPS’s public IPv4 address over HTTPS. Disconnecting OpenVPN returned traffic to the ordinary connection. Use Split tunneling on Android to choose which apps use the VPN." },
     ],

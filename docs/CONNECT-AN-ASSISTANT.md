@@ -102,23 +102,24 @@ the second. [Architecture](WEB-ARCHITECTURE.md)
 
 ### Which features carry over?
 
-A registered MCP client installed IKEv2 on a real VPS. Subsequent owner-approved
-tests on that server verified three workflows.
+A registered MCP client and the workspace SSH worker performed these
+owner-approved tasks on a real VPS.
 
-- **Share guest access.** After rotating an IKEv2 guest’s password, the owner
-  downloaded a strongSwan profile (`.sswan`) and a Rookstride connection bundle
-  (`.rookbundle`). Both contained the new VPN password. Revoking the guest
-  restored the original account list.
-- **Add another protocol.** The client tested OpenVPN and AmneziaWG 3.1
-  alongside IKEv2 in separate runs. The OpenVPN guest’s `.ovpn` contained a
-  certificate signed by the VPN’s certificate authority and a matching private
-  key. The AmneziaWG guest’s `.conf` pointed to the approved server and UDP
-  port and included the expected routes and DNS servers. For each protocol,
-  the native file and `.rookbundle` held matching guest credentials. After each
-  run, the client revoked the guest and removed the extra protocol. The original
-  IKEv2 accounts and services passed their checks both times.
-- **Change DNS filtering.** The client applied Strong and then Strict. The
-  browser and MCP both confirmed the return to the original Standard preset.
+- **Install and manage protocols.** The client installed IKEv2, then added
+  OpenVPN, AmneziaWG 3.1, VLESS TCP/REALITY, VLESS XHTTP/REALITY, Hysteria 2,
+  Outline, Shadowsocks, TrustTunnel and NaïveProxy one at a time. After each
+  test it removed the extra protocol and guest and verified the original
+  IKEv2 services and accounts.
+- **Give someone access.** For every protocol tested, the owner downloaded
+  the guest’s native profile and a matching `.rookbundle`. The OpenVPN
+  guest certificate was signed by the CA included in the file, and its private
+  key matched. After an IKEv2 password change, both the strongSwan `.sswan`
+  and the bundle contained the new guest password. The assistant received a
+  delivery confirmation. The owner received the credentials.
+- **Change DNS filtering.** The client applied Strong, then Strict, and
+  restored Standard on IKEv2 and both VLESS setups. On VLESS XHTTP/REALITY
+  it also switched AdGuard Home protection and restored its original setting.
+  The owner’s browser and the assistant verified each change.
 
 The signed Rookstride Android app connected with an IKEv2 guest profile on
 one emulator and imported a fresh OpenVPN `.ovpn` through the file picker on
