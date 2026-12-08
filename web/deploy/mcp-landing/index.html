@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Connect an AI assistant to your VPN – Rookstride</title>
+  <link rel="icon" type="image/svg+xml" href="/rook.svg">
+  <link rel="stylesheet" href="/landing.css">
+  <script defer src="/landing.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="bar">
+      <a class="brand" href="https://rookstride.com/" aria-label="Rookstride home"><img src="/rook.svg" width="36" height="36" alt="">Rookstride</a>
+      <nav aria-label="Main navigation">
+        <a href="https://rookstride.com/how-it-works">How it works</a>
+        <a href="https://web.rookstride.com/">Web app</a>
+        <a href="https://rookstride.com/connect">Connect a device</a>
+        <a href="https://rookstride.com/docs">Docs</a>
+        <details><summary>Journal</summary><div class="journal"><a href="https://rookstride.com/journal">Articles</a><a href="https://rookstride.com/comics">Comics</a></div></details>
+        <a href="https://rookstride.com/providers">For providers</a>
+      </nav>
+      <a class="start" href="https://rookstride.com/start">Get started <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <h1>Connect an AI assistant to your VPN</h1>
+    <p class="lead">Use Rookstride’s MCP server to check your VPN, manage users and change settings from your assistant. You choose the VPN setup and the permissions it gets.</p>
+    <section class="connection" aria-labelledby="address">
+      <h2 id="address">MCP server URL</h2>
+      <p>Add a remote server in your assistant’s MCP settings. Choose <strong>Streamable HTTP</strong> and enter this address.</p>
+      <div class="address">
+        <input id="endpoint" aria-labelledby="address" dir="ltr" readonly value="https://mcp.rookstride.com/mcp" spellcheck="false">
+        <button id="copy" type="button" hidden>Copy URL</button>
+      </div>
+      <span id="feedback" role="status"></span>
+      <p>For Codex, use the registered client settings in the guide. During sign-in, the Rookstride web workspace asks you to approve access.</p>
+      <a class="primary" href="https://rookstride.com/docs/assistant">Open the connection guide <span aria-hidden="true">→</span></a>
+    </section>
+    <div class="more">
+      <section><h2>Try a public example</h2><p>Explore the tools with sample data before connecting your own server.</p><a href="https://rookstride.com/mcp">Open the practice endpoint <span aria-hidden="true">→</span></a></section>
+      <section><h2>Manage assistant access</h2><p>Open your VPN setup, then choose <strong>Overview → Assistant access</strong> to review or revoke access.</p><a href="https://web.rookstride.com/">Open the web workspace <span aria-hidden="true">→</span></a></section>
+    </div>
+  </main>
+</body>
+</html>
