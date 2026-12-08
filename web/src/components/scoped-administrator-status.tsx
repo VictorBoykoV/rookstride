@@ -11,9 +11,13 @@ import {
 } from "@/lib/scoped-administration.mjs";
 import styles from "./server-setup.module.css";
 import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
+import { AssistantAdministration } from "./assistant-administration";
+import { AssistantProfileDelivery } from "./assistant-profile-delivery";
 
 type Props = {
+  assistant?: { invite: string; session: string; label: string };
   protocol: string;
+  practice?: boolean;
   busy: boolean;
   post: (payload: Record<string, unknown>) => Promise<Response>;
   perform: (
@@ -24,7 +28,7 @@ type Props = {
 };
 
 export function ScopedAdministratorStatus({
-  busy, protocol,
+  busy, protocol, practice = false, assistant,
   post,
   perform,
   copy,
@@ -118,10 +122,10 @@ export function ScopedAdministratorStatus({
       try {
         const download = document.createElement("a");
         download.href = url;
-        download.download = "rookstride-administrator.rookadmin";
+        download.download = practice ? "rookstride-administrator.sample.json" : "rookstride-administrator.rookadmin";
         download.click();
       } finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
-      setNotice(copy.saved);
+      setNotice(practice ? copy.sampleSaved : copy.saved);
       await refreshInventory();
     }, () => setNotice(copy.lost));
   }
@@ -177,6 +181,9 @@ export function ScopedAdministratorStatus({
         </button>
       </div>
       <WorkerQueueStatus actions={["administrationStatus", "administrationInventory", "administrationRevokeReview"]} />
+      {assistant && <AssistantProfileDelivery invite={assistant.invite} session={assistant.session} mode="single" kind="administrator" />}
+      {assistant && status?.state === "enabled" && !review && !inviting && !editing && <AssistantAdministration
+        {...assistant} disabled={busy} action="inventory" />}
       <p role="status" className={styles.notice}>
         {status && copy.states[status.state]}
       </p>
@@ -235,9 +242,10 @@ export function ScopedAdministratorStatus({
               {(["viewer", "user_manager", "infrastructure"] as const).map((role) => <option key={role} value={role}>{copy.roles[role]}</option>)}
             </select></label></>}
           {inviteReview && <p>{copy.roleDetails[inviteReview.role]}</p>}
-          <p>{copy.scope}</p><p>{copy.inviteHint}</p>
+          {assistant && inviteReview && <AssistantAdministration {...assistant} disabled={busy} action="issue" review={inviteReview.token} />}
+          <p>{copy.scope}</p><p>{practice ? copy.sampleInviteHint : copy.inviteHint}</p>
           <div className="button-row">
-            <button type="submit" className="button secondary" disabled={busy}>{inviteReview ? copy.issueInvite : copy.reviewInvite}</button>
+            <button type="submit" className="button secondary" disabled={busy}>{inviteReview ? (practice ? copy.sampleIssue : copy.issueInvite) : copy.reviewInvite}</button>
             <button type="button" className="button quiet" disabled={busy} onClick={() => {
               setInviting(false); setInviteReview(null);
             }}>{copy.back}</button>
@@ -307,6 +315,7 @@ export function ScopedAdministratorStatus({
           <p><strong>{review.entry.name}</strong> · {copy.roles[review.entry.role]}</p>
           {review.role && <p>{copy.newRole} <strong>{copy.roles[review.role]}</strong></p>}
           <p>{review.role ? copy.roleImpact : review.entry.kind === "device" ? copy.deviceImpact : copy.invitationImpact}</p>
+          {assistant && <AssistantAdministration {...assistant} disabled={busy} action={review.role ? "role" : "revoke"} review={review.token} />}
           <div className="button-row">
             <button type="button" className="button secondary" disabled={busy} onClick={applyReview}>
               {review.role ? copy.confirmRole : review.entry.kind === "device" ? copy.confirmDevice : copy.confirmInvitation}

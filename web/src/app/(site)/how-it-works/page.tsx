@@ -129,7 +129,7 @@ export default function HowItWorks() {
           <section>
             <h2>{copy.assistants.title}</h2>
             <p>{copy.assistants.body}</p>
-            <Link className="text-link" href="/agents">
+            <Link className="text-link" href="/docs/assistant">
               {copy.agentGuide}
             </Link>
           </section>

@@ -180,7 +180,7 @@ export function createBetaQueue({ limit = 5, maxSsh = 12, now = Date.now, record
     return view(turn, lobbyOrder());
   }
 
-  function request(owner, action, token, management) {
+  function request(owner, action, token, management, claimant) {
     advance();
     const phase = operationPhase(action);
     const turn = lobby.get(owner);
@@ -191,7 +191,7 @@ export function createBetaQueue({ limit = 5, maxSsh = 12, now = Date.now, record
     if (!phase || (!authenticated && !recovery && !turn?.hadTurn)) return view();
     const current = operations.get(owner);
     const session = tokenHash(token);
-    if (current) return current.session === session && current.action === action
+    if (current) return current.session === session && current.action === action && current.claimant === claimant
       ? view(current, workOrder()) : view({ state: "busy" });
     if (!authenticated && !recovery && turn.state !== "admitted") {
       if (turn.expirySubmissionUsed || !["expired", "waiting", "offered"].includes(turn.state) ||
@@ -202,7 +202,7 @@ export function createBetaQueue({ limit = 5, maxSsh = 12, now = Date.now, record
     const managementPriority = authenticated && !alwaysSetup.has(action);
     const job = {
       ticket: ticketId(), order: ++position, state: "waiting", created: time, lastSeen: time,
-      session, action, phase, weight: sshWeight(action),
+      session, claimant, action, phase, weight: sshWeight(action),
       management: managementPriority,
       kind: managementPriority ? "management" : action.startsWith("pair") ? "double" : "single",
     };
@@ -212,10 +212,10 @@ export function createBetaQueue({ limit = 5, maxSsh = 12, now = Date.now, record
     return view(job, workOrder());
   }
 
-  function ticketCommand(owner, id, command) {
+  function ticketCommand(owner, id, command, claimant) {
     advance();
     const job = operations.get(owner);
-    if (!job || !idPattern.test(id ?? "") || job.ticket !== id) return view();
+    if (!job || !idPattern.test(id ?? "") || job.ticket !== id || job.claimant !== claimant) return view();
     if (command === "cancel" && job.state !== "running") {
       operations.delete(owner);
       report("submittedWait", job.created, "cancelled", job.kind);
@@ -226,11 +226,11 @@ export function createBetaQueue({ limit = 5, maxSsh = 12, now = Date.now, record
     return view(job, workOrder());
   }
 
-  function claim(owner, id, action, token) {
+  function claim(owner, id, action, token, claimant) {
     advance();
     const job = operations.get(owner);
     if (!job || job.state !== "granted" || job.ticket !== id || job.action !== action ||
-        job.session !== tokenHash(token)) return;
+        job.session !== tokenHash(token) || job.claimant !== claimant) return;
     job.state = "running";
     const started = now();
     report("submittedWait", job.created, job.immediate ? "immediate" : "completed", job.kind);

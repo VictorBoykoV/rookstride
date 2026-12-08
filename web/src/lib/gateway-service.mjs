@@ -807,6 +807,57 @@ export function createGatewayService(
     }
   }
   const api = {
+    assistantMaintenanceHost(token) {
+      const record = lookup(token);
+      if (!betaSession || !ubuntuReinstall || !record?.connection || record.connection.sshUser) return;
+      return { identity: record.assistantHost ??= Symbol(), server: record.connection, state: record.state };
+    },
+    assistantMaintenancePlan(token, kind, review) {
+      if (!betaSession || typeof review !== "string") return;
+      if (kind === "pair") return pair?.assistantRemovalPlan?.(token, review);
+      const record = lookup(token);
+      const plan = kind === "ubuntu" ? record?.ubuntuPlan : kind === "remove" ? record?.removalPlan : undefined;
+      if (!plan || record.busy || !record.connection || record.state !== plan.state || plan.review !== review ||
+          Date.now() >= plan.expires) return;
+      if (kind === "ubuntu" && (!ubuntuReinstall || record.connection.sshUser || !record.ubuntuPassword)) return;
+      const summary = kind === "ubuntu" ? { ubuntu: plan.recovery.ubuntu, diskBytes: plan.diskBytes, boot: plan.boot } :
+        { method: record.method ?? "ikev2", ...(record.installedMethods && { remainingProtocols: record.installedMethods.length - 1 }),
+          ...(plan.replacementMethod && { nextMethod: plan.replacementMethod }) };
+      return { identity: plan.assistantIdentity ??= Symbol(), summary };
+    },
+    assistantAdministrationPlan(token, review) {
+      const record = lookup(token);
+      const plan = record?.administrationReview;
+      if (!scopedAdministration || !record || record.state !== "protocolInstalled" || !plan ||
+          plan.method !== record.method || plan.review !== review || Date.now() >= plan.expires) return;
+      return { kind: plan.kind === "issue" ? "issue" : plan.role ? "changeRole" : "revoke",
+        subject: plan.kind === "issue" ? "invitation" : plan.kind, ...(plan.role && { role: plan.role }), expires: plan.expires };
+    },
+    assistantSetupPlan(token, review) {
+      if (!betaSession || typeof review !== "string") return;
+      const record = lookup(token);
+      if (!record) return pair?.assistantSetupPlan?.(token, review);
+      if (!["ready", "removed"].includes(record.state) || record.busy || !record.connection || Date.now() >= record.setupReviewUntil) return;
+      const plan = record.protocolPlan?.review === review ? record.protocolPlan : record.ikeReview;
+      if (plan?.review !== review || plan.additional || plan.expires <= Date.now()) return;
+      return { mode: "single", method: plan.method ?? "ikev2", login: plan.login,
+        port: plan.port ?? 500, expires: Math.min(plan.expires, record.setupReviewUntil) };
+    },
+    assistantPairIdentity(token) {
+      return pair?.assistantPairIdentity?.(token);
+    },
+    assistantPairReplacement(token, review) {
+      return pair?.assistantPairReplacement?.(token, review);
+    },
+    assistantPairProtocols(token) {
+      return pair?.assistantPairProtocols?.(token);
+    },
+    assistantPairProfileSource(token) {
+      return pair?.assistantPairProfileSource?.(token);
+    },
+    assistantPairRebuild(token, operation) {
+      return pair?.assistantPairRebuild?.(token, operation);
+    },
     requestLimit(token, action) {
       return pair?.requestLimit(token, action) ?? 2048;
     },
@@ -1066,6 +1117,7 @@ export function createGatewayService(
           const review = randomBytes(24).toString("base64url");
           record.ubuntuPlan = {
             review,
+            diskBytes: result.diskBytes, boot: result.boot,
             token: result.token,
             recovery,
             state: record.state,
@@ -1247,7 +1299,8 @@ export function createGatewayService(
         const additional = input.additional === true;
         if (!exact(input, additional ? ["action", "method", "login", "additional"] : ["action", "method", "login"]) || !validLogin(input.login))
           deny(400, "invalidInstallDetails");
-        if (record.busy || record.state !== (additional ? "protocolInstalled" : "removed") ||
+        if (record.busy || (additional ? record.state !== "protocolInstalled" :
+            record.state !== "removed" && !(betaSession && record.state === "ready")) ||
             (additional && (!betaSession || record.installedMethods?.includes("ikev2"))))
           deny(409, "verifiedSessionRequired");
         if (betaSession && !additional && Date.now() >= record.setupReviewUntil)
@@ -1280,10 +1333,14 @@ export function createGatewayService(
         // A retried approval can only observe this session's original attempt.
         const plan = record.ikeReview;
         const additional = betaSession && record.state === "protocolInstalled" && plan?.additional === true;
+        // A queued agent request presents one exact review. An invalidated
+        // review must fail its receipt even when another protocol is installed.
+        if (expectedMethod !== undefined && Object.hasOwn(input, "review") &&
+            (!plan || plan.review !== input.review)) deny(409, "protocolReviewRequired");
         if (!additional && !["ready", "removed"].includes(record.state)) return status(record);
         if (betaSession && !additional && Date.now() >= record.setupReviewUntil) deny(409, "setupReviewExpired");
         if (record.busy) deny(409, "operationBusy");
-        if (record.state === "removed" || additional) {
+        if (record.state === "removed" || additional || betaSession && record.state === "ready" && Object.hasOwn(input, "review")) {
           if (!plan || plan.review !== input.review || plan.login !== input.login || Date.now() >= plan.expires)
             deny(409, "protocolReviewRequired");
         } else if (Object.hasOwn(input, "review")) deny(409, "protocolReviewRequired");
@@ -1626,46 +1683,39 @@ export function createGatewayService(
         expire(record, idleMs);
         if (action === "removeReview") delete record.removalPlan;
         const expires = Date.now() + 5 * 60_000;
+        let result;
         try {
-          const result = await record.worker.request(
+          result = await record.worker.request(
             { action: action === "removeReview" && record.state === "protocolInstalled"
               ? "protocolRemoveReview" : action,
               ...(action === "removeReview" && record.state === "protocolInstalled" && record.installedMethods &&
                 { method: record.method }) },
           );
-          if (
-            action === "removeReview" &&
-            /^[a-f0-9]{64}$/.test(result.token ?? "")
-          ) {
-            const review = randomBytes(24).toString("base64url");
-            record.removalPlan = {
-              review,
-              token: result.token,
-              expires,
-              state: record.state,
-              replacementMethod: input.replacementMethod,
-            };
-            return { review };
-          }
-          if (action === "ubuntuCheck" && result.eligible === false)
-            return { eligible: false };
-          if (
-            action === "ubuntuCheck" &&
-            result.eligible === true &&
-            Number.isSafeInteger(result.diskBytes) &&
-            result.diskBytes >= 6 * 1024 ** 3 &&
-            ["EFI", "BIOS"].includes(result.boot)
-          )
-            return {
-              eligible: true,
-              diskBytes: result.diskBytes,
-              boot: result.boot,
-            };
         } catch {
-          // Keep remote file paths, disk identifiers and diagnostics out of the response.
+          deny(502, "maintenanceResultUnknown");
         } finally {
           record.busy = false;
         }
+        if (action === "removeReview" && record.state === "installed" && exact(result, ["state", "reason"]) &&
+            result.state === "conflict" && result.reason === "separate-removal-ownership")
+          deny(409, "ikeRemovalOwnershipConflict");
+        if (action === "removeReview" && exact(result, ["token"]) &&
+            typeof result.token === "string" && /^[a-f0-9]{64}$/.test(result.token)) {
+          const review = randomBytes(24).toString("base64url");
+          record.removalPlan = {
+            review,
+            token: result.token,
+            expires,
+            state: record.state,
+            replacementMethod: input.replacementMethod,
+          };
+          return { review };
+        }
+        if (action === "ubuntuCheck" && result?.eligible === false)
+          return { eligible: false };
+        if (action === "ubuntuCheck" && result?.eligible === true && Number.isSafeInteger(result.diskBytes) &&
+            result.diskBytes >= 6 * 1024 ** 3 && ["EFI", "BIOS"].includes(result.boot))
+          return { eligible: true, diskBytes: result.diskBytes, boot: result.boot };
         deny(502, "maintenanceResultUnknown");
       }
       if (betaSession && ["ikeSessionList", "ikeHistory", "ikeDisconnect"].includes(input?.action)) {

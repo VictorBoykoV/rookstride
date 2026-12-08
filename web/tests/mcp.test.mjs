@@ -7,6 +7,9 @@ import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerWorkspaceGuides } from "../src/lib/workspace-mcp-guides.mjs";
+import { connectionGuide } from "../src/i18n/en/connect.ts";
 import { createGatewayService } from "../src/lib/gateway-service.mjs";
 import {
   createOperatorMcp,
@@ -24,6 +27,31 @@ import {
 } from "../src/lib/pair-operator-mcp.mjs";
 import { decryptPairRecovery } from "../src/lib/pair-recovery.mjs";
 import { pairRebuildConfirmation } from "../src/lib/pair-rebuild.mjs";
+
+test("MCP guide resources match the ten-method web catalog and each published device guide", async (t) => {
+  const server = new McpServer({ name: "test-guides", version: "1" });
+  registerWorkspaceGuides(server);
+  const client = new Client({ name: "guide-reader", version: "1" });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  await server.connect(remote);
+  await client.connect(local);
+  t.after(() => Promise.all([client.close(), server.close()]));
+  const { resources } = await client.listResources();
+  assert.equal(resources.length, connectionGuide.devices.length + 2);
+  const read = async (name) => JSON.parse((await client.readResource({ uri: "rookstride://guides/" + name })).contents[0].text);
+  const workspace = await read("workspace");
+  assert.match(workspace.openOwnerAccess, /Save owner access/);
+  assert.match(workspace.release, /github\.com\/VictorBoykoV\/rookstride\/releases\/tag\//);
+  const protocols = await read("protocols");
+  assert.equal(protocols.length, 10);
+  assert.deepEqual(new Set(protocols.map((row) => row.method)), new Set(["ikev2", ...Object.keys(singleProtocolCatalog)]));
+  assert.ok(protocols.every((row) => row.summary && row.details && row.transport && row.extension));
+  for (const device of connectionGuide.devices) {
+    const guide = await read("connect-" + device.id);
+    assert.deepEqual(guide.methods, device.methods);
+    assert.equal(guide.guide, "https://rookstride.com/connect?device=" + device.id);
+  }
+});
 
 const pairAuthorities = operatorPairTargets.parse({
   entry: {

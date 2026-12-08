@@ -3,6 +3,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useLanguage, useMessages } from "@/i18n/client";
 import { Icon } from "./icons";
 import styles from "./route-guide.module.css";
+import studio from "./workspace-studio.module.css";
+import { WorkspaceIcon } from "./workspace-icons";
 
 export type RouteMode = "single" | "two";
 
@@ -44,43 +46,45 @@ function RouteLines({ compact }: { compact: boolean }) {
   );
 }
 
+function DiagramNode({ x, y, name, label }: {
+  x: number; y: number; name: Parameters<typeof WorkspaceIcon>[0]["name"]; label: string;
+}) {
+  return <span className={studio.node} style={{ left: x + "%", top: y + "%" }}>
+    <WorkspaceIcon name={name} />{label}
+  </span>;
+}
+
 export function CompactNetworkScene({ mode }: { mode: RouteMode }) {
-  const { diagram } = useMessages("route");
-  const two = mode === "two";
-  return (
-    <span className={`${styles.map} ${styles.setupMap}`} dir="ltr" aria-hidden="true" data-mode={mode}>
-      <RouteLines compact={false} />
-      <i className={styles.lastArrow} />
-      <span className={styles.node} data-slot="device" data-row="lower"><Icon name="phone" />{diagram.device}</span>
-      <span className={`${styles.setupServers} ${two ? styles.pairNodes : ""}`}>
-        <i className={styles.firstArrow} />
-        {two ? (
-          <>
-            <span className={styles.node} data-slot="entry"><Icon name="server" />{diagram.entry}</span>
-            <i className={styles.bridgeArrow} />
-            <span className={styles.node} data-slot="exit"><Icon name="server" />{diagram.exit}</span>
-          </>
-        ) : <span className={styles.node} data-slot="single"><Icon name="server" />{diagram.server}</span>}
-      </span>
-      <span className={styles.node} data-slot="filter" data-row="lower"><Icon name="stop" />{diagram.provider}</span>
-      <span className={styles.node} data-slot="internet" data-row="lower"><Icon name="globe" />{diagram.internet}</span>
-    </span>
-  );
+  const { studio: { diagram } } = useMessages("manage");
+  return <span className={studio.diagram} dir="ltr" aria-hidden="true">
+    <svg className={studio.lines} viewBox="0 0 100 100" preserveAspectRatio="none">
+      <path d="M13 77V29Q13 25 17 25H83Q87 25 87 29V77" />
+      <path d="M13 77H50" stroke="#737780" strokeWidth="1.7" />
+      <path d="M50 77H87" stroke="#737780" strokeWidth="1.7" strokeDasharray="2 2" />
+    </svg>
+    {mode === "two" ? <>
+      <DiagramNode x={32} y={25} name="Server" label={diagram.entry} />
+      <span className={studio.arrow}>→</span>
+      <DiagramNode x={69} y={25} name="Server" label={diagram.exit} />
+    </> : <DiagramNode x={50} y={25} name="Server" label={diagram.vps} />}
+    <DiagramNode x={13} y={77} name="Smartphone" label={diagram.device} />
+    <DiagramNode x={50} y={77} name="Ban" label={diagram.direct} />
+    <DiagramNode x={87} y={77} name="Globe" label={diagram.internet} />
+  </span>;
 }
 
 export function CompactManagementScene() {
   const { hosted: { manageDiagram: copy } } = useMessages("manage");
-  return (
-    <span className={`${styles.map} ${styles.setupMap} ${styles.managementMap}`} aria-hidden="true">
-      <svg className={styles.wideLines} viewBox="0 0 100 100" preserveAspectRatio="none" focusable="false">
-        <path className={styles.vpn} data-leg="vpn" d="M50 25V75 M16.667 75V54Q16.667 50 19.667 50H80.333Q83.333 50 83.333 54V75" />
-      </svg>
-      <span className={`${styles.node} ${styles.managementRoot}`}><Icon name="server" />{copy.vpn}</span>
-      <span className={styles.node} data-row="lower"><Icon name="shield" />{copy.protocols}</span>
-      <span className={styles.node} data-row="lower"><Icon name="guests" />{copy.users}</span>
-      <span className={styles.node} data-row="lower"><Icon name="download" />{copy.profiles}</span>
-    </span>
-  );
+  return <span className={studio.diagram} dir="ltr" aria-hidden="true">
+    <svg className={studio.lines} viewBox="0 0 100 100" preserveAspectRatio="none">
+      <path d="M50 26V52 M15 77V57Q15 52 19 52H81Q85 52 85 57V77" />
+      <path d="M50 52V77" />
+    </svg>
+    <DiagramNode x={50} y={25} name="Server" label={copy.vpn} />
+    <DiagramNode x={15} y={77} name="Shield" label={copy.protocols} />
+    <DiagramNode x={50} y={77} name="Users" label={copy.users} />
+    <DiagramNode x={85} y={77} name="Download" label={copy.profiles} />
+  </span>;
 }
 
 export function NetworkScene({ mode }: { mode: RouteMode }) {

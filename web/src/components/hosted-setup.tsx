@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { openHostedBrowser, queueCommand, savedReceipt, savedWorkspace, type OperationReceipt, type QueueState } from "@/lib/hosted-admission-client";
+import { createPracticeGateway, createPracticePair, practicePairServers } from "@/lib/practice-gateway";
+import { readServerRecord } from "@/lib/gateway-input.mjs";
 import type { RenewedPassword } from "./ssh-password-renewal";
 import { updateSavedSshPassword, mergeOwnerWorkspace, ownerSetupLimit, type OwnerSetup } from "@/lib/browser-record-file";
 import { bundleLimit, bundleProfileKey, type BundleProfile } from "@/lib/connection-bundle";
@@ -19,6 +21,10 @@ import type { DetectedPair } from "./server-connection-fields";
 import { ServerSetup } from "./server-setup";
 import { QueueDetails, SavedOperationStatus } from "./worker-queue";
 import styles from "./server-setup.module.css";
+import studioStyles from "./workspace-studio.module.css";
+import { WorkspaceIcon } from "./workspace-icons";
+import { AssistantSignInHint } from "./assistant-sign-in";
+import { WorkspaceAccessOptions } from "./workspace-access-options";
 
 function SetupRoute({ pair = false }: { pair?: boolean }) {
   const { hosted: copy } = useMessages("manage");
@@ -52,7 +58,7 @@ function WorkspaceReadiness({ state }: { state: QueueState }) {
   const { available, limit, running, reconciling } = state;
   const ready = available !== undefined && available > 0;
   const used = available === undefined ? running : limit - available;
-  const summary = ready ? copy.readyDetail : available === 0 ? copy.wait : undefined;
+  const summary = available === 0 ? copy.wait : undefined;
   const capacity = available === undefined
     ? formatMessage(queue.capacity, { running: String(running), limit: String(limit) })
     : formatMessage(queue.freeCapacity, { available: String(available), limit: String(limit) });
@@ -95,11 +101,21 @@ function admissionFrom(invite: string, response: Response) {
 }
 
 export function HostedSetup({ beta = false, practice = false, connectGuide }: { beta?: boolean; practice?: boolean; connectGuide?: string }) {
-  const { hosted: copy, queue: queueCopy, delegatedAdministrator, ownerWorkspace, practice: sample, pair } = useMessages("manage");
+  const { hosted: copy, studio, queue: queueCopy, delegatedAdministrator, ownerWorkspace, practice: sample, pair } = useMessages("manage");
   const [admission, setAdmission] = useState<ReturnType<typeof admissionFrom> | null>(() => practice
-    ? { ...admissionFrom("", new Response()), pair: true, flexibleTargets: true, allPairMethods: true }
+    ? { ...admissionFrom("", new Response()), pair: true, flexibleTargets: true, allPairMethods: true, ubuntuReinstall: true }
     : null);
   const [setup, setSetup] = useState<SetupView | null>(null);
+  const [navigationLocked, setNavigationLocked] = useState(false);
+  const leaveSession = useRef<((next: () => void) => void) | undefined>(undefined);
+  const registerNavigation = useCallback((locked: boolean, leave?: (next: () => void) => void) => {
+    leaveSession.current = leave;
+    setNavigationLocked(locked);
+  }, []);
+  const [initialRecovery, setInitialRecovery] = useState(false);
+  const [exampleOpened, setExampleOpened] = useState(false);
+  const [sampleSingle] = useState(() => practice ? createPracticeGateway(Date.now, true) : undefined);
+  const [samplePair] = useState(() => practice ? createPracticePair() : undefined);
   const [managing, setManaging] = useState(false);
   const [detectedPair, setDetectedPair] = useState<DetectedPair>();
   const [savedSetups, setSavedSetups] = useState<OwnerSetup[]>([]);
@@ -241,6 +257,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
   }
 
   function choose(value: SetupView) {
+    setInitialRecovery(false);
     setOpeningSetup(undefined);
     setManaging(value === "manage");
     setSetup(value);
@@ -259,6 +276,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
   }, []);
 
   const returnTo = useCallback((next: "library" | "manage" | null, renew: boolean) => {
+    setInitialRecovery(false);
     setResume(undefined);
     setDetectedPair(undefined);
     detectedPassword.current = "";
@@ -273,7 +291,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
   const backFromForm = useCallback(() => {
     returnTo(returnToServer ? "manage" : managing || fixedSetup ? "library" : null, false);
   }, [fixedSetup, managing, returnTo, returnToServer]);
-  const closeSetup = useCallback(() => returnTo(beta || managing ? "library" : null, true), [beta, managing, returnTo]);
+  const closeSetup = useCallback(() => returnTo(showWorkspaceChoices || managing ? "library" : null, true), [showWorkspaceChoices, managing, returnTo]);
   const renewAfterRecovery = useCallback(() => {
     setResume(undefined);
     setReceipt(savedReceipt());
@@ -310,6 +328,15 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
     setOpeningSetup(record);
     setManaging(true);
     setSetup(record.exit ? "pair" : "manage");
+  }
+
+  function openExample(double: boolean) {
+    if (!samplePair) return;
+    const entry = readServerRecord(double ? samplePair.servers.entry : practicePairServers.entry);
+    const exit = double ? readServerRecord(samplePair.servers.exit) : null;
+    if (!entry || (double && !exit)) return;
+    openSetup({ label: double ? studio.exampleDouble : studio.exampleSingle, entry: { server: entry },
+      ...(exit && { exit: { server: exit } }) });
   }
 
   function clearSetupChecks(records: OwnerSetup[]) {
@@ -405,9 +432,49 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
       onRemove={(record) => setBundle((previous) => previous.filter((item) => item !== record))} />
   );
 
+  const lockNavigation = navigationLocked || checkingLibrary || busy;
+  function navigate(action: () => void) {
+    if (lockNavigation) return;
+    if (leaveSession.current) leaveSession.current(action);
+    else action();
+  }
+
+  function manualAccess(double: boolean) {
+    if (lockNavigation || (managing && (double ? setup === "pair" : setup === "manage"))) return;
+    returnTo("manage", false);
+    if (double) setSetup("pair");
+  }
+
+  const manualOpening = managing && !openingSetup && !detectedPair && !initialRecovery && !resume;
+  const accessOptions = (manual: boolean) => <WorkspaceAccessOptions
+    method={manual ? "manual" : "file"} double={setup === "pair"} disabled={lockNavigation}
+    onFile={() => { if (manual && !lockNavigation) returnTo("library", false); }} onManual={manualAccess} />;
+
+  const navigation = showWorkspaceChoices && inWorkspace && admission ? {
+    practice, landing: !setup,
+    key: [setup, openingSetup?.entry.server.address, initialRecovery].join("/"),
+    top: <div className={studioStyles.railBlock}><h2>{studio.workspace}</h2>
+      <button type="button" disabled={lockNavigation} aria-current={!setup ? "page" : undefined}
+        onClick={() => navigate(() => returnTo(null, false))}><WorkspaceIcon name="LayoutGrid" />{studio.choices}</button>
+      <button type="button" disabled={lockNavigation} aria-current={setup === "library" ? "page" : undefined}
+        onClick={() => navigate(() => returnTo("library", false))}><WorkspaceIcon name="FolderOpen" />{studio.open}</button>
+      {navigationLocked && <p>{studio.leaveHelp}</p>}
+    </div>,
+    library: <div className={studioStyles.railBlock}><h3>{savedSetups.length ? studio.inTab : studio.library}</h3>
+      {savedSetups.length ? savedSetups.map((record) => <button key={record.entry.server.address} type="button"
+        disabled={lockNavigation} aria-current={openingSetup === record ? "page" : undefined}
+        onClick={() => navigate(() => { returnTo("library", false); openSetup(record); })}>
+        <WorkspaceIcon name={record.exit ? "Route" : "Server"} /><span>{record.label}
+          <small>{record.exit ? copy.double : copy.single}</small></span></button>)
+        : exampleOpened && practice ? [false, true].map(double => <button key={String(double)} type="button"
+            disabled={lockNavigation} onClick={() => navigate(() => openExample(double))}>
+            <WorkspaceIcon name={double ? "Route" : "Server"} />{double ? studio.exampleDouble : studio.exampleSingle}</button>) : <p>{studio.empty}</p>}
+    </div>,
+  } : undefined;
+
   return (
-    <GatewayFrame personal={false} hosted>
-      {practice && <p id="practice" className={styles.draftWarning}>{sample.practiceBoundary}</p>}
+    <GatewayFrame personal={false} hosted navigation={navigation}>
+      {!practice && <AssistantSignInHint />}
       {setup && savedNotice && <p className={styles.draftWarning} role="status">{savedNotice}</p>}
       {setup && setup !== "library" && setup !== "delegated" && sharingDraft && (
         <details className={styles.sharingDraft}>
@@ -461,25 +528,26 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
             <h2 ref={setupTitle} tabIndex={-1} className={showWorkspaceChoices ? styles.betaChoiceHeading : undefined}>
               {showWorkspaceChoices ? copy.chooseBeta : copy.choose}
             </h2>
-            {beta && lobby?.state === "admitted" && (
-              <WorkspaceReadiness state={lobby} />
-            )}
+            {showWorkspaceChoices && <p className={studioStyles.lead}>{studio.intro}</p>}
             {receipt && <SavedOperationStatus receipt={receipt} />}
-            <div className={`${styles.setupChoices} ${showWorkspaceChoices ? styles.betaChoices : ""}`}>
+            <div className={`${styles.setupChoices} ${showWorkspaceChoices ? `${styles.betaChoices} ${studioStyles.choices}` : ""}`}>
               <button type="button" className={styles.setupCard} disabled={checkingLibrary} onClick={() => choose("single")}>
-                <strong>{copy.single}</strong>
+                {showWorkspaceChoices && <span className={studioStyles.choiceIcon}><WorkspaceIcon name="Server" /></span>}
+                <strong>{showWorkspaceChoices ? studio.single : copy.single}</strong>
                 <span>{copy.singleDetail}</span>
                 {showWorkspaceChoices ? <CompactNetworkScene mode="single" /> : <SetupRoute />}
               </button>
               {canPair && (
                 <button type="button" className={styles.setupCard} disabled={checkingLibrary} onClick={() => choose("pair")}>
-                  <strong>{copy.double}</strong>
+                  {showWorkspaceChoices && <span className={studioStyles.choiceIcon}><WorkspaceIcon name="Route" /></span>}
+                <strong>{showWorkspaceChoices ? studio.double : copy.double}</strong>
                   <span>{copy.doubleDetail}</span>
                   {showWorkspaceChoices ? <CompactNetworkScene mode="two" /> : <SetupRoute pair />}
                 </button>
               )}
               {showWorkspaceChoices && (
                 <button type="button" className={styles.setupCard} onClick={() => choose("library")}>
+                  <span className={studioStyles.choiceIcon}><WorkspaceIcon name="FolderOpen" /></span>
                   <strong>{copy.manageExisting}</strong>
                   <span>{copy.manageDetail}</span>
                   <CompactManagementScene />
@@ -492,23 +560,35 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
                 </button>
               )}
             </div>
+            {beta && admission.ubuntuReinstall && <button className={studioStyles.back} type="button"
+              onClick={() => { choose("manage"); setInitialRecovery(true); }}>
+              <WorkspaceIcon name="RotateCcw" />{studio.recovery}</button>}
+            {beta && lobby?.state === "admitted" && <WorkspaceReadiness state={lobby} />}
           </section>
         ) : setup === "library" ? (
           <section className={`${styles.workspace} ${styles.pairWorkspace}`}>
-            <button type="button" className={`button secondary ${styles.setupBack}`} disabled={checkingLibrary}
-              onClick={() => returnTo(null, false)}>
-              <Icon name="back" />{copy.backToSetup}
-            </button>
-            <h2 ref={setupTitle} tabIndex={-1} className={styles.betaChoiceHeading}>{ownerWorkspace.title}</h2>
+            <button type="button" className={studioStyles.back} disabled={checkingLibrary}
+              onClick={() => returnTo(null, false)}><Icon name="back" />{studio.choices}</button>
+            <div ref={(node) => { setupTitle.current = node?.querySelector("h2") ?? null; }}>
+              {accessOptions(false)}
+            </div>
             {pendingProtocolChanges.map((record) => <button className="button secondary" type="button" key={record.entry.server.address}
               disabled={checkingLibrary} onClick={() => startProtocolSetup(record)}>
               {formatMessage(pair.reconfigure.resume, { label: record.label })}
             </button>)}
-            {practice && <button type="button" className="button primary" onClick={() => choose("manage")}>
-              {sample.openExisting}
-            </button>}
+            {practice && <section className={studioStyles.filePanel}>
+              <h3>{exampleOpened ? studio.exampleSelect : studio.file}</h3>
+              {exampleOpened ? <div className="button-row" role="group" aria-label={studio.exampleSelect}>
+                {[false, true].map(double => <button key={String(double)} className="button secondary" type="button"
+                  onClick={() => openExample(double)}><WorkspaceIcon name={double ? "Route" : "Server"} />
+                  {double ? studio.exampleDouble : studio.exampleSingle}</button>)}
+              </div> : <>
+                <p>{studio.exampleHelp}</p>
+                <button type="button" className="button primary" onClick={() => setExampleOpened(true)}>{studio.exampleFile}</button>
+              </>}
+            </section>}
             {beta && <OwnerWorkspace setups={savedSetups} checks={setupChecks} onLoad={importSetups}
-              onConnect={() => choose("manage")} onOpen={openSetup} onChecking={setCheckingLibrary}
+              onOpen={openSetup} onChecking={setCheckingLibrary}
               onCheck={(address, status) => setSetupChecks((previous) => ({ ...previous, [address]: status }))}
               onRename={(setup, label) => setSavedSetups((items) => items.map((item) =>
                 item.entry.server.address === setup.entry.server.address && item.entry.server.fingerprint === setup.entry.server.fingerprint
@@ -521,8 +601,11 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
         ) : (canChooseSetup ? setup === "pair" : admission.pair) ? (
           <PairInspection
             key={fixedSetup ? "new-protocols" : "pair"}
+            accessOptions={manualOpening && showWorkspaceChoices ? accessOptions(true) : undefined}
+            onNavigationLockChange={registerNavigation}
+            practicePair={samplePair}
             fixedSetup={fixedSetup}
-            onProtocolHandoff={beta && !practice ? protocolHandoff : undefined}
+            onProtocolHandoff={showWorkspaceChoices ? protocolHandoff : undefined}
             onProtocolInstalled={protocolInstalled}
             practice={practice}
             connectGuide={connectGuide}
@@ -549,6 +632,10 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
           />
         ) : (
           <ServerSetup
+            practiceGateway={sampleSingle}
+            initialRecovery={initialRecovery}
+            accessOptions={manualOpening && showWorkspaceChoices ? accessOptions(true) : undefined}
+            onNavigationLockChange={registerNavigation}
             practice={practice}
             connectGuide={connectGuide}
             invite={admission.invite}
@@ -597,6 +684,7 @@ export function HostedSetup({ beta = false, practice = false, connectGuide }: { 
           </p>
         </section>
       )}
+      {practice && <p className={studioStyles.demoNote}>{sample.practiceBoundary}</p>}
     </GatewayFrame>
   );
 }

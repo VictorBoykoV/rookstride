@@ -27,6 +27,9 @@ export const scopedAdministratorStatus = {
     infrastructure: "Manage eligible services and filtering, and manage the VPN accounts this administrator creates.",
   },
   inviteHint: "Share the .rookadmin file privately. The recipient can enroll one device in the Android app within one hour.",
+  sampleInviteHint: "The example file shows the selected role. It cannot enroll a device or grant access.",
+  sampleIssue: "Download sample invitation",
+  sampleSaved: "Sample invitation downloaded. It works only as an example.",
   saved: "The one-use administrator invitation was downloaded.",
   lost: "Check the list of unused invitations. Cancel any invitation that was created without a usable download before issuing another.",
   audit: "View administrator activity",
@@ -74,6 +77,18 @@ export const scopedAdministratorStatus = {
 };
 
 export const delegatedAdministratorSignIn = {
+  assistantTitle: "Assistant access",
+  assistantHint: "For up to five minutes, an assistant can read your role, visible VPN accounts, and the traffic and installation details your role allows.",
+  assistantChoice: "Optional account to revoke",
+  assistantRead: "Read only",
+  assistantConfirm: "I approve revoking the selected account once.",
+  assistantRestart: "This can restart the VPN service and interrupt other connections.",
+  assistantStart: "Grant assistant access",
+  assistantEnd: "Revoke assistant access",
+  assistantCopy: "Copy assistant token",
+  copied: "Assistant token copied.",
+  assistantExpired: "Assistant access expired.",
+  assistantRevoked: "Assistant access revoked.",
   title: "Sign in as a VPN administrator",
   entry: "Open administrator access",
   detail: "Use an administrator invitation from the VPN owner or your saved recovery file.",

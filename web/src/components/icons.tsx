@@ -4,6 +4,8 @@ export function Icon({
   ...props
 }: SVGProps<SVGSVGElement> & { name: string }) {
   const paths: Record<string, React.ReactNode> = {
+    info: <><circle cx="12" cy="12" r="10" /><path d="M12 16v-4m0-4h.01" /></>,
+    x: <path d="m18 6-12 12M6 6l12 12" />,
     filter: <path d="M3 4h18l-7 8v8l-4-2v-6L3 4Z" />,
     building: (
       <>

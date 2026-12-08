@@ -3,7 +3,7 @@
 Rookstride has a public website, a browser VPN workspace and a local operator
 connector. The workspace is open to everyone. You verify your browser and sign
 in to Ubuntu servers you control. Your VPN client connects to those servers to
-carry its traffic. [Public VPN workspace](https://web.rookstride.com/) · [How Rookstride works](https://rookstride.com/how-it-works)
+carry its traffic. [Online architecture guide](https://rookstride.com/docs/web-architecture) · [Public VPN workspace](https://web.rookstride.com/) · [How Rookstride works](https://rookstride.com/how-it-works)
 
 The hosted workspace has its own deployment and release evidence. This
 repository provides the released Android source and the public source for
@@ -35,7 +35,7 @@ flowchart LR
 | [Local browser](../web/README.md#start-locally) | The loopback workspace uses the workstation’s SSH connection for operations supported by the local runtime. |
 | [Local operator MCP](../web/README.md#operate-one-real-vps-with-a-local-assistant) | Runs over stdio on the operator’s computer. Uses a private target file and a separate terminal approval for installation, management changes, sensitive downloads and recovery. |
 | [Public MCP](https://rookstride.com/mcp) | Serves read-only examples over Streamable HTTP. [Assistant setup](https://rookstride.com/agents) |
-| Workspace MCP in private testing | An enrolled client signs in on the workspace origin. The owner approves access to a specific VPN and the SSH worker executes eligible operations. Device profiles are delivered to the owner’s browser. [Connection guide and request diagram](CONNECT-AN-ASSISTANT.md#how-a-hosted-request-reaches-your-vps) |
+| Workspace MCP | In an enabled workspace, a registered client uses the sign-in URL supplied by the workspace and returns to its registered callback. The owner approves access to a specific VPN and the SSH worker executes eligible operations. Device profiles are delivered to the owner’s browser. [Connection guide and request diagram](CONNECT-AN-ASSISTANT.md#how-a-hosted-request-reaches-your-vps) |
 | Ubuntu gateways | Run the VPN service, own its user list and apply DNS filtering where supported. The browser exports a profile for a compatible device client. |
 
 ## The workspace on Web and Android

@@ -39,8 +39,9 @@ PAIR_RELEASE = Path("/opt/rookstride-pair")
 PAIR_RECIPE_FOLDERS = ("server", "twohop", "gateway", "single")
 MAX_PAIR_RECIPE_BYTES = 8 * 1024 * 1024
 MAX_PAIR_SNAPSHOT_BYTES = 1572864 + 4096
-PAIR_RECIPE_DIGEST = "7adff462e515e1646405707bc303b2ba07cbc824de84ebfe40199b82d98f3247"
-PAIR_RECIPE_DIGESTS = (PAIR_RECIPE_DIGEST, "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780")
+PAIR_RECIPE_DIGEST = "2391c81f8f6bd9d7e1a97fa728d23d1238a956e612e46931baef748999f9bfe7"
+PAIR_RECIPE_DIGESTS = (PAIR_RECIPE_DIGEST, "7adff462e515e1646405707bc303b2ba07cbc824de84ebfe40199b82d98f3247",
+                       "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780")
 PAIR_UBUNTU_FIELDS = {"pair", "role", "operation"}
 PAIR_ENTRY_PORTS = {
     "awg": 51820, "ikev2": 500, "openvpn": 1194, "xray": 443, "xhttp": 443,
@@ -244,6 +245,25 @@ def stage_files(tree, files):
         dest.chmod(0o700 if name.endswith(".sh") else 0o600)
 
 
+def containerd_loopback(port, processes):
+    pids = re.findall(r'\("containerd",pid=([1-9][0-9]*),', processes)
+    if len(pids) != 1:
+        return False
+    try:
+        low, high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+        if not 1024 <= low <= int(port) <= high <= 65535:
+            return False
+        pid = run(["/usr/bin/systemctl", "show", "--value", "--property=MainPID", "containerd.service"]).strip()
+        if pid != pids[0]:
+            return False
+        executable = Path("/usr/bin/containerd")
+        info = executable.lstat()
+        return (stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+                and executable.samefile(Path("/proc") / pid / "exe"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def reserved_socket_or_application(rows, ssh_port, private_dns=(), native_listeners=None):
     # ss -H -lntup gives protocol, state, queues, local, peer, process names.
     found_ssh = False
@@ -273,6 +293,10 @@ def reserved_socket_or_application(rows, ssh_port, private_dns=(), native_listen
             owned_listener = native_listeners.get((proto, port), set())
             local_proxy = host in {"127.0.0.1", "::1"} and owners <= proxy_owners
             if not ike_port and (owners <= owned_listener or local_proxy):
+                continue
+            if (not ike_port and proto == "tcp" and host in {"127.0.0.1", "::1"}
+                    and owners == {"containerd"} and {"docker-proxy"} in native_listeners.values()
+                    and containerd_loopback(port, columns[6])):
                 continue
         if port == "53" and host in {"127.0.0.53", "127.0.0.54"} and owners <= {"systemd-resolve", "systemd-resolved"}:
             continue
@@ -380,6 +404,71 @@ def only_ssh_ban(rows, ssh_port):
     }
 
 
+def only_iptables_ssh_ban(ipv4, ipv6, rules, ssh_port):
+    # nft represents xtables matches as opaque names. Verify their exact
+    # arguments in iptables-save and reject rules visible in only one view.
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", ssh_port) or int(ssh_port) > 65535 or ssh_port in ("53", "3000"):
+        return False
+    def saved_lines(text):
+        return [re.sub(r" \[\d+:\d+\]$", "", line) for line in text.splitlines()
+                if line and not line.startswith("#")]
+
+    if saved_lines(ipv6) or saved_lines(ipv4) != [
+        "*filter", ":INPUT ACCEPT", ":FORWARD ACCEPT", ":OUTPUT ACCEPT",
+        f"-A INPUT -p tcp -m multiport --dports {ssh_port} -m set --match-set f2b-sshd src "
+        "-j REJECT --reject-with icmp-port-unreachable", "COMMIT",
+    ]:
+        return False
+    if len(rules) != 3:
+        return False
+    records = {}
+    for row in rules:
+        if not isinstance(row, dict) or len(row) != 1:
+            return False
+        kind, item = next(iter(row.items()))
+        if not isinstance(item, dict) or kind in records:
+            return False
+        records[kind] = {k: v for k, v in item.items() if k != "handle"}
+    expr = records.get("rule", {}).get("expr")
+    if not isinstance(expr, list) or len(expr) != 5 or not isinstance(expr[3], dict) or set(expr[3]) != {"counter"}:
+        return False
+    counter = expr[3]["counter"]
+    if not isinstance(counter, dict) or set(counter) != {"packets", "bytes"} or any(
+        type(value) is not int or value < 0 for value in counter.values()
+    ):
+        return False
+    table = {"family": "ip", "table": "filter"}
+    return records == {
+        "table": {"family": "ip", "name": "filter"},
+        "chain": {**table, "name": "INPUT", "type": "filter", "hook": "input", "prio": 0, "policy": "accept"},
+        "rule": {**table, "chain": "INPUT", "expr": [
+            {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "protocol"}}, "right": "tcp"}},
+            {"xt": {"type": "match", "name": "multiport"}},
+            {"xt": {"type": "match", "name": "set"}},
+            {"counter": counter},
+            {"xt": {"type": "target", "name": "REJECT"}},
+        ]},
+    }
+
+
+def provider_ssh_ipset():
+    for name in ("iptables-save", "ip6tables-save"):
+        executable = shutil.which(name, path=SAFE_ENV["PATH"])
+        if not executable or Path(executable).resolve().name != "xtables-nft-multi":
+            return False
+    for path in (Path("/proc/net/ip_tables_names"), Path("/proc/net/ip6_tables_names")):
+        if path.exists() and path.read_text().strip():
+            return False
+    executable = shutil.which("ipset", path=SAFE_ENV["PATH"])
+    if not executable or run([executable, "list", "-name"]).splitlines() != ["f2b-sshd"]:
+        return False
+    metadata = run([executable, "list", "f2b-sshd", "-terse"]).splitlines()
+    return ("Name: f2b-sshd" in metadata and "Type: hash:ip" in metadata and "References: 1" in metadata
+            and any(re.fullmatch(r"Header: family inet hashsize [1-9]\d* maxelem [1-9]\d* "
+                                 r"timeout \d+ bucketsize [1-9]\d* initval 0x[0-9a-fA-F]+", line)
+                    for line in metadata))
+
+
 def docker_firewall_signature(ipv4, ipv6, nft):
     # Compare all rules, including nft rules iptables-save may omit. Ignore
     # volatile counter values and handle numbering. Preserve rule order.
@@ -443,8 +532,6 @@ def guarded_fresh(pools=POOL_NETWORKS, *, allow_ssh_ban=False, allow_reinstall_r
         executable = shutil.which(name, path=SAFE_ENV["PATH"])
         output = run([executable]) if executable else ""
         iptables.append(output)
-        if not docker and re.search(r"^(?:-A |:[\w-]+ (?:-|DROP|REJECT) )", output, re.M):
-            return False
     nft = shutil.which("nft", path=SAFE_ENV["PATH"])
     rules = [row for row in json.loads(run([nft, "-j", "list", "ruleset"]))["nftables"]
              if set(row) != {"metainfo"}] if nft else []
@@ -457,6 +544,9 @@ def guarded_fresh(pools=POOL_NETWORKS, *, allow_ssh_ban=False, allow_reinstall_r
         docker_rules = [row for row in rules if row not in ban]
         if (docker_firewall_signature(*iptables, docker_rules) != STOCK_DOCKER_FIREWALL_SHA256
                 or not idle_docker_image()):
+            return False
+    elif any(re.search(r"^(?:-A |:[\w-]+ (?:-|DROP|REJECT) )", output, re.M) for output in iptables):
+        if not (allow_ssh_ban and only_iptables_ssh_ban(*iptables, rules, ssh[3]) and provider_ssh_ipset()):
             return False
     elif rules and not (allow_ssh_ban and only_ssh_ban(rules, ssh[3])):
         return False
@@ -541,7 +631,14 @@ def inspect(address):
                 return result("occupied", "Check the interrupted VPN setup before continuing.")
             if os.path.lexists(OWNER / "verified.json"):
                 verified_instance(address)
-                return result("installed", "The gateway created here is installed and its services are active.")
+                installed = result("installed", "The gateway created here is installed and its services are active.")
+                try:
+                    if not verified_native_siblings(address):
+                        installed.update(method="ikev2", installedMethods=["ikev2"])
+                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                    # The IKEv2 owner can reconnect. Other protocol state could not be fully verified.
+                    pass
+                return installed
             if removed_pair_available(address):
                 return result("removed", "The reviewed Double VPN was removed. Review a Single VPN protocol.")
             if os.path.lexists(OWNER / "protocol.removed.json"):
@@ -1666,6 +1763,8 @@ def manage_lifecycle(req):
         verified_instance(req["address"], require_active=False)
         if any(os.path.lexists(path) for path in ("/etc/rookstride-pair",
                                                  "/var/lib/rookstride/jobs", "/etc/single-vps-vpn/public-certificate.json")):
+            if req["action"] == "removeReview":
+                return {"state": "conflict", "reason": "separate-removal-ownership"}
             raise Conflict("This gateway needs a separate ownership review before removal.")
         siblings = verified_native_siblings(req["address"])
         resolver_config = Path("/etc/unbound/unbound.conf.d")

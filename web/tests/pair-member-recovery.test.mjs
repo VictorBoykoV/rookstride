@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { openBetaReceipts } from "../scripts/beta-receipts.mjs";
 import { createPairRuntime } from "../src/lib/pair-deployment.mjs";
 import { createWorkbenchPair } from "../src/lib/workbench-pair.mjs";
+import { createPilotAssistant } from "../src/lib/pilot-assistant.mjs";
 
 const node = (octet, key) => ({ address: "192.0.2." + octet, sshPort: 22, fingerprint: "SHA256:" + key.repeat(43), password: "fixture-only" });
 const old = node(1, "A"), surviving = node(2, "B"), incoming = node(3, "C");
@@ -110,6 +111,7 @@ test("hosted status resumes the original decision and restricts the session to t
     deny(status, key) { throw Object.assign(new Error(key), { status }); }, betaSession: true,
     recoveryReview: f.runtime.reviewPairMemberRecovery, replaceMember: f.runtime.replacePairMember, allowMemberReplacement: true });
   const { session, recovery } = await api.post({ action: "pairRecoverReview", ...f.request });
+  assert.equal(api.assistantPairIdentity(session), undefined);
   assert.equal(recovery.pair.login, "kept-owner");
   assert.equal(JSON.stringify(recovery).includes("fixture-only"), false);
   assert.deepEqual(api.operationTargets(session, "pairReplacementApply").sort(), [incoming.address, surviving.address].sort());
@@ -119,14 +121,54 @@ test("hosted status resumes the original decision and restricts the session to t
   await api.post({ action: "pairReplacementApply", review, confirmed: true }, session);
   await api.operation("pairReplacementApply", session);
   assert.equal((await api.post({ action: "pairStatus" }, session)).recovery.state, "clientCheck");
+  assert.equal(api.assistantPairIdentity(session), undefined);
   await assert.rejects(api.post({ action: "pairClose" }, session), { status: 409 });
   await api.post({ action: "pairReplacementFinish", review, operation: "accept", confirmed: true }, session);
   await api.operation("pairReplacementFinish", session);
   const completed = await api.post({ action: "pairStatus" }, session);
   assert.equal(completed.state, "installed");
+  assert.equal(typeof api.assistantPairIdentity(session), "symbol");
   assert.equal(completed.servers.exit.address, incoming.address);
   assert.equal(completed.servers.entry.fingerprint, surviving.fingerprint);
   await api.post({ action: "pairClose" }, session);
+});
+
+for (const role of ["entry", "exit"]) test("assistant follows one lost-" + role + " recovery after the owner verifies the surviving and new servers", async () => {
+  const f = fixture(role);
+  const api = createWorkbenchPair({ canReserve: () => true, validateNode: () => true,
+    deny(status, key) { throw Object.assign(new Error(key), { status }); }, betaSession: true,
+    allowMemberReplacement: true, recoveryReview: f.runtime.reviewPairMemberRecovery, replaceMember: f.runtime.replacePairMember });
+  const { session, recovery } = await api.post({ action: "pairRecoverReview", ...f.request });
+  const origin = new URL("https://owner.example.test");
+  const assistant = createPilotAssistant(origin);
+  const consent = step => assistant.authorize(new Request(origin, { method: "POST",
+    headers: { host: origin.host, authorization: "Bearer " + session, "content-type": "application/json",
+      "x-rookstride-assistant-access": "create", "x-rookstride-assistant-mode": "pair" },
+    body: JSON.stringify({ operation: "pairReplacement", review: recovery.review, role, step,
+      ...(step === "accept" && { trafficChecked: true }) }),
+  }), api);
+  async function run(token, name) {
+    const res = await assistant.handle(new Request(origin, { method: "POST",
+      headers: { host: origin.host, authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }),
+    }));
+    assert.equal(res.status, 200);
+    const result = (await res.json()).result;
+    assert.ok(!result.isError, JSON.stringify(result));
+    assert.doesNotMatch(result.content[0].text, /192\.0\.2|fixture|fingerprint|SHA256/);
+    return JSON.parse(result.content[0].text);
+  }
+  const { token } = await (await consent("prepare")).json();
+  await run(token, "apply_browser_approved_pair_prepare");
+  await api.operation("pairReplacementApply", session);
+  assert.equal((await run(token, "vpn_pair_replacement_status")).state, "clientCheck");
+  assert.equal((await consent("rollback")).status, 409);
+  const { token: finish } = await (await consent("accept")).json();
+  await run(finish, "apply_browser_approved_pair_accept");
+  await api.operation("pairReplacementFinish", session);
+  assert.equal((await run(finish, "vpn_pair_replacement_status")).state, "accepted");
+  await api.post({ action: "pairClose" }, session);
+  assert.equal(assistant.isActiveGrant(finish), false);
 });
 
 

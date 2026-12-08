@@ -90,6 +90,8 @@ export const gatewayMessages = {
     "The saved Ubuntu job does not match the hosted server. Reopen the workspace to check its current state.",
   removalReviewRequired:
     "Review the VPN removal again. The previous review may have expired or changed.",
+  ikeRemovalOwnershipConflict:
+    "This server has separately managed VPN components. Check its Double VPN, Android management or certificate setup before removing IKEv2.",
   pairSetupReviewExpired:
     "Review the Double VPN setup again. The previous approval expired or changed.",
   setupReviewExpired: "This setup review expired. Check the server again before installing.",

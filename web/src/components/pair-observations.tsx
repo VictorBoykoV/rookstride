@@ -4,9 +4,11 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useMessages } from "@/i18n/client";
 import { formatMessage } from "@/i18n/format";
 import { gatewayMessage } from "@/lib/gateway-messages";
-import { DnsPresetGuide } from "./guided-workspace";
+import { DnsActivity, DnsPresetChoices } from "./guided-workspace";
 import { WorkerQueueStatus } from "./worker-queue";
 import styles from "./server-setup.module.css";
+import studio from "./workspace-access.module.css";
+import { WorkspaceAction } from "./workspace-action";
 
 type Preset = "standard" | "strong" | "strict";
 type Policy = { level: Preset; enabled: boolean };
@@ -20,7 +22,7 @@ export function PairObservations({ area, busy, post, run }: {
   post: (body: { action: string }, signal: AbortSignal) => Promise<Response>;
   run: (work: (signal: AbortSignal) => Promise<void>, fallback: string) => void;
 }) {
-  const { serverTools: text, gateway } = useMessages("manage");
+  const { serverTools: text, workspace, gateway } = useMessages("manage");
   const [filter, setFilter] = useState<Filter>();
   const [draft, setDraft] = useState<Policy>();
   const [traffic, setTraffic] = useState<Traffic>();
@@ -60,23 +62,21 @@ export function PairObservations({ area, busy, post, run }: {
 
   return <section className={styles.ownerWorkspace}>
     <h3>{area === "dns" ? text.pairExitFilter : text.pairEntryTraffic}</h3>
-    {area === "dns" && <p>{text.pairFilterScope}</p>}
+    {area === "dns" && <>
+      <p>{workspace.dnsIntro}</p>
+      <p>{text.pairFilterScope}</p>
+    </>}
     {filter && <>
       {filter.policy && draft ? <form onSubmit={(event) => { event.preventDefault(); if (changed) read(true); }}>
         <fieldset disabled={busy}>
-          <label>{text.choose}<select value={draft.level} onChange={(event) => setDraft({ ...draft, level: event.target.value as Preset })}>
-            {Object.entries(text.presets).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select></label>
+          <DnsPresetChoices level={draft.level} onChange={level => setDraft({ ...draft, level })} />
           <label className={styles.ownerConfirm}><input type="checkbox" checked={draft.enabled}
             onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /> {text.enableFiltering}</label>
           <button className="button primary" type="submit" disabled={!changed}>{text.applyExitPolicy}</button>
         </fieldset>
       </form> : <p role="status">{text.pairCustom}</p>}
-      {typeof filter.queries === "number" && typeof filter.blocked === "number" && <dl className={styles.plan}>
-        <dt>{text.queries}</dt><dd>{filter.queries.toLocaleString()}</dd>
-        <dt>{text.blocked}</dt><dd>{filter.blocked.toLocaleString()}</dd>
-      </dl>}
-      <DnsPresetGuide />
+      {typeof filter.queries === "number" && typeof filter.blocked === "number" &&
+        <DnsActivity queries={filter.queries} blocked={filter.blocked} />}
     </>}
     {traffic && (traffic.available ? <>
       <p>{text.pairTrafficScope[traffic.scope]}</p>
@@ -94,7 +94,7 @@ export function PairObservations({ area, busy, post, run }: {
 }
 
 export function PairRuntimeInfo({ busy, post, run }: Omit<Parameters<typeof PairObservations>[0], "area">) {
-  const { serverTools: text, gateway } = useMessages("manage");
+  const { serverTools: text, studio: labels, gateway } = useMessages("manage");
   const [readings, setReadings] = useState<{ role: "entry" | "exit"; hashes: string[] }[]>();
   const [notice, setNotice] = useState("");
   function check() {
@@ -108,7 +108,7 @@ export function PairRuntimeInfo({ busy, post, run }: Omit<Parameters<typeof Pair
       else setNotice(gatewayMessage(gateway, data?.messageKey, text.pairReadFailed));
     }, text.pairReadFailed);
   }
-  return <details className={styles.ownerWorkspace}><summary>{text.runtimes}</summary>
+  return <details className={studio.disclosure}><summary><WorkspaceAction icon="ScanLine" title={labels.inspectBoth} hint={labels.inspectHint} /></summary>
     <p>{text.runtimeHint}</p>
     <button type="button" className="button secondary" disabled={busy} onClick={check}>{text.readRuntimes}</button>
     {readings && <dl>{readings.map(({ role, hashes }) => <div key={role}>

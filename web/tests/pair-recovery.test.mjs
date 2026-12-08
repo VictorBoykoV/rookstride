@@ -302,3 +302,72 @@ test("an Android recovery file binds the non-default entry as well as the exit",
     await assert.rejects(encryptPairRecovery(changed, password, mixed), /does not match/);
   }
 });
+
+test("the owner exports and checks an encrypted recovery file through the protected MCP connector and normal pair adapter", async () => {
+  const { createPilotAssistant } = await import("../src/lib/pilot-assistant.mjs");
+  const { createWorkbenchPair } = await import("../src/lib/workbench-pair.mjs");
+  const { handleGateway } = await import("../src/lib/gateway-http.mjs");
+  const origin = new URL("https://owner.example.test");
+  const endpoint = new URL("/vpn/api", origin);
+  let captures = 0, rehearsals = 0;
+  const pair = createWorkbenchPair({
+    canReserve: () => true, validateNode: () => true,
+    deny: (status, key) => { throw Object.assign(new Error(key), { status, messageKey: key }); },
+    adopt: async () => ({ ...review, login: "first.user" }),
+    capture: async () => { captures++; return archiveFixture(); },
+    rehearse: async ({ archive }) => { assert.deepEqual(archive, archiveFixture()); rehearsals++; },
+  });
+  const node = (role) => ({ address: review[role].address, sshPort: 22, password: "fixture-only",
+    fingerprint: "SHA256:" + (role === "entry" ? "a" : "b").repeat(43) });
+  const { session } = await pair.post({ action: "pairAdopt", entry: node("entry"), exit: node("exit") });
+  const assistant = createPilotAssistant(origin);
+  function owner(action, body, headers = {}, key = session) {
+    return assistant.authorize(new Request(endpoint, { method: "POST", headers: {
+      host: origin.host, authorization: "Bearer " + key, "x-rookstride-assistant-mode": "pair",
+      "x-rookstride-assistant-access": action, ...(body instanceof Uint8Array && { "x-rookstride-recovery": "1" }),
+      ...(body && { "content-type": body instanceof Uint8Array ? "application/octet-stream" : "application/json" }), ...headers,
+    }, ...(body && { body: body instanceof Uint8Array ? body : JSON.stringify(body) }) }), pair);
+  }
+  async function call(token, name) {
+    const response = await assistant.handle(new Request(endpoint, { method: "POST", headers: {
+      host: origin.host, authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream",
+    }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }) }));
+    assert.equal(response.status, 200);
+    const envelope = await response.json();
+    return JSON.parse(envelope.result.content[0].text);
+  }
+  const consent = await owner("create", { operation: "deliverBackup", passphrase: password });
+  assert.equal(consent.status, 200);
+  const { token } = await consent.json();
+  const created = await call(token, "prepare_approved_pair_backup");
+  assert.deepEqual(created, { state: "ready", destination: "owner_workspace" });
+  assert.deepEqual(await call(token, "prepare_approved_pair_backup"), created);
+  assert.equal(captures, 1);
+  const { delivery } = await (await owner("backup-status")).json();
+  const headers = { "x-rookstride-assistant-delivery": delivery };
+  assert.equal((await owner("backup-download", undefined, headers, "x".repeat(43))).status, 409);
+  const downloaded = await owner("backup-download", undefined, headers);
+  assert.equal(downloaded.headers.get("content-type"), "application/octet-stream");
+  const encrypted = Buffer.from(await downloaded.arrayBuffer());
+  assert.deepEqual(await decryptPairRecovery(encrypted, password, review), archiveFixture());
+  assert.equal((await owner("backup-download", undefined, headers)).status, 409);
+  for (const [passphrase, expected] of [["incorrect input for test", "failed"], [password, "checked"]]) {
+    const staged = await owner("review-backup", encrypted);
+    assert.equal(staged.status, 200);
+    const { choice } = await staged.json();
+    const approved = await owner("create", { operation: "checkBackup", passphrase, choice });
+    assert.equal(approved.status, 200);
+    const { token } = await approved.json();
+    assert.deepEqual(await call(token, "check_approved_pair_backup"), { state: expected });
+    assert.deepEqual(await call(token, "check_approved_pair_backup"), { state: expected });
+  }
+  assert.equal(rehearsals, 1);
+  assert.equal((await owner("review-backup", Buffer.alloc(100))).status, 400);
+  assert.equal((await owner("review-backup", Buffer.alloc(maxPairRecoveryBytes + 1))).status, 400);
+  const regular = await handleGateway(new Request(endpoint, { method: "POST", headers: {
+    authorization: "Bearer " + session, "content-type": "application/json",
+  }, body: JSON.stringify({ action: "pairBackup", confirmed: true, password }) }), pair);
+  assert.equal(regular.headers.get("content-type"), "application/octet-stream");
+  assert.deepEqual(await decryptPairRecovery(new Uint8Array(await regular.arrayBuffer()), password, review), archiveFixture());
+  await pair.post({ action: "pairClose" }, session);
+});

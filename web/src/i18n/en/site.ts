@@ -1,5 +1,6 @@
 import { androidRelease } from "../../lib/android-release.mjs";
 import { connectionGuide } from "./connect";
+import { docs } from "./docs";
 import { formatMessage } from "../format";
 
 const tagline = {
@@ -8,6 +9,7 @@ const tagline = {
 };
 
 export const site = {
+  docs,
   connect: connectionGuide,
   shell: {
     wordmark: "Rookstride",
@@ -17,6 +19,7 @@ export const site = {
     webApp: "Web app",
     comics: "Comics",
     providers: "For providers",
+    docs: "Docs",
     start: "Get started",
     tagline: formatMessage(tagline.headline, { ownership: tagline.accent }),
     browser: "Browser workspace",
@@ -40,7 +43,7 @@ export const site = {
     lead: "Availability reported by Rookstride’s hosted services.",
     website: "Website",
     browser: "Browser VPN workspace",
-    mcp: "Hosted MCP endpoint",
+    mcp: "Public MCP examples",
     android: "Android ARM64 download",
     available: "Available",
     unavailable: "Unavailable",
@@ -417,13 +420,13 @@ export const site = {
     workspaceTitle: "Manage a VPN you own",
     workspaceLead: "Use a version of your assistant that supports MCP. You can manage a server today through the local operator. Hosted management also requires an enabled workspace and your permission for that VPN.",
     hostedTitle: "Through your web workspace",
-    hostedAvailability: "Private pilot",
+    hostedAvailability: "Available in enabled workspaces",
     hostedSteps: [
       "Open your VPN setup in the browser and find Assistant access in Overview. During a fresh installation, look for Install with an assistant after reviewing the plan.",
-      "For a registered client, copy the sign-in URL ending in /vpn/mcp into its remote MCP settings. Start sign-in from the client. In the browser, check the client name, the VPN and the requested permissions before approving.",
-      "For manual setup, copy the server URL ending in /vpn/api and create access in the workspace. Put the separate token in the client’s private bearer-token setting. A token belongs in that setting, never in the URL or chat.",
+      "If your client is registered, choose Copy sign-in URL. Paste the full address into its remote MCP settings and start sign-in there. In the browser, check the client name, the VPN and the requested permissions before approving.",
+      "For manual setup, choose Copy token access URL and then Create assistant access. Paste the URL into the client’s remote MCP settings and the separate token into its private bearer-token field.",
     ],
-    hostedNote: "The public workspace does not currently offer general MCP sign-in. An enabled workspace shows the connection methods it supports. Sign-in requires a registered client and a matching callback address.",
+    hostedNote: "The workspace shows the connection methods available for this setup. Browser sign-in requires a registered client ID and the exact callback address registered for that client.",
     workspaceAction: "Open the VPN workspace",
     localTitle: "On your own computer",
     localBody: "On macOS or Linux, your assistant can start the local Rookstride operator. Its settings point to a program and a private file for your VPS. This connection uses standard input and output (stdio), so there is no server URL to enter. You approve changes in a separate terminal.",

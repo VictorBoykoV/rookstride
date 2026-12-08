@@ -1,16 +1,22 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { AssistantPairReplacement } from "./assistant-pair-replacement";
+import { AssistantReviewedAccess } from "./assistant-setup-access";
+
+import { useEffect, useEffectEvent, useId, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { useMessages } from "@/i18n/client";
 import { webSupportReport } from "@/lib/gateway-input.mjs";
 import { SupportReport } from "./owner-workspace";
 import { gatewayMessage } from "@/lib/gateway-messages";
 import {
-  clearServerPassword, PasswordField, pinServerConnection, readServerConnection, ServerConnectionFields, useHostKeyReview,
+  clearServerPassword, PasswordField, pinServerConnection, readServerConnection, ServerConnectionFields, useHostKeyReview, type ServerRecord,
 } from "./server-connection-fields";
 import { AccountActions, AccountLabelEditor, AccountTable, ConnectionProfileAction, ProfileActions, ProfileDownloadOptions, type AccountLabels, type LabelChange, type DeviceDownload } from "./guided-workspace";
 import { useSshPasswordRenewal, type RenewedPassword } from "./ssh-password-renewal";
 import styles from "./server-setup.module.css";
+import studio from "./workspace-access.module.css";
+import { WorkspaceAction } from "./workspace-action";
+import { Icon } from "./icons";
 import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
 
 export const pairLogin = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
@@ -33,6 +39,19 @@ type PairView = {
 
 type DiscoveryRequest = { action: "discoverHostKey"; address: string; sshPort: number };
 type ReplacementRole = "entry" | "exit";
+export type SampleCandidate = (role: ReplacementRole) => ServerRecord;
+export function SamplePairServer({ server, prefix = "" }: { server: ServerRecord; prefix?: string }) {
+  const copy = useMessages("manage");
+  return <div>
+    <label>{copy.live.address}<input name={prefix + "address"} value={server.address} readOnly /></label>
+    <label>{copy.live.sshPassword}<input name={prefix + "password"} value={copy.practice.examplePassword} readOnly /></label>
+    <details className={styles.scenario}><summary>{copy.live.advanced}</summary>
+      <label>{copy.live.serverUser}<input name={prefix + "sshUser"} value={server.sshUser ?? "root"} readOnly /></label>
+      <label>{copy.live.port}<input name={prefix + "sshPort"} value={server.sshPort} readOnly /></label>
+      <label>{copy.live.fingerprint}<input name={prefix + "fingerprint"} value={server.fingerprint} readOnly /></label>
+    </details>
+  </div>;
+}
 type ReplacementReview = {
   state: "candidateReady";
   entry: { address: string };
@@ -46,9 +65,42 @@ type ReplacementProgress = {
   attempted?: "prepare" | "accept" | "rollback";
   canRollback?: boolean;
   stage?: string;
+  expectedExitIp?: string;
 };
+type PendingReplacement = { role: ReplacementRole; candidateReview: ReplacementReview };
+const pendingKey = "rookstride.gateway.replacement-review";
+export function clearPairReplacement() {
+  try { sessionStorage.removeItem(pendingKey); } catch { /* Tab storage is optional. */ }
+}
+function savedReplacement(session?: string): PendingReplacement | undefined {
+  if (!session) return;
+  try {
+    const value = JSON.parse(sessionStorage.getItem(pendingKey) ?? "null");
+    if (value?.session !== session || !["entry", "exit"].includes(value.role)) return;
+    const plan = value.candidateReview;
+    if (!/^[a-f0-9]{32}$/.test(plan?.review) || !["entry", "currentExit", "candidate"].every(key =>
+      typeof plan[key]?.address === "string" && /^(\d{1,3}\.){3}\d{1,3}$/.test(plan[key].address)) ||
+      typeof plan.candidate.os !== "string" || plan.candidate.os.length > 64) return;
+    return { role: value.role, candidateReview: plan };
+  } catch { return; }
+}
+
+export function PairRoleCommands({ selected, choose, busy, entry = true }: {
+  selected?: ReplacementRole; choose: (role: ReplacementRole) => void; busy: boolean; entry?: boolean;
+}) {
+  const { studio: labels } = useMessages("manage");
+  return <div className={studio.memberCommands}>
+    {(["entry", "exit"] as const).filter(role => entry || role === "exit").map(role => <button
+      key={role} type="button" disabled={busy} aria-pressed={selected === role} onClick={() => choose(role)}>
+      <WorkspaceAction icon={role === "entry" ? "Server" : "Route"} title={labels.replace[role]} hint={labels.replaceHint[role]} />
+    </button>)}
+  </div>;
+}
 
 type Props = {
+  refreshAfterRemoval?: () => void;
+  assistantInvite?: string;
+  runtimeTools?: ReactNode;
   owner: string;
   reportProtocols?: { entry: string; exit: string };
   onPasswordVerified?: RenewedPassword;
@@ -66,7 +118,12 @@ type Props = {
   ) => Promise<Response>;
   run: (work: (signal: AbortSignal) => Promise<void>, fallback: string) => void;
   discoverReplacement?: (body: DiscoveryRequest, signal: AbortSignal) => Promise<Response>;
+  sampleCandidate?: SampleCandidate;
   memberReplacement?: boolean;
+  retainedAddresses?: Record<ReplacementRole, string>;
+  recoverMissing?: (role: ReplacementRole) => void;
+  resumeReplacementSession?: string;
+  showProtocols?: boolean;
   updateMember?: (role: ReplacementRole, member: { address: string; os: string }) => void;
   download: (login: string) => void;
   exportDevice?: DeviceDownload;
@@ -76,21 +133,29 @@ type Props = {
   notify: (message: string) => void;
 };
 
-function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplacement, updateMember, owner, onPasswordVerified }: Pick<Props,
-  "busy" | "post" | "run" | "notify" | "memberReplacement" | "updateMember" | "owner" | "onPasswordVerified"> & {
+function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplacement, updateMember, owner,
+  onPasswordVerified, retainedAddresses, recoverMissing, resumeReplacementSession, assistantInvite, sampleCandidate, savedDemoReview, rememberDemoReview }: Pick<Props,
+  "busy" | "post" | "run" | "notify" | "memberReplacement" | "updateMember" | "owner" | "onPasswordVerified" |
+  "retainedAddresses" | "recoverMissing" | "resumeReplacementSession" | "sampleCandidate" | "assistantInvite"> & {
   discover: NonNullable<Props["discoverReplacement"]>;
+  savedDemoReview?: PendingReplacement;
+  rememberDemoReview: (review?: PendingReplacement) => void;
 }) {
   const copy = useMessages("manage");
   const text = copy.pair.replacement;
-  const [role, setRole] = useState<ReplacementRole>("exit");
-  const [replacement, setReplacement] = useState<ReplacementReview | null>(null);
-  const [progress, setProgress] = useState<ReplacementProgress | null>(null);
+  const [pendingReplacement] = useState(() => savedDemoReview ?? savedReplacement(resumeReplacementSession));
+  const [role, setRole] = useState<ReplacementRole | undefined>(pendingReplacement?.role);
+  const [replacement, setReplacement] = useState<ReplacementReview | null>(pendingReplacement?.candidateReview ?? null);
+  const [progress, setProgress] = useState<ReplacementProgress | null>(pendingReplacement ? { state: "working" } : null);
+  const [trafficChecked, setTrafficChecked] = useState(false);
+  const retained = role === "entry" ? "exit" : "entry";
   const [passwordEpoch, resetPasswordVisibility] = useState(0);
   const { review: reviewHostKey, dialog } = useHostKeyReview();
   const passwordRenewal = useSshPasswordRenewal(onPasswordVerified);
 
   function inspect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!role) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     const candidate = readServerConnection(data);
@@ -98,7 +163,7 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
     resetPasswordVisibility((previous) => previous + 1);
     run(async (signal) => {
       if (!candidate.fingerprint) {
-        const accepted = await reviewHostKey([{ label: text.candidate, connection: candidate }],
+        const accepted = await reviewHostKey([{ label: `Replacement ${role} VPS`, connection: candidate }],
           (body) => discover(body, signal)).catch(() => {
           if (!signal.aborted) notify(copy.live.firstConnectionFailed);
           return false;
@@ -106,7 +171,7 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
         if (!accepted || signal.aborted) return;
         pinServerConnection(form, candidate);
       }
-      clearServerPassword(form, data);
+      if (!sampleCandidate) clearServerPassword(form, data);
       const response = await passwordRenewal.check({ candidate }, () =>
         post({ action: "pairExitReplacementReview", candidate, ...(memberReplacement && { role }) }, signal),
         (body) => post(body, signal));
@@ -124,28 +189,44 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
           (memberReplacement && (!/^[a-f0-9]{32}$/.test(result.review) || result.role !== role)))
         throw new Error("replacement review");
       setReplacement(result);
+      if (sampleCandidate && memberReplacement) rememberDemoReview({ role, candidateReview: result });
+      if (memberReplacement && resumeReplacementSession) {
+        const { review, entry, currentExit, candidate: checked, topologyRevision } = result;
+        const candidateReview = { state: "candidateReady", review, entry: { address: entry.address },
+          currentExit: { address: currentExit.address }, candidate: { address: checked.address, os: checked.os }, topologyRevision };
+        try { sessionStorage.setItem(pendingKey, JSON.stringify({ session: resumeReplacementSession, role, candidateReview })); }
+        catch { /* The active review still works without tab storage. */ }
+      }
       setProgress(memberReplacement ? { state: "reviewed" } : null);
     }, copy.gateway.pairReplacementUnavailable);
   }
 
-  function advance(operation: "prepare" | "accept" | "rollback") {
-    if (!replacement?.review) return;
+  function advance(operation: "prepare" | "accept" | "rollback" | "status") {
+    if (!role || !replacement?.review || operation === "accept" && !trafficChecked) return;
     const review = replacement.review;
     const member = replacement.candidate;
     run(async (signal) => {
-      let response = await post(operation === "prepare"
+      setProgress({ state: "working" });
+      let response = await post(operation === "status" ? { action: "pairReplacementStatus", review } : operation === "prepare"
         ? { action: "pairReplacementApply", review, confirmed: true }
         : { action: "pairReplacementFinish", review, operation, confirmed: true }, signal);
       while (!signal.aborted) {
         const result = await response.json().catch(() => null);
         if (!response.ok) {
+          if (operation === "status" && ([401, 410].includes(response.status) || result?.messageKey === "pairReplacementChanged")) {
+            if (resumeReplacementSession) clearPairReplacement();
+            if (sampleCandidate) rememberDemoReview();
+            setReplacement(null); setProgress(null);
+          }
           notify(gatewayMessage(copy.gateway, result?.messageKey, copy.gateway.pairReplacementUnavailable));
           return;
         }
         if (result?.review !== review || result.role !== role ||
-            !["working", "clientCheck", "accepted", "rolledBack", "attention"].includes(result.state))
+            !["reviewed", "working", "clientCheck", "accepted", "rolledBack", "attention"].includes(result.state))
           throw new Error("replacement status");
         setProgress(result);
+        if (resumeReplacementSession && ["accepted", "rolledBack"].includes(result.state)) clearPairReplacement();
+        if (sampleCandidate && ["accepted", "rolledBack"].includes(result.state)) rememberDemoReview();
         if (result.state === "accepted") updateMember?.(role, member);
         if (result.state !== "working") return;
         await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -154,6 +235,14 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
       }
     }, copy.gateway.pairReplacementUnavailable);
   }
+
+  const resumeProgress = useEffectEvent(() => advance("status"));
+  const pendingStarted = useRef(false);
+  useEffect(() => {
+    if (busy || pendingStarted.current || !pendingReplacement) return;
+    pendingStarted.current = true;
+    resumeProgress();
+  }, [busy, pendingReplacement]);
 
   function downloadUpdatedProfile() {
     if (!replacement?.review) return;
@@ -166,20 +255,22 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
 
   const pending = progress && ["working", "clientCheck", "attention"].includes(progress.state);
   return (
-    <details className={styles.pairManagementPanel}>
-      <summary>{memberReplacement ? text.memberHeading : text.heading}</summary>
+    <div>
+      <PairRoleCommands selected={role} entry={memberReplacement} busy={busy || Boolean(pending)} choose={(next) => {
+        if (sampleCandidate) rememberDemoReview();
+        setRole(next); setReplacement(null); setProgress(null); setTrafficChecked(false);
+      }} />
+      {role && <section className={studio.memberForm}>
+      <h4>{copy.studio.replace[role]}</h4>
+      {retainedAddresses && <p>{copy.studio.keep[retained]} · <bdi>{retainedAddresses[retained]}</bdi></p>}
       <p>{memberReplacement ? text.memberIntro : text.intro}</p>
-      <form method="post" onSubmit={inspect} onChange={() => { setReplacement(null); setProgress(null); }} autoComplete="off">
+      {recoverMissing && !pending && <button type="button" className="button secondary" disabled={busy}
+        onClick={() => recoverMissing(role)}>{copy.studio.missing[role]}</button>}
+      <form key={role} method="post" onSubmit={inspect} onChange={() => { setReplacement(null); setProgress(null); setTrafficChecked(false); }} autoComplete="off">
         <fieldset disabled={busy || Boolean(pending)}>
-          {memberReplacement && (
-            <label>{text.role}
-              <select value={role} onChange={(event) => setRole(event.target.value === "entry" ? "entry" : "exit")}>
-                <option value="exit">{copy.pair.exit}</option>
-                <option value="entry">{copy.pair.entry}</option>
-              </select>
-            </label>
-          )}
-          <ServerConnectionFields allowDiscovery allowEcdsa passwordEpoch={passwordEpoch} />
+          <legend>{copy.studio.candidate[role]}</legend>
+          {sampleCandidate ? <SamplePairServer server={sampleCandidate(role)} /> :
+            <ServerConnectionFields allowDiscovery allowEcdsa passwordEpoch={passwordEpoch} />}
           <button className="button secondary" type="submit">{memberReplacement ? text.checkMember : text.check}</button>
         </fieldset>
       </form>
@@ -192,7 +283,7 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
           <ul className={styles.plan}>
             <li>{copy.pair.entry} · <bdi>{replacement.entry.address}</bdi></li>
             <li>{text.currentExit} · <bdi>{replacement.currentExit.address}</bdi></li>
-            <li>{text.candidate} · <bdi>{replacement.candidate.address}</bdi> · {replacement.candidate.os}</li>
+            <li>{copy.studio.candidate[role]} · <bdi>{replacement.candidate.address}</bdi> · {replacement.candidate.os}</li>
           </ul>
           {!progress && <p>{text.scope}</p>}
           {progress?.state === "reviewed" && (
@@ -201,13 +292,18 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
               <button type="button" className="button primary" disabled={busy} onClick={() => advance("prepare")}>{text.stage}</button>
             </>
           )}
-          {progress?.state === "working" && <p>{text.working}</p>}
+          {progress?.state === "working" && <p role="status">{text.working}
+            {!busy && <button type="button" className="button secondary" onClick={() => advance("status")}>{copy.studio.checkReplacement}</button>}
+          </p>}
           {progress?.state === "clientCheck" && (
             <>
-              <p>{role === "exit" ? text.checkSaved : text.checkUpdated}</p>
+              <p>{sampleCandidate ? copy.practicePair.deviceCheck : role === "exit" ? text.checkSaved : text.checkUpdated}</p>
+              {progress.expectedExitIp && <p>{copy.studio.expected} · <bdi>{progress.expectedExitIp}</bdi></p>}
+              <label className={styles.ownerConfirm}><input type="checkbox" checked={trafficChecked}
+                onChange={event => setTrafficChecked(event.currentTarget.checked)} />{sampleCandidate ? copy.practicePair.confirm : copy.pair.missingMember.confirm}</label>
               <div className="button-row">
                 {role === "entry" && <button type="button" className="button secondary" disabled={busy} onClick={downloadUpdatedProfile}>{text.updatedProfile}</button>}
-                <button type="button" className="button primary" disabled={busy} onClick={() => advance("accept")}>{text.accept}</button>
+                <button type="button" className="button primary" disabled={busy || !trafficChecked} onClick={() => advance("accept")}>{sampleCandidate ? copy.practicePair.accept : text.accept}</button>
                 <button type="button" className="button secondary" disabled={busy} onClick={() => advance("rollback")}>{text.rollback}</button>
               </div>
             </>
@@ -215,18 +311,25 @@ function ReviewPairReplacement({ busy, post, run, notify, discover, memberReplac
           {progress?.state === "attention" && (
             <>
               <p>{text.attention}</p>
+              {progress.attempted === "accept" && <label className={styles.ownerConfirm}><input type="checkbox" checked={trafficChecked}
+                onChange={event => setTrafficChecked(event.currentTarget.checked)} />{copy.pair.missingMember.confirm}</label>}
               <div className="button-row">
-                {progress.attempted && <button type="button" className="button secondary" disabled={busy} onClick={() => advance(progress.attempted!)}>{text.resume}</button>}
+                {progress.attempted && <button type="button" className="button secondary" disabled={busy || progress.attempted === "accept" && !trafficChecked} onClick={() => advance(progress.attempted!)}>{text.resume}</button>}
                 {progress.canRollback && <button type="button" className="button secondary" disabled={busy} onClick={() => advance("rollback")}>{text.rollback}</button>}
               </div>
             </>
           )}
           {progress?.state === "accepted" && <p>{text.accepted}</p>}
           {progress?.state === "rolledBack" && <p>{text.rolledBack}</p>}
+          {assistantInvite !== undefined && resumeReplacementSession && replacement.review && progress &&
+            <AssistantPairReplacement invite={assistantInvite} session={resumeReplacementSession} role={role}
+              review={replacement.review} label={copy.pair[role] + " · " + replacement.candidate.address}
+              progress={progress} verified={trafficChecked} busy={busy} refresh={() => advance("status")} />}
         </div>
       )}
       <WorkerQueueStatus actions={["pairReplacementApply", "pairReplacementFinish", "pairReplacementProfile"]} />
-    </details>
+      </section>}
+    </div>
   );
 }
 
@@ -343,12 +446,19 @@ export function PairManagement({
   showOverview = true,
   showAccounts = true,
   showMaintenance = true,
+  showProtocols = false,
   connectOnly = false,
   connectGuide,
   busy,
   post,
   discoverReplacement,
+  sampleCandidate,
   memberReplacement,
+  retainedAddresses,
+  recoverMissing,
+  resumeReplacementSession,
+  assistantInvite,
+  refreshAfterRemoval,
   updateMember,
   run,
   download,
@@ -356,6 +466,7 @@ export function PairManagement({
   addToBundle,
   remove,
   canReconfigure = false,
+  runtimeTools,
   notify,
   onPasswordVerified,
 }: Props) {
@@ -367,6 +478,7 @@ export function PairManagement({
   const [archiveSource, setArchiveSource] = useState<"file" | "code">("file");
   const [droppedArchive, setDroppedArchive] = useState<File | null>(null);
   const [recoveryCode, setRecoveryCode] = useState("");
+  const [savedDemoReview, rememberDemoReview] = useState<PendingReplacement>();
   const recoveryPanel = useRef<HTMLDetailsElement>(null);
   const archiveInput = useRef<HTMLInputElement>(null);
   const codeOutput = useRef<HTMLTextAreaElement>(null);
@@ -657,9 +769,10 @@ export function PairManagement({
   );
 
   return (
-    <section className={guided ? styles.managementPanel : styles.guests} aria-label={text.heading}>
-      <h3>{guided ? showAccounts ? copy.workspace.areas.accounts : showOverview
-        ? text.health : copy.workspace.areas.maintenance : text.heading}</h3>
+    <section hidden={guided && !showAccounts && !showMaintenance && !showOverview && !showProtocols}
+      className={guided ? styles.managementPanel : styles.guests} aria-label={text.heading}>
+      {!showProtocols && <h3>{guided ? showAccounts ? copy.workspace.areas.accounts : showOverview
+        ? text.health : copy.workspace.areas.maintenance : text.heading}</h3>}
       {guided && showAccounts && <AccountActions ready={Boolean(view)} busy={busy} load={refresh}
         loadLabel={view ? undefined : text.refresh} connectGuide={connectGuide}>
         {addAccountForm}
@@ -731,16 +844,21 @@ export function PairManagement({
       )}
       <div hidden={!showMaintenance}>
       {discoverReplacement && <ReviewPairReplacement busy={busy} post={post} run={run} notify={notify}
+        assistantInvite={assistantInvite}
+        savedDemoReview={savedDemoReview} rememberDemoReview={rememberDemoReview}
+        recoverMissing={recoverMissing} retainedAddresses={retainedAddresses} resumeReplacementSession={resumeReplacementSession} sampleCandidate={sampleCandidate}
         discover={discoverReplacement} onPasswordVerified={onPasswordVerified} memberReplacement={memberReplacement} updateMember={updateMember} owner={owner} />}
-      <details
-        className={styles.pairManagementPanel}
-        ref={recoveryPanel}
-        onToggle={(event) => {
-          if (!event.currentTarget.open) setRecoveryCode("");
-        }}
-      >
-        <summary>{text.recovery}</summary>
-        {[false, true].map((rehearse) => (
+      </div>
+      {showMaintenance && <h3>{copy.studio.pairTools}</h3>}
+      <div className={guided ? studio.toolGrid : undefined}>
+      {showMaintenance && runtimeTools}
+      {[false, true].map((rehearse) => (
+        <details key={String(rehearse)} hidden={!showMaintenance} className={guided ? studio.disclosure : styles.pairManagementPanel}
+          ref={rehearse ? undefined : recoveryPanel}
+          onToggle={event => { if (!rehearse && !event.currentTarget.open) setRecoveryCode(""); }}>
+          <summary><WorkspaceAction icon={rehearse ? "FolderOpen" : "Archive"}
+            title={rehearse ? copy.studio.checkBackup : copy.studio.backup}
+            hint={rehearse ? copy.studio.checkBackupHint : copy.studio.backupHint} /></summary>
           <form
             key={String(rehearse)}
             method="post"
@@ -749,6 +867,7 @@ export function PairManagement({
           >
             <h4>{rehearse ? text.rehearse : text.backup}</h4>
             <p>{rehearse ? text.rehearseIntro : text.backupIntro}</p>
+            {sampleCandidate && <p>{copy.practicePair.archive}</p>}
             {rehearse && (
               <>
                 <div
@@ -892,10 +1011,13 @@ export function PairManagement({
               </div>
             )}
           </form>
-        ))}
-      </details>
-      {(canReconfigure ? [true, false] : [false]).map((reconfigure) => <details key={String(reconfigure)} className={styles.pairManagementPanel}>
-        <summary>{reconfigure ? copy.pair.reconfigure.title : text.removal}</summary>
+        </details>
+      ))}
+      {(canReconfigure ? [true, false] : [false]).map((reconfigure) => <details key={String(reconfigure)}
+        hidden={!showMaintenance && !(showProtocols && reconfigure)} className={guided ? studio.disclosure : styles.pairManagementPanel}>
+        <summary><WorkspaceAction icon={reconfigure ? "Repeat2" : "ShieldMinus"}
+          title={reconfigure ? copy.pair.reconfigure.title : text.removal}
+          hint={reconfigure ? copy.studio.changePairHint : copy.studio.removePairHint} /></summary>
         <p>{reconfigure ? copy.pair.reconfigure.impact : text.removalSummary}</p>
         {removal?.review && removal.reconfigure === reconfigure ? (
           <form method="post" onSubmit={applyRemoval} autoComplete="off">
@@ -923,6 +1045,18 @@ export function PairManagement({
                 {text.cancel}
               </button>
             </div>
+            {assistantInvite !== undefined && resumeReplacementSession && retainedAddresses && <>
+              <AssistantReviewedAccess key={removal.review} invite={assistantInvite} session={resumeReplacementSession} mode="pair"
+                label={retainedAddresses.entry + " → " + retainedAddresses.exit} disabled={busy} needsForm
+                summary={copy.hostedAssistant.pairRemoval} scope={copy.hostedAssistant.maintenanceGrantScope}
+                approve={copy.hostedAssistant.approveMaintenance} payload={form => {
+                  if (!form) throw new Error("confirmation");
+                  return { operation: "pairRemoval", review: removal.review, reconfigure,
+                    confirmation: new FormData(form).get("confirmation") };
+                }} />
+              <button type="button" className="button quiet" disabled={busy} onClick={refreshAfterRemoval}>
+                {copy.hostedAssistant.refreshServerState}</button>
+            </>}
           </form>
         ) : (
           <button

@@ -54,7 +54,7 @@ type HostKey = Pick<ServerConnection, "address" | "sshPort" | "fingerprint"> & {
 };
 
 export type ServerRecord = NonNullable<ReturnType<typeof readServerRecord>>;
-export type DetectedPair = { role: "entry" | "exit"; peerAddress: string; connection: ServerRecord };
+export type DetectedPair = { role: "entry" | "exit"; peerAddress: string; connection: ServerRecord; renewed?: boolean };
 
 export function readServerConnection(data: FormData, prefix = ""): ServerConnection {
   const sshUser = String(data.get(prefix + "sshUser") ?? "").trim() || "root";

@@ -122,6 +122,7 @@ export function createPilotBrowserAdmission({ now = Date.now, publicBeta = false
     if (previous && previous.scope === scope) {
       previous.verifiedAt = verifiedAt;
       previous.reverify = false;
+      previous.assistantIdentity = Symbol();
       return record.previous;
     }
     if (browsers.size >= (publicBeta ? 500 : maxBrowsers) ||
@@ -129,7 +130,7 @@ export function createPilotBrowserAdmission({ now = Date.now, publicBeta = false
       return new Response(null, { status: 429, headers: { ...gatewayHeaders, "Retry-After": "60" } });
 
     const token = randomBytes(32).toString("base64url");
-    browsers.set(token, { scope, expires: verifiedAt + browserAge, verifiedAt });
+    browsers.set(token, { scope, expires: verifiedAt + browserAge, verifiedAt, assistantIdentity: Symbol() });
     return token;
   }
 
@@ -159,5 +160,9 @@ export function createPilotBrowserAdmission({ now = Date.now, publicBeta = false
     if (record) record.reverify = true;
   };
   checkBrowser.verifiedAt = (grant) => browsers.get(grant)?.verifiedAt;
+  checkBrowser.assistantIdentity = (grant) => {
+    const record = browsers.get(grant);
+    if (record && !record.reverify && record.expires > now()) return record.assistantIdentity;
+  };
   return checkBrowser;
 }

@@ -18,6 +18,7 @@ import {
 } from "./pair-management";
 import styles from "./server-setup.module.css";
 import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
+import { AssistantSetupAccess } from "./assistant-setup-access";
 
 export const rebuildOperation = /^[a-f0-9]{32}$/;
 const rebuildConfirmation = "REBUILD BOTH SERVERS AND RESTORE DOUBLE VPN";
@@ -54,6 +55,7 @@ type RebuildStatus = {
 };
 
 type Props = {
+  assistant?: { invite: string; session: string; label: string };
   installed: boolean;
   installedEntryProtocol?: MixedExit;
   installedExitProtocol?: MixedExit;
@@ -141,6 +143,7 @@ function canReadArchive(data: FormData) {
 }
 
 export function PairRebuild({
+  assistant,
   installed,
   installedEntryProtocol,
   installedExitProtocol,
@@ -591,6 +594,8 @@ export function PairRebuild({
               <p>{resuming ? text.resumeIntro : text.erase}</p>
               {resuming && archiveFields()}
               {confirmationField()}
+              {assistant && reviewing && currentOperation && <AssistantSetupAccess key={currentOperation} {...assistant}
+                mode="pair" restore review={currentOperation} disabled={busy || statusIssue} />}
               <button className="button primary" type="submit" disabled={busy}>
                 {resuming ? text.resume : text.start}
               </button>

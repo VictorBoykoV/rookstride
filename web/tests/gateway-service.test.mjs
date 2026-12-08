@@ -451,6 +451,46 @@ test("VPN removal binds the current review to its session and applies it at most
   await app.post({ action: "close" }, session);
 });
 
+test("an explicit IKE ownership refusal returns 409 and invalidates the previous removal review", async () => {
+  const ownership = { state: "conflict", reason: "separate-removal-ownership" };
+  const remoteToken = "a".repeat(64);
+  let result = { token: remoteToken };
+  const { app, calls } = harness(({ action }) => {
+    if (action === "inspect") return { state: "installed", os: "Ubuntu 24.04" };
+    if (result instanceof Error) throw result;
+    return result;
+  });
+  const { session } = await app.post(inspect);
+  const { review } = await app.post({ action: "removeReview" }, session);
+  async function request(action) {
+    return handleGateway(new Request("http://localhost/gateway", {
+      method: "POST", headers: { authorization: `Bearer ${session}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    }), app);
+  }
+  result = ownership;
+  const blocked = await request("removeReview");
+  assert.equal(blocked.status, 409);
+  assert.deepEqual(await blocked.json(), { messageKey: "ikeRemovalOwnershipConflict",
+    message: "This server has separately managed VPN components. Check its Double VPN, Android management or certificate setup before removing IKEv2." });
+  await assert.rejects(app.post({ action: "removeApply", review, confirmation: "DELETE VPN" }, session),
+    { status: 409, messageKey: "removalReviewRequired" });
+  assert.ok(!calls.includes("removeApply"));
+  const wrongAction = await request("ubuntuCheck");
+  assert.equal(wrongAction.status, 502);
+  for (result of [null, { state: "conflict", reason: "other" }, { ...ownership, token: remoteToken },
+      { state: "failed", token: remoteToken }, new Error("private transport diagnostic")]) {
+    const unknown = await request("removeReview");
+    assert.equal(unknown.status, 502);
+    const body = await unknown.json();
+    assert.deepEqual(Object.keys(body).sort(), ["message", "messageKey"]);
+    assert.equal(body.messageKey, "maintenanceResultUnknown");
+    assert.doesNotMatch(body.message, /private transport diagnostic/);
+  }
+  assert.equal(app.get(session).state, "installed");
+  await app.post({ action: "close" }, session);
+});
+
 test("Ubuntu compatibility returns only a bounded safety result", async () => {
   const { app, calls } = harness(({ action }) =>
     action === "inspect"

@@ -51,6 +51,10 @@ const pairExitChoices = pairExitSetting === "1" || allPairMethods || pairRebuild
 const allowNewTargets = process.env.ROOKSTRIDE_PILOT_ALLOW_NEW_TARGETS;
 const browserChallenge = process.env.ROOKSTRIDE_PILOT_BROWSER_CHALLENGE;
 const publicBeta = process.env.ROOKSTRIDE_PILOT_PUBLIC_BETA;
+const betaAssistant = process.env.ROOKSTRIDE_BETA_HOSTED_ASSISTANT;
+const oauthClients = process.env.ROOKSTRIDE_MCP_OAUTH_CLIENTS;
+const resourceSetting = process.env.ROOKSTRIDE_MCP_RESOURCE_ORIGIN;
+const resourceOrigin = resourceSetting === undefined ? undefined : new URL(resourceSetting);
 const publicUbuntuReinstall = process.env.ROOKSTRIDE_BETA_UBUNTU_REINSTALL;
 const ubuntuReinstall = publicUbuntuReinstall === "1" || publicUbuntuReinstall === "bios";
 const blockedTargets = process.env.ROOKSTRIDE_PILOT_BLOCKED_TARGETS?.split(",") ?? [];
@@ -65,6 +69,10 @@ if (
   !origin ||
   !availableMethods ||
   (assistantMode !== undefined && assistantMode !== "1") ||
+  (betaAssistant !== undefined && (publicBeta !== "1" || betaAssistant !== "1")) ||
+  (oauthClients !== undefined && (betaAssistant !== "1" || !isAbsolute(oauthClients))) ||
+  (resourceOrigin && (!oauthClients || resourceOrigin.protocol !== "https:" || resourceSetting !== resourceOrigin.origin ||
+    resourceOrigin.origin === origin.origin)) ||
   (allowNewTargets !== undefined && allowNewTargets !== "1") ||
   (browserChallenge !== undefined && browserChallenge !== "1") ||
   (publicBeta !== undefined && (publicBeta !== "1" || allowNewTargets !== "1" || browserChallenge !== "1" ||
@@ -136,12 +144,16 @@ const maxSsh = publicBeta ? Number(process.env.ROOKSTRIDE_BETA_SSH_LIMIT ?? 12) 
 const reserveTargets = createHostedTargetReservations(maxSsh);
 const onDeploymentVerified = configuredDeploymentCounter();
 const operations = publicBeta ? configuredBetaOperations() : undefined;
-const assistant = assistantMode === "1" ? createPilotAssistant(origin) : undefined;
+const assistant = assistantMode === "1" || betaAssistant === "1" ? createPilotAssistant(origin) : undefined;
 const delegatedMode = process.env.ROOKSTRIDE_PILOT_DELEGATED_SIGN_IN;
+const delegatedAssistantMode = process.env.ROOKSTRIDE_PILOT_DELEGATED_ASSISTANT;
+if (delegatedAssistantMode !== undefined && (delegatedAssistantMode !== "1" || delegatedMode !== "1" || assistantMode !== "1"))
+  throw new Error("Delegated assistant access requires the enrolled assistant and delegated browser sign-in.");
 if (delegatedMode !== undefined && (delegatedMode !== "1" || !checkBrowser || !admissions.some(({ server }) => server)))
   throw new Error("Delegated sign-in needs browser verification and a fixed standalone enrollment.");
 const delegated = delegatedMode === "1"
-  ? (await import("./pilot-admin-sign-in.mjs")).createPilotAdminSignIn({ reserveTargets })
+  ? (await import("./pilot-admin-sign-in.mjs")).createPilotAdminSignIn({ reserveTargets,
+    assistantOrigin: delegatedAssistantMode === "1" ? origin : undefined })
   : undefined;
 function flexibleService(pairDecisionAccess) {
   return createGatewayService(
@@ -228,14 +240,22 @@ const enrollments = admissions.map((enrollment) => {
 });
 
 let beta;
+let oauth;
 if (publicBeta) {
   if (!operations || !onDeploymentVerified) throw new Error("The beta worker requires private and public metrics projections and a deployment ledger");
   const receipts = openBetaReceipts(process.env.ROOKSTRIDE_BETA_RECEIPT_LEDGER);
   beta = createBrowserBeta({
-    origin, makeService: flexibleService, receipts, operations, maxSsh,
+    origin, makeService: flexibleService, receipts, operations, maxSsh, assistant,
     ubuntuReinstall,
     limit: Number(process.env.ROOKSTRIDE_BETA_ACTIVE_LIMIT ?? 3),
   });
+  if (oauthClients) {
+    const { createHostedMcpOAuth } = await import("../src/lib/hosted-mcp-oauth.mjs");
+    oauth = createHostedMcpOAuth({
+      origin, resourceOrigin, clients: readRootJson(oauthClients, "The MCP client registry"),
+      authorize: (request) => beta.handle(request), assistant,
+    });
+  }
   const heartbeat = () => {
     try {
       beta.reap();
@@ -248,9 +268,16 @@ if (publicBeta) {
 
 async function gatewayRequest(incoming) {
   const method = incoming.method;
-  if (incoming.url !== "/vpn/api" || !["GET", "POST"].includes(method))
+  if (!["GET", "POST"].includes(method) || !incoming.url?.startsWith("/") || incoming.url.startsWith("//"))
     return new Response(null, { status: 404, headers: gatewayHeaders });
-  const proofOnly = method === "POST" && (checkBrowser || beta) &&
+  const requestOrigin = resourceOrigin && incoming.headers.host === resourceOrigin.host ? resourceOrigin : origin;
+  const url = new URL(incoming.url, requestOrigin);
+  if (incoming.headers.host !== requestOrigin.host || url.origin !== requestOrigin.origin)
+    return new Response(null, { status: 403, headers: gatewayHeaders });
+  const oauthRoute = oauth?.owns(url);
+  if (!oauthRoute && (requestOrigin !== origin || incoming.url !== "/vpn/api"))
+    return new Response(null, { status: 404, headers: gatewayHeaders });
+  const proofOnly = !oauthRoute && method === "POST" && (checkBrowser || beta) &&
     (typeof incoming.headers["x-rookstride-altcha"] === "string" ||
       beta && typeof incoming.headers["x-rookstride-queue"] === "string") &&
     incoming.headers["transfer-encoding"] === undefined &&
@@ -258,8 +285,13 @@ async function gatewayRequest(incoming) {
   const body = method === "POST" && !proofOnly
     ? { body: Readable.toWeb(incoming), duplex: "half" }
     : {};
-  const request = new Request(new URL("/vpn/api", origin), { method, headers: incoming.headers, ...body });
+  const request = new Request(url, { method, headers: incoming.headers, ...body });
+  if (oauthRoute) return oauth.handle(request);
   if (beta) return beta.handle(request);
+  if (delegated?.handleAssistant) {
+    const response = await delegated.handleAssistant(request);
+    if (response) return response;
+  }
   if (assistant) {
     const response = await assistant.handle(request);
     if (response) return response;

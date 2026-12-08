@@ -217,7 +217,10 @@ async function fixture(t, entryProtocol) {
       runtime,
       eligible: () => true,
       openWorker,
-      loadRecipe: async () => ({ digest: review.bundle }),
+      loadRecipe: async (requested) => {
+        assert.equal(requested, review.bundle);
+        return { digest: review.bundle };
+      },
     });
   const inputs = { targets, encrypted, passphrase };
   return {
@@ -400,4 +403,60 @@ test("a worker route requires restore assets both in review and before first era
   f.restore.runtimeMissing = true;
   await assert.rejects(f.run(), /runtime-unavailable/);
   assert.ok(!f.calls.some((call) => call.startsWith("erase:")));
+});
+
+test("the enrolled restore MCP grant starts exactly the typed, reviewed journal and reports the verified result", async (t) => {
+  const { createWorkbenchPair } = await import("../src/lib/workbench-pair.mjs");
+  const { createPilotAssistant } = await import("../src/lib/pilot-assistant.mjs");
+  const workers = await fixture(t);
+  const api = createWorkbenchPair({ canReserve: () => true, validateNode: () => true,
+    deny: (status, key) => { throw Object.assign(new Error(key), { status, messageKey: key }); },
+    rebuild: workers.coordinator(), adopt: async () => review });
+  const original = Object.fromEntries(Object.entries(targets).map(([role, { machine, ...node }]) => [role, node]));
+  const { session } = await api.post({ action: "pairAdopt", ...original });
+  const origin = new URL("https://enrolled.example.test");
+  const endpoint = new URL("/vpn/api", origin);
+  const assistant = createPilotAssistant(origin);
+  const approve = (id, confirmation, sessionKey = session) => assistant.authorize(new Request(endpoint, {
+    method: "POST", headers: { host: origin.host, authorization: "Bearer " + sessionKey, "content-type": "application/json",
+      "x-rookstride-assistant-mode": "pair", "x-rookstride-assistant-access": "create" },
+    body: JSON.stringify({ operation: "restorePair", review: id, confirmation }),
+  }), api);
+  const reviewed = await api.post({ action: "pairRebuildReview", confirmed: true, password: passphrase,
+    archive: workers.inputs.encrypted.toString("base64"), entryUbuntu: ubuntu.entry, exitUbuntu: ubuntu.exit }, session);
+  const { operation } = reviewed;
+  assert.equal((await approve(operation, "yes")).status, 400);
+  assert.equal((await approve("c".repeat(32), pairRebuildConfirmation)).status, 409);
+  assert.equal((await approve(operation, pairRebuildConfirmation, "y".repeat(43))).status, 409);
+  const accepted = await approve(operation, pairRebuildConfirmation);
+  assert.equal(accepted.status, 200);
+  const { token } = await accepted.json();
+  async function rpc(method, params) {
+    const response = await assistant.handle(new Request(endpoint, { method: "POST", headers: { host: origin.host,
+      authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }));
+    if (!response.ok) return { status: response.status };
+    return response.json();
+  }
+  const invoke = (name) => rpc("tools/call", { name, arguments: {} });
+  const list = (await rpc("tools/list", {})).result.tools.map((tool) => tool.name);
+  assert.deepEqual(list, ["vpn_pair_restore_status", "start_approved_pair_restore"]);
+  const started = await invoke("start_approved_pair_restore");
+  assert.deepEqual(JSON.parse(started.result.content[0].text), { state: "rebuilding" });
+  const repeated = await invoke("start_approved_pair_restore");
+  assert.ok(repeated.error || repeated.result.isError);
+  let finished;
+  for (let i = 0; i < 100; i++) {
+    if (api.assistantPairRebuild(session, operation)?.state === "restored") {
+      finished = await invoke("vpn_pair_restore_status");
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(JSON.parse(finished.result.content[0].text), { state: "restored" });
+  assert.equal(workers.calls.filter((call) => call === "erase:entry").length, 1);
+  assert.equal(workers.calls.filter((call) => call === "erase:exit").length, 1);
+  assert.equal(workers.calls.filter((call) => call === "restore").length, 1);
+  await api.post({ action: "pairClose" }, session);
+  assert.deepEqual(await invoke("vpn_pair_restore_status"), { status: 401 });
 });

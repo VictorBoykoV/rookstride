@@ -1,4 +1,5 @@
 import copy
+import fcntl
 import json
 import shlex
 import sys
@@ -6,6 +7,7 @@ import tempfile
 import unittest
 import socket
 import struct
+import subprocess
 from collections import deque
 from pathlib import Path
 from unittest.mock import patch
@@ -14,12 +16,108 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'server'))
 from rookstride import admin
 from rookstride.usage import Ledger
 from rookstride.vici import encode,decode,connections,Vici
+import deploy
 
 
 def connection(user='alice',ike='1',child='1',upload=100,download=200):
     return {'id':ike,'user':user,'endpoint':'192.0.2.10','port':4500,
             'vpn_addresses':['10.252.0.2'],'age':5,
             'children':[{'id':child,'upload':upload,'download':download}]}
+
+
+class InstallerStatusTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root=Path(temp.name)
+        paths=patch.multiple(deploy,JOBS=root/'jobs',MANAGEMENT_LOCK=root/'management.lock',SYSTEM_SLICE=root/'system.slice')
+        paths.start(); self.addCleanup(paths.stop)
+        self.ident='a'*32
+        self.job=deploy.JOBS/self.ident
+        self.job.mkdir(parents=True)
+        self.receipt=self.job/'status.json'
+        self.running={'job':self.ident,'state':'running','phase':'Installing VPN','updated':1}
+        self.receipt.write_text(json.dumps(self.running))
+        deploy.SYSTEM_SLICE.mkdir()
+        (deploy.SYSTEM_SLICE/'cgroup.events').write_text('populated 1\n')
+        self.cgroup=deploy.SYSTEM_SLICE/f'rookstride-install-{self.ident}.service'
+
+    def unit(self,load='not-found',active='inactive',sub='dead',main='0',control='0',pending=''):
+        output=f'LoadState={load}\nActiveState={active}\nSubState={sub}\nMainPID={main}\nControlPID={control}\nJob={pending}\n'
+        return subprocess.CompletedProcess([],0,stdout=output,stderr='')
+
+    def test_unavailable_manager_preserves_old_job_and_refuses_a_second_dispatch(self):
+        unavailable=[OSError('systemctl missing'),subprocess.TimeoutExpired('systemctl',5),
+                     subprocess.CompletedProcess([],1,stdout='',stderr='manager unavailable'),
+                     subprocess.CompletedProcess([],0,stdout='LoadState=not-found\n',stderr=''),
+                     self.unit(load='error'),self.unit(main='314'),self.unit(control='92'),self.unit(pending='71')]
+        for answer in unavailable:
+            with self.subTest(answer=answer), patch.object(deploy.subprocess,'run',side_effect=[answer]) as run:
+                self.assertEqual(deploy.status(self.ident),{**self.running,'workerStatus':'unavailable'})
+                self.assertEqual(json.loads(self.receipt.read_text()),self.running)
+                with patch.object(deploy,'validate'), self.assertRaisesRegex(ValueError,'already recorded as running'):
+                    deploy.start({'mode':'install'})
+                self.assertEqual(run.call_count,1)
+
+    def test_live_or_transitioning_unit_and_surviving_cgroup_keep_legacy_job_running(self):
+        for active in ('active','activating','deactivating','reloading'):
+            with self.subTest(active=active), patch.object(deploy.subprocess,'run',return_value=self.unit('loaded',active,'running','314')):
+                self.assertEqual(deploy.status(self.ident),self.running)
+        self.cgroup.mkdir()
+        (self.cgroup/'cgroup.events').write_text('populated 1\nfrozen 0\n')
+        with patch.object(deploy.subprocess,'run',return_value=self.unit()):
+            self.assertEqual(deploy.status(self.ident),self.running)
+        self.assertEqual(json.loads(self.receipt.read_text()),self.running)
+
+    def test_only_a_stopped_empty_or_collected_unit_marks_real_interruption(self):
+        for answer,populated in ((self.unit(),None),(self.unit('loaded','failed','failed'),'0')):
+            self.receipt.write_text(json.dumps(self.running))
+            if populated is not None:
+                self.cgroup.mkdir()
+                (self.cgroup/'cgroup.events').write_text('populated '+populated+'\n')
+            with self.subTest(answer=answer), patch.object(deploy.subprocess,'run',return_value=answer):
+                interrupted=deploy.status(self.ident)
+            self.assertEqual(interrupted['state'],'failed')
+            self.assertIn('interrupted',interrupted['phase'])
+            self.assertEqual(json.loads(self.receipt.read_text()),interrupted)
+            with patch.object(deploy.subprocess,'run') as manager:
+                self.assertEqual(deploy.status(self.ident),interrupted)
+                manager.assert_not_called()
+
+    def test_legacy_interruption_cannot_release_a_live_or_uncertain_job(self):
+        historical={**self.running,'state':'failed','phase':deploy.INTERRUPTED_PHASE}
+        self.receipt.write_text(json.dumps(historical))
+        for observed in ('live','unavailable'):
+            with self.subTest(observed=observed), patch.object(deploy,'installer_observation',return_value=observed):
+                view=deploy.status(self.ident)
+                self.assertEqual((view['job'],view['state'],view['workerStatus']),(self.ident,'running',observed))
+                with patch.object(deploy,'validate'), self.assertRaisesRegex(ValueError,'already recorded as running'):
+                    deploy.start({'mode':'install'})
+                self.assertEqual(json.loads(self.receipt.read_text()),historical)
+        with patch.object(deploy,'installer_observation',return_value='stopped'):
+            self.assertEqual(deploy.status(self.ident),historical)
+
+    def test_status_cannot_replace_newer_phase_or_completion(self):
+        for next_state in ('running','complete'):
+            self.receipt.write_text(json.dumps(self.running))
+            def finish_probe(*_args,**_kwargs):
+                deploy.state(self.job,{'job':self.ident,'state':next_state,'phase':'Latest phase'})
+                return self.unit()
+            with self.subTest(next_state=next_state), patch.object(deploy.subprocess,'run',side_effect=finish_probe):
+                latest=deploy.status(self.ident)
+            self.assertEqual(latest['state'],next_state)
+            self.assertEqual(latest['phase'],'Latest phase')
+            self.assertEqual(json.loads(self.receipt.read_text()),latest)
+
+    def test_in_flight_dispatch_and_unavailable_control_group_do_not_mark_interruption(self):
+        with deploy.MANAGEMENT_LOCK.open('a') as lock, patch.object(deploy.subprocess,'run') as manager:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            self.assertEqual(deploy.status(self.ident),self.running)
+            manager.assert_not_called()
+        (deploy.SYSTEM_SLICE/'cgroup.events').unlink()
+        with patch.object(deploy.subprocess,'run',return_value=self.unit()):
+            self.assertEqual(deploy.status(self.ident),{**self.running,'workerStatus':'unavailable'})
+        self.assertEqual(json.loads(self.receipt.read_text()),self.running)
 
 
 class AccountingTests(unittest.TestCase):

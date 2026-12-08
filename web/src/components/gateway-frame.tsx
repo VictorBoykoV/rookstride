@@ -3,7 +3,11 @@
 import { useMessages } from "@/i18n/client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useId, useSyncExternalStore, type ReactNode } from "react";
+
+import { WorkspaceGuideSlot } from "./workspace-guide-slot";
+import { WorkspaceIcon } from "./workspace-icons";
+import styles from "./workspace-studio.module.css";
 
 function watchLocation(notify: () => void) {
   window.addEventListener("hashchange", notify);
@@ -48,13 +52,18 @@ export function GatewayFrame({
   children,
   personal,
   hosted = false,
+  navigation,
 }: {
   children: ReactNode;
   personal: boolean;
   hosted?: boolean;
+  navigation?: { top: ReactNode; library: ReactNode; key: string; practice: boolean; landing: boolean };
 }) {
   const copy = useMessages("manage");
   const text = copy.frame;
+  const railId = useId();
+  const [guideSlot, setGuideSlot] = useState<HTMLDivElement | null>(null);
+  const [menu, setMenu] = useState(false);
   const path = usePathname();
   const mode = useWorkspaceMode(personal);
   const panel = useRef<HTMLDivElement>(null);
@@ -70,14 +79,27 @@ export function GatewayFrame({
     previousMode.current = mode;
   }, [mode]);
 
+  useEffect(() => {
+    setMenu(false);
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [navigation?.key]);
+
+  if (personal && mode === "practice") return <>{children}</>;
+
   return (
-    <main className="gateway-app">
-      <div className="gateway-frame">
+    <main className="gateway-app" id={navigation?.practice ? "practice" : undefined}>
+      <div data-landing={navigation?.landing || undefined} className={navigation ? `gateway-frame ${styles.frame}` : "gateway-frame"}>
         <header className="gateway-toolbar">
           <div className="gateway-title">
-            <img src="/brand/rook-map.svg" width="36" height="40" alt="" />
-            <h1>{personal || hosted ? text.title : text.practice}</h1>
+            <img src={navigation ? "/brand/rook.svg" : "/brand/rook-map.svg"} width="36" height="40" alt="" />
+            <h1>{navigation ? "Rookstride" : personal || hosted ? text.title : text.practice}</h1>
           </div>
+          {navigation?.practice && <span className={styles.demoMobile}>{copy.studio.demo}</span>}
+          {navigation && <>
+            <span className={styles.context}><WorkspaceIcon name="PanelsTopLeft" />{navigation.practice ? text.practice : text.title}</span>
+            <button type="button" className={styles.menu} aria-expanded={menu} aria-controls={railId}
+              onClick={() => setMenu(!menu)}><WorkspaceIcon name="PanelLeft" />{copy.studio.menu}</button>
+          </>}
           {personal && (
             <nav className="gateway-modes" aria-label={text.mode}>
               <Link
@@ -121,7 +143,18 @@ export function GatewayFrame({
           role="region"
           aria-label={text.panel}
         >
-          {children}
+          {navigation ? <div className={styles.shell}>
+            <aside id={railId} className={styles.rail} data-workspace-rail="" data-open={menu || undefined}
+              aria-label={copy.studio.navigation} onClick={(event) => {
+                if (event.target instanceof Element && event.target.closest("button:not(:disabled)")) setMenu(false);
+              }}>
+              {navigation.top}
+              <div className={styles.progress} ref={setGuideSlot} />
+              {navigation.library}
+              <img className={styles.rook} src="/brand/rook-map.svg" alt="" width="78" height="84" />
+            </aside>
+            <div className={styles.body}><WorkspaceGuideSlot.Provider value={guideSlot}>{children}</WorkspaceGuideSlot.Provider></div>
+          </div> : children}
         </div>
       </div>
     </main>

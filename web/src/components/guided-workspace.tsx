@@ -1,55 +1,66 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { formatMessage } from "@/i18n/format";
 import { useMessages } from "@/i18n/client";
+import { WorkspaceGuideSlot } from "./workspace-guide-slot";
+import type { singleVpnCatalog } from "@/lib/gateway-input.mjs";
 import { remainingInstallMinutes } from "@/lib/install-estimate.mjs";
 import type { DeviceExportTarget } from "@/lib/connection-bundle";
 import { RookCharacter } from "./rook-character";
 import { Icon } from "./icons";
 import { PasswordField } from "./server-connection-fields";
 import styles from "./server-setup.module.css";
+import guided from "./guided-details.module.css";
 
-export type WorkspaceStep = "access" | "protocol" | "installation" | "connect" | "manage";
+export type WorkspaceStep = "access" | "protocol" | "review" | "installation" | "connect" | "manage";
 export type ManagementArea = "overview" | "protocols" | "accounts" | "dns" | "usage" | "maintenance";
-const areaIcons: Record<ManagementArea, string> = {
-  overview: "server", protocols: "shield", accounts: "guests", dns: "filter", usage: "traffic", maintenance: "tools",
-};
 
 export function WorkspaceGuide({
-  step, installed, open,
+  step, installed, open, title, opening = false,
 }: {
   step: WorkspaceStep;
   installed: boolean;
   open: (step: "connect" | "manage") => void;
+  title?: string;
+  opening?: boolean;
 }) {
-  const text = useMessages("manage").workspace;
-  const setup = ["access", "protocol", "installation"] as const;
-  return (
-    <aside className={styles.guideSidebar}>
-      <nav aria-label={text.navigation}>
-        <ol className={styles.guideSteps}>
-          {setup.map((id, index) => {
-            const done = installed || setup.indexOf(step as typeof id) > index;
-            return (
-              <li key={id} aria-current={step === id ? "step" : undefined}>
-                <span className={styles.guideMarker} aria-hidden="true">{done ? "✓" : index + 1}</span>
-                {text.steps[id]}
-              </li>
-            );
-          })}
-          {(["connect", "manage"] as const).map((id, index) => (
-            <li key={id} aria-current={step === id ? "page" : undefined}>
-              <button type="button" disabled={!installed} onClick={() => open(id)}>
-                <span className={styles.guideMarker} aria-hidden="true">{index + 4}</span>
-                {text.steps[id]}
-              </button>
-            </li>
-          ))}
-        </ol>
-      </nav>
-    </aside>
+  const copy = useMessages("manage");
+  const text = copy.workspace;
+  const slot = useContext(WorkspaceGuideSlot);
+  if (slot === null) return null;
+  const setup = ["access", "protocol", "review", "installation"] as const;
+  const guide = (
+    <nav aria-label={text.navigation} className={slot ? guided.railGuide : undefined}>
+      {slot && title && <h3>{title}</h3>}
+      {slot && opening && step === "access" ? <ol className={styles.guideSteps}>
+        <li><span className={styles.guideMarker} aria-hidden="true"><Icon name="check" /></span>{text.setupChoices}</li>
+        <li aria-current="step"><span className={styles.guideMarker} aria-hidden="true">2</span>{copy.studio.open}</li>
+      </ol> : <ol className={styles.guideSteps}>
+        {slot && !installed && <li><span className={styles.guideMarker} aria-hidden="true"><Icon name="check" /></span>{text.setupChoices}</li>}
+        {(!slot || !installed) && setup.map((id, index) => (
+          <li key={id} aria-current={step === id ? "step" : undefined}>
+            <span className={styles.guideMarker} aria-hidden="true">
+              {installed || setup.indexOf(step as typeof id) > index ? <Icon name="check" /> : index + (slot ? 2 : 1)}
+            </span>
+            {text.steps[id]}
+          </li>
+        ))}
+        {(["connect", "manage"] as const).filter(id => !slot || installed || id === "connect").map((id, index) => (
+          <li key={id} aria-current={step === id ? "page" : undefined}>
+            <button type="button" disabled={!installed} onClick={() => open(id)}>
+              <span className={styles.guideMarker} aria-hidden="true">
+                {slot && installed ? <Icon name={id === "connect" ? "phone" : "tools"} /> : setup.length + index + (slot ? 2 : 1)}
+              </span>
+              {text.steps[id]}
+            </button>
+          </li>
+        ))}
+      </ol>}
+    </nav>
   );
+  return slot ? createPortal(guide, slot) : <aside className={styles.guideSidebar}>{guide}</aside>;
 }
 
 export function ManagementNav({
@@ -60,54 +71,27 @@ export function ManagementNav({
   open: (area: ManagementArea) => void;
 }) {
   const text = useMessages("manage").workspace;
-  const nav = useRef<HTMLElement>(null);
-  const hint = useId();
-  const [overflows, setOverflows] = useState(false);
-  useEffect(() => {
-    const element = nav.current;
-    if (!element) return;
-    function measure() {
-      if (element) setOverflows(element.scrollWidth > element.clientWidth + 1);
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    for (const button of element.children) observer.observe(button);
-    measure();
-    return () => observer.disconnect();
-  }, [areas, text]);
   return (
-    <div className={styles.managementNavigation}>
-      <nav ref={nav} className={styles.managementNav} aria-label={text.steps.manage}
-        aria-describedby={overflows ? hint : undefined}>
-        {areas.map((area) => (
-          <button key={area} type="button" aria-current={current === area ? "page" : undefined}
-            className="button secondary" onClick={() => open(area)}>
-            <Icon name={areaIcons[area]} />
-            {text.areas[area]}
-          </button>
-        ))}
-      </nav>
-      {overflows && <p id={hint} className={styles.managementOverflowHint}>{text.moreManagementSections}</p>}
-    </div>
+    <nav className={guided.management} aria-label={text.steps.manage}>
+      <div className={guided.tabs}>
+        {areas.map((area) => <button key={area} type="button"
+          aria-current={current === area ? "page" : undefined} onClick={() => open(area)}>
+          {text.areas[area]}
+        </button>)}
+      </div>
+      <label className={guided.sectionPicker}>{text.managementSection}
+        <select value={current} onChange={(event) => open(event.currentTarget.value as ManagementArea)}>
+          {areas.map((area) => <option key={area} value={area}>{text.areas[area]}</option>)}
+        </select>
+      </label>
+    </nav>
   );
 }
 
-function revealProtocolFocus(input: HTMLInputElement) {
-  requestAnimationFrame(() => {
-    if (document.activeElement !== input || !input.matches(":focus-visible")) return;
-    const panel = input.closest<HTMLElement>(".gateway-panel");
-    const continuation = panel?.querySelector<HTMLElement>(`.${styles.protocolNext}`);
-    if (!panel || !continuation) return;
-    // Arrow keys can focus a radio that is in the scrollport but underneath the sticky action.
-    const radio = input.getBoundingClientRect();
-    const action = continuation.getBoundingClientRect();
-    if (radio.top < action.bottom && radio.bottom > action.top) {
-      panel.scrollBy({ top: radio.top - action.bottom - 8 });
-    }
-  });
-}
+type Protocol = keyof typeof singleVpnCatalog;
+const protocolOrder: Protocol[] = ["awg", "ikev2", "openvpn", "xray", "xhttp", "hysteria2", "outline", "shadowsocks", "trusttunnel", "naive"];
 
-export function ProtocolGrid<Method extends string>({
+export function ProtocolGrid<Method extends Protocol>({
   label, name, chosen, methods, display, summary, availability, onChoose,
 }: {
   label: string;
@@ -119,29 +103,82 @@ export function ProtocolGrid<Method extends string>({
   availability?: (method: Method) => { state: "installed" | "unavailable" | "replacement"; text: string } | undefined;
   onChoose: (method: Method) => void;
 }) {
+  const { workspace: text, pair } = useMessages("manage");
+  const id = useId();
   return (
-    <fieldset className={styles.protocolPicker}>
+    <fieldset className={guided.picker}>
       <legend>{label}</legend>
-      <div className={styles.protocolGrid}>
-        {methods.map((method) => {
+      <div className={guided.catalog}>
+        {[...methods].sort((a, b) => protocolOrder.indexOf(a) - protocolOrder.indexOf(b)).map((method) => {
           const option = availability?.(method);
+          const selected = chosen === method;
+          const state = option?.text ?? (selected ? text.selected : undefined);
+          const optionId = `${id}-${method}`;
           return (
-            <label key={method} className={styles.protocolOption} data-availability={option?.state}>
-              <input type="radio" name={name} checked={chosen === method} value={method}
-                disabled={option?.state === "installed" || option?.state === "unavailable"}
-                onFocus={(event) => revealProtocolFocus(event.currentTarget)}
-                onChange={() => onChoose(method)} />
-              <span>
-                <strong>{display(method)}</strong>
-                {option && <span className={styles.protocolAvailability}>{option.text}</span>}
-                {summary && <small>{summary(method)}</small>}
-              </span>
-            </label>
+            <div key={method} className={guided.card} data-availability={option?.state}>
+              <label className={guided.choice}>
+                <input type="radio" name={name} checked={selected} value={method}
+                  aria-labelledby={optionId} aria-describedby={`${optionId}-summary${state ? ` ${optionId}-state` : ""}`}
+                  disabled={option?.state === "installed" || option?.state === "unavailable"}
+                  onChange={() => onChoose(method)} />
+                <strong id={optionId}>{display(method)}</strong>
+                <small id={`${optionId}-summary`}>{summary?.(method) ?? pair.protocolSummaries[method]}</small>
+                {state && <span id={`${optionId}-state`} className={guided.state}>
+                  {selected && <Icon name="check" />}{state}
+                </span>}
+              </label>
+              <ProtocolInformation method={method} title={display(method)} status={option?.text}
+                choose={option?.state === "installed" || option?.state === "unavailable" ? undefined : () => onChoose(method)} />
+            </div>
           );
         })}
       </div>
     </fieldset>
   );
+}
+
+export function ProtocolInformation({ method, title, status, choose, row = false }: {
+  method: Protocol;
+  title: string;
+  status?: string;
+  choose?: () => void;
+  row?: boolean;
+}) {
+  const { workspace: text, pair } = useMessages("manage");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  return <>
+    <button type="button" className={row ? "button quiet" : guided.info} aria-haspopup="dialog"
+      aria-label={formatMessage(text.protocolInfo, { protocol: title })} onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        dialog.current?.showModal();
+      }}>
+      <Icon name="info" />{row && text.detailsAction}
+    </button>
+    <dialog ref={dialog} className={guided.dialog} aria-labelledby={`${id}-title`}
+      aria-describedby={`${id}-description`} onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)
+          event.currentTarget.close();
+      }}>
+      <h2 id={`${id}-title`}>{title}</h2>
+      <div id={`${id}-description`}>
+        <p>{pair.protocolSummaries[method]}</p>
+        <p>{pair.protocolDetails[method]}</p>
+        {status && <p>{status}</p>}
+      </div>
+      <div className={guided.dialogActions}>
+        {choose && <button className="button primary" type="button" onClick={() => {
+          dialog.current?.close();
+          choose();
+        }}><Icon name="check" />{text.useProtocol}</button>}
+        <button className="button secondary" type="button" onClick={() => dialog.current?.close()}>
+          <Icon name="x" />{text.closeDetails}
+        </button>
+      </div>
+    </dialog>
+  </>;
 }
 
 export function AccountActions({
@@ -358,11 +395,12 @@ export function DownloadNames({ label, change }: { label: string; change: (label
 }
 
 export function InstallationProgress({
-  stages, current, kind,
+  stages, current, kind, advanceDemo,
 }: {
   stages: readonly string[];
   current: number;
   kind: "ikev2" | "native" | "pair";
+  advanceDemo?: (finish: boolean) => void;
 }) {
   const text = useMessages("manage").workspace;
   const { low, high } = remainingInstallMinutes(kind, current);
@@ -375,14 +413,21 @@ export function InstallationProgress({
         </div>
         <div role="status" aria-live="polite">
           <strong>{stages[current]}</strong>
-          <p>{kind !== "pair" ? text.timingVaries : low === high
+          {advanceDemo ? <p>{text.demoProgress}</p> : <><p>{kind !== "pair" ? text.timingVaries : low === high
             ? formatMessage(text.estimateOneMinute, { minutes: estimate.format(high) })
             : formatMessage(text.estimateMinutes, { low: estimate.format(low), high: estimate.format(high) })}</p>
-          <p>{text.keepOpen}</p>
+          <p>{text.keepOpen}</p></>}
           <progress className={styles.installationMeter} max={stages.length} value={current}
             aria-label={text.checkpoints} />
         </div>
       </div>
+      {advanceDemo && <div className={styles.demoStageActions}>
+        <button type="button" className="button secondary" onClick={() => advanceDemo(false)}>
+          {current === stages.length - 1 ? text.finishDemoInstall : text.nextDemoStage}
+        </button>
+        {current < stages.length - 1 && <button type="button" className="button quiet"
+          onClick={() => advanceDemo(true)}>{text.skipDemoInstall}</button>}
+      </div>}
       <ol className={styles.installationStages} aria-label={text.checkpoints}>
         {stages.map((stage, i) => (
           <li key={stage} data-state={i < current ? "done" : i === current ? "current" : "pending"}
@@ -397,25 +442,35 @@ export function InstallationProgress({
   );
 }
 
-export function DnsPresetGuide() {
-  const copy = useMessages("manage");
-  const text = copy.workspace;
-  const presets = ["standard", "strong", "strict"] as const;
-  return (
-    <details className={styles.dnsGuide}>
-      <summary>{text.dnsCompare}</summary>
-      <p>{text.dnsIntro}</p>
-      <dl>
-        {presets.map((preset) => (
-          <div key={preset}>
-            <dt>{copy.serverTools.presets[preset]}</dt>
-            <dd>{text.presets[preset]}</dd>
-          </div>
-        ))}
-      </dl>
-      <p>{text.dnsLimit}</p>
-    </details>
-  );
+type DnsPreset = "standard" | "strong" | "strict";
+
+export function DnsPresetChoices({ level, onChange }: {
+  level?: DnsPreset;
+  onChange?: (preset: DnsPreset) => void;
+}) {
+  const { serverTools, workspace } = useMessages("manage");
+  return <fieldset className={styles.dnsChoices}>
+    <legend>{serverTools.choose}</legend>
+    <div>{(["standard", "strong", "strict"] as const).map(preset =>
+      <label key={preset}>
+        <input type="radio" name="preset" value={preset} required
+          {...(onChange ? { checked: level === preset, onChange: () => onChange(preset) }
+            : { defaultChecked: level === preset })} />
+        <span><strong>{serverTools.presets[preset]}</strong><small>{workspace.presets[preset]}</small></span>
+      </label>)}</div>
+    <p>{workspace.dnsLimit}</p>
+  </fieldset>;
+}
+
+export function DnsActivity({ queries, blocked }: { queries: number; blocked: number }) {
+  const { serverTools, workspace } = useMessages("manage");
+  return <section className={styles.dnsActivity} aria-label={workspace.dnsActivity}>
+    <h4>{workspace.dnsActivity}</h4>
+    <dl>
+      <div><dt>{serverTools.queries}</dt><dd>{queries.toLocaleString()}</dd></div>
+      <div><dt>{serverTools.blocked}</dt><dd>{blocked.toLocaleString()}</dd></div>
+    </dl>
+  </section>;
 }
 
 export function ProfileActions({

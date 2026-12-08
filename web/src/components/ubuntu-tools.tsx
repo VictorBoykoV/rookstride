@@ -14,6 +14,7 @@ import styles from "./server-setup.module.css";
 import { WorkerQueueCancelled, WorkerQueueStatus } from "./worker-queue";
 import { PasswordField } from "./server-connection-fields";
 import { RookCharacter, RookWaiting } from "./rook-character";
+import { AssistantSingleMaintenance, AssistantUbuntuObservation, type MaintenanceAccess } from "./assistant-single-maintenance";
 
 export type UbuntuRecoveryRecord = NonNullable<
   ReturnType<typeof readUbuntuRecovery>
@@ -55,6 +56,7 @@ function useUbuntuRequest(post: Transport["post"]) {
 }
 
 export function UbuntuReinstallTools({
+  maintenanceAssistant,
   busy,
   post,
   perform,
@@ -63,11 +65,13 @@ export function UbuntuReinstallTools({
   discardRejectedRecovery,
 }: Transport & {
   rememberRecovery: (record: UbuntuRecoveryRecord) => void;
+  maintenanceAssistant?: MaintenanceAccess & { saveRecovery: (record: UbuntuRecoveryRecord) => void; eligibility: boolean };
   discardRejectedRecovery: () => void;
   practice?: boolean;
 }) {
   const copy = useMessages("manage");
   const text = copy.ubuntu;
+  const [savedReview, setSavedReview] = useState("");
   const request = useUbuntuRequest(post);
   const [review, setReview] = useState<{
     code: string;
@@ -124,6 +128,8 @@ export function UbuntuReinstallTools({
     <section className={styles.guests} aria-labelledby="reinstall-ubuntu">
       <h3 id="reinstall-ubuntu" tabIndex={-1}>{text.title}</h3>
       {practice && <p>{copy.practice.simulatedUbuntuScope}</p>}
+      {maintenanceAssistant && !review && <AssistantUbuntuObservation access={maintenanceAssistant} busy={busy}
+        eligibility={maintenanceAssistant.eligibility} />}
       {review ? (
         <form method="post" onSubmit={apply} autoComplete="off">
           <fieldset disabled={busy}>
@@ -173,6 +179,16 @@ export function UbuntuReinstallTools({
             </div>
           </fieldset>
           <WorkerQueueStatus actions={["ubuntuApply"]} />
+          {maintenanceAssistant && <section>
+            <p>{copy.hostedAssistant.saveRecoveryFirst}</p>
+            <button type="button" className="button secondary" disabled={busy} onClick={() => {
+              maintenanceAssistant.saveRecovery(review.recovery); setSavedReview(review.code);
+            }}>{text.save}</button>
+            <AssistantSingleMaintenance key={review.code} access={maintenanceAssistant} review={review.code}
+              kind="ubuntu" disabled={busy || savedReview !== review.code} />
+            {savedReview === review.code && <button type="button" className="button quiet" disabled={busy}
+              onClick={() => rememberRecovery(review.recovery)}>{copy.hostedAssistant.openRecoveryProgress}</button>}
+          </section>}
         </form>
       ) : (
         <form method="post" onSubmit={prepare}>
@@ -211,6 +227,7 @@ type RecoveryState =
   | "complete";
 
 export function UbuntuRecoveryTools({
+  maintenanceAssistant,
   busy,
   post,
   perform,
@@ -225,6 +242,7 @@ export function UbuntuRecoveryTools({
   save: (blob: Blob, filename: string) => void;
   openSetup: (server?: ServerRecord, password?: string) => void;
   initialPassword?: string;
+  maintenanceAssistant?: MaintenanceAccess;
 }) {
   const copy = useMessages("manage");
   const text = copy.ubuntu;
@@ -313,6 +331,7 @@ export function UbuntuRecoveryTools({
       <h2 id="ubuntu-progress" tabIndex={-1}>
         {text.recoveryTitle}
       </h2>
+      {maintenanceAssistant && <AssistantUbuntuObservation access={maintenanceAssistant} busy={busy} recovery={recovery} />}
       <p>
         {practice
           ? copy.practice.simulatedUbuntuScope

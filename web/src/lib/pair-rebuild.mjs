@@ -595,7 +595,7 @@ export function createPairRebuild({
         continue;
       }
       if (!proof(role + "-issued", record, role)) {
-        if ((await loadRecipe()).digest !== record.review.bundle)
+        if ((await loadRecipe(record.review.bundle)).digest !== record.review.bundle)
           throw new PairRebuildError("reviewed-recipe-unavailable", role);
         onProgress?.({ role, state: "issuing" });
         const issued = await dispatch(record, role, targets[role]);

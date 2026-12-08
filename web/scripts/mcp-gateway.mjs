@@ -215,6 +215,11 @@ async function run() {
     throw new Error("Use a standard local account");
   const args = process.argv.slice(2);
   if (args.length === 2 && args[0] === "approve") return approve(args[1]);
+  if (args.length === 2 && args[0] === "workspace") {
+    const { createPortfolioMcp } = await import("../src/lib/portfolio-mcp.mjs");
+    const config = JSON.parse((await ownerFile(args[1], 8192, true)).toString("utf8"));
+    return createPortfolioMcp(config).connect(new StdioServerTransport());
+  }
   if (args.length) throw new Error("Unexpected arguments");
   const targetPath = process.env.ROOKSTRIDE_MCP_TARGET_FILE;
   const pairPath = process.env.ROOKSTRIDE_MCP_PAIR_TARGET_FILE;

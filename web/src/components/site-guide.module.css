@@ -676,7 +676,7 @@
     justify-self: start;
   }
 }
-@media (max-width: 660px) {
+@media (max-width: 920px) {
   .mastheadInner {
     min-height: auto;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -715,6 +715,15 @@
     inset-block-start: 100%;
     min-width: 0;
   }
+}
+@media (max-width: 420px) {
+  .menu {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 8px;
+  }
+}
+@media (max-width: 660px) {
   .heroGrid {
     padding-block: 28px 32px;
     gap: 24px;

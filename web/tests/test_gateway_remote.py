@@ -469,6 +469,37 @@ class PairWrapperGuards(unittest.TestCase):
 
 
 class GatewayGuards(unittest.TestCase):
+    def test_separately_managed_ike_components_refuse_review_and_apply(self):
+        for marker in ("/etc/rookstride-pair", "/var/lib/rookstride/jobs", "/etc/single-vps-vpn/public-certificate.json"):
+            with self.subTest(marker=marker), contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(gateway, "bundle"))
+                stack.enter_context(patch.object(gateway, "exclusive_install", return_value=contextlib.nullcontext()))
+                stack.enter_context(patch.object(gateway.tempfile, "TemporaryDirectory",
+                                                 side_effect=lambda **_: contextlib.nullcontext("/fixture")))
+                stack.enter_context(patch.object(gateway, "stage_files"))
+                verify = stack.enter_context(patch.object(gateway, "verified_instance"))
+                stack.enter_context(patch.object(gateway.os.path, "lexists", side_effect=lambda path: str(path) == marker))
+                inventory = stack.enter_context(patch.object(gateway, "verified_native_siblings"))
+                req = {"action": "removeReview", "address": "192.0.2.8", "files": {}}
+                self.assertEqual(gateway.manage_lifecycle(req), {"state": "conflict", "reason": "separate-removal-ownership"})
+                verify.assert_called_once_with(req["address"], require_active=False)
+                with self.assertRaises(gateway.Conflict):
+                    gateway.manage_lifecycle({**req, "action": "removeApply", "token": "a" * 64, "confirmation": "DELETE VPN"})
+                inventory.assert_not_called()
+
+    def test_verified_ike_inventory_on_reconnect(self):
+        actual = {gateway.OWNER, gateway.OWNER / "verified.json"}
+        with patch.object(gateway.os.path, "lexists", side_effect=lambda path: path in actual), \
+             patch.object(gateway, "protocol_inventory", return_value={}), \
+             patch.object(gateway, "verified_instance"):
+            self.assertEqual(gateway.inspect("192.0.2.18")["installedMethods"], ["ikev2"])
+            actual.add(gateway.SINGLE_STATE / "awg")
+            partial = gateway.inspect("192.0.2.18")
+            self.assertEqual(partial["state"], "installed")
+            self.assertNotIn("installedMethods", partial)
+            actual.add(gateway.OWNER / "protocol.pending")
+            self.assertEqual(gateway.inspect("192.0.2.18")["state"], "occupied")
+
     def test_reused_ike_install_holds_an_interruption_marker_before_mutation(self):
         request = {"address": "192.0.2.8", "login": "owner", "vpnPassword": "sample-only", "files": {}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -520,6 +551,52 @@ class GatewayGuards(unittest.TestCase):
             self.assertTrue(gateway.guarded_ike_reuse("192.0.2.8"))
             socket_list += "\n" + dns.replace("5354", "500")
             self.assertFalse(gateway.guarded_ike_reuse("192.0.2.8"))
+
+    def test_ike_beside_openvpn_requires_its_own_dns_and_verified_listener(self):
+        address = "192.0.2.8"
+        filter_path = Path("/var/lib/rookstride-filter/state.json")
+        state_path = gateway.SINGLE_STATE / "openvpn" / "state.json"
+        instance = "c" * 32
+        records = {
+            filter_path: {"owner": "rookstride-native-filter-v1", "address": "10.253.0.1",
+                          "api_port": 3001, "dns_port": 5354, "instance": instance},
+            state_path: {"filtering": instance},
+        }
+        bindings = [
+            'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+            'tcp LISTEN 0 128 0.0.0.0:1194 0.0.0.0:* users:(("docker-proxy",pid=2,fd=4))',
+            'tcp LISTEN 0 128 127.0.0.1:3001 0.0.0.0:* users:(("AdGuardHome",pid=3,fd=5))',
+            'tcp LISTEN 0 128 10.253.0.1:5354 0.0.0.0:* users:(("AdGuardHome",pid=3,fd=6))',
+            'udp UNCONN 0 0 10.253.0.1:5354 0.0.0.0:* users:(("AdGuardHome",pid=3,fd=7))',
+        ]
+        def run(args):
+            if args[0] == "/usr/bin/ss":
+                return "\n".join(bindings)
+            if args[0] == "/usr/sbin/ip":
+                return "[]"
+            return "rookstride-filter.service loaded active running\n"
+
+        with (
+            patch.object(gateway.os.path, "lexists", side_effect=lambda path: path in records),
+            patch.object(gateway.Path, "glob", return_value=()),
+            patch.object(gateway, "require_secure_directory"),
+            patch.object(gateway, "read_owned", side_effect=lambda path, _: json.dumps(records[path]).encode()),
+            patch.object(gateway.subprocess, "run", return_value=SimpleNamespace(returncode=2)),
+            patch.object(gateway.shutil, "which", return_value=None),
+            patch.object(gateway, "run", side_effect=run),
+            patch.dict(gateway.os.environ, {"SSH_CONNECTION": "192.0.2.1 55123 192.0.2.8 22"}),
+        ):
+            native = {"openvpn": {"port": 1194}}
+            self.assertTrue(gateway.guarded_ike_reuse(address, native))
+            with patch.dict(records[state_path], {"filtering": "d" * 32}):
+                self.assertFalse(gateway.guarded_ike_reuse(address, native))
+            with patch.dict(records[filter_path], {"owner": "unknown"}):
+                self.assertFalse(gateway.guarded_ike_reuse(address, native))
+            bindings.append(bindings[-1].replace("10.253.0.1:5354", "0.0.0.0:53"))
+            self.assertFalse(gateway.guarded_ike_reuse(address, native))
+            bindings.pop()
+            bindings[1] = bindings[1].replace("docker-proxy", "other")
+            self.assertFalse(gateway.guarded_ike_reuse(address, native))
 
     def test_reviewed_pair_removal_allows_only_the_same_clear_server_to_be_reused(self):
         address = "192.0.2.8"
@@ -1267,6 +1344,164 @@ class RouteRuntime(unittest.TestCase):
                 self.assertEqual(simple.action.call_count, 1)
 
 
+class ProviderSshIpSetPreflight(unittest.TestCase):
+    ipv4 = """# Generated by iptables-save v1.8.10 (nf_tables)
+*filter
+:INPUT ACCEPT [3:192]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+-A INPUT -p tcp -m multiport --dports 22 -m set --match-set f2b-sshd src -j REJECT --reject-with icmp-port-unreachable
+COMMIT
+# Completed by iptables-save
+"""
+
+    def setUp(self):
+        table = {"family": "ip", "table": "filter"}
+        self.nft = [
+            {"table": {"family": "ip", "name": "filter", "handle": 1}},
+            {"chain": {**table, "name": "INPUT", "handle": 2, "type": "filter",
+                       "hook": "input", "prio": 0, "policy": "accept"}},
+            {"rule": {**table, "chain": "INPUT", "handle": 3, "expr": [
+                {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "protocol"}}, "right": "tcp"}},
+                {"xt": {"type": "match", "name": "multiport"}},
+                {"xt": {"type": "match", "name": "set"}},
+                {"counter": {"packets": 2, "bytes": 88}},
+                {"xt": {"type": "target", "name": "REJECT"}},
+            ]}},
+        ]
+
+    def test_accepts_the_ssh_only_rule_in_both_firewall_views(self):
+        self.assertTrue(gateway.only_iptables_ssh_ban(self.ipv4, "", self.nft, "22"))
+        self.nft[2]["rule"]["handle"] = 17
+        self.nft[2]["rule"]["expr"][3]["counter"] = {"packets": 20, "bytes": 880}
+        alternate_port = self.ipv4.replace("--dports 22", "--dports 2222").replace("[3:192]", "[10:640]")
+        self.assertTrue(gateway.only_iptables_ssh_ban(alternate_port, "", self.nft, "2222"))
+
+    def test_fresh_preflight_requires_single_mode_and_verified_ipset(self):
+        outputs = {
+            "systemctl": "", "ss": 'tcp LISTEN 0 4 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+            "ip": "[]", "iptables-save": self.ipv4, "ip6tables-save": "",
+            "nft": json.dumps({"nftables": [{"metainfo": {"json_schema_version": 1}}, *self.nft]}),
+        }
+        with contextlib.ExitStack() as ctx:
+            ctx.enter_context(patch.object(gateway, "require_secure_directory"))
+            ctx.enter_context(patch.object(gateway, "has_conflicting_files", return_value=False))
+            ctx.enter_context(patch.object(gateway.os.path, "lexists", return_value=False))
+            ctx.enter_context(patch.dict(gateway.os.environ, SSH_CONNECTION="192.0.2.1 1024 203.0.113.2 22"))
+            ctx.enter_context(patch.object(gateway.shutil, "which", side_effect=lambda name, path: name))
+            ctx.enter_context(patch.object(gateway, "run", side_effect=lambda args: outputs[Path(args[0]).name]))
+            ctx.enter_context(patch.object(gateway.subprocess, "run", return_value=SimpleNamespace(returncode=2)))
+            ipset = ctx.enter_context(patch.object(gateway, "provider_ssh_ipset", return_value=True))
+            self.assertFalse(gateway.guarded_fresh(gateway.POOL_NETWORKS + gateway.PAIR_NETWORKS))
+            ipset.assert_not_called()
+            self.assertTrue(gateway.guarded_fresh(allow_ssh_ban=True))
+            ipset.assert_called_once_with()
+            ipset.return_value = False
+            self.assertFalse(gateway.guarded_fresh(allow_ssh_ban=True))
+
+    def test_rejects_iptables_policy_outside_the_ssh_jail(self):
+        for old, new in (
+            (":INPUT ACCEPT", ":INPUT DROP"),
+            (":FORWARD ACCEPT", ":FORWARD DROP"),
+            (":OUTPUT ACCEPT", ":OUTPUT DROP"),
+            ("-A INPUT", ":f2b-other - [0:0]\n-A INPUT"),
+            ("COMMIT", "-A INPUT -j ACCEPT\nCOMMIT"),
+            ("--dports 22", "--dports 22,443"),
+            ("-p tcp", "-p udp"),
+            ("f2b-sshd src", "f2b-sshd dst"),
+            ("f2b-sshd src", "f2b-other src"),
+            ("-m set", "! -m set"),
+            ("-j REJECT", "-j ACCEPT"),
+            ("icmp-port-unreachable", "tcp-reset"),
+            ("COMMIT", "COMMIT\n*nat\n:PREROUTING ACCEPT [0:0]\nCOMMIT"),
+        ):
+            with self.subTest(change=new):
+                self.assertFalse(gateway.only_iptables_ssh_ban(self.ipv4.replace(old, new), "", self.nft, "22"))
+        self.assertFalse(gateway.only_iptables_ssh_ban(self.ipv4, self.ipv4, self.nft, "22"))
+        self.assertFalse(gateway.only_iptables_ssh_ban(self.ipv4, "", self.nft, "2222"))
+        for port in ("53", "3000"):
+            with self.subTest(port=port):
+                rule = self.ipv4.replace("--dports 22", "--dports " + port)
+                self.assertFalse(gateway.only_iptables_ssh_ban(rule, "", self.nft, port))
+
+    def test_rejects_extra_or_unverified_nftables_policy(self):
+        hidden_rule = {"rule": {"family": "ip", "table": "filter", "chain": "INPUT", "expr": [{"accept": None}]}}
+        for rows in ([], self.nft[:-1], self.nft + [hidden_rule],
+                     self.nft + [{"table": {"family": "ip6", "name": "filter"}}],
+                     [*self.nft[:2], None], [*self.nft[:2], {"rule": []}]):
+            with self.subTest(rows=rows):
+                self.assertFalse(gateway.only_iptables_ssh_ban(self.ipv4, "", rows, "22"))
+        for index, kind, field, value in (
+            (0, "table", "family", "inet"),
+            (1, "chain", "policy", "drop"),
+            (1, "chain", "hook", "forward"),
+            (1, "chain", "prio", -1),
+            (2, "rule", "chain", "OUTPUT"),
+            (2, "rule", "expr", []),
+        ):
+            with self.subTest(field=field, value=value):
+                changed = deepcopy(self.nft)
+                changed[index][kind][field] = value
+                self.assertFalse(gateway.only_iptables_ssh_ban(self.ipv4, "", changed, "22"))
+        for index, expression in (
+            (0, {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "protocol"}}, "right": "udp"}}),
+            (1, {"xt": {"type": "match", "name": "comment"}}),
+            (2, {"xt": {"type": "target", "name": "set"}}),
+            (3, {"counter": {"name": "other"}}),
+            (4, {"xt": {"type": "target", "name": "ACCEPT"}}),
+        ):
+            with self.subTest(expression=expression):
+                changed = deepcopy(self.nft)
+                changed[2]["rule"]["expr"][index] = expression
+                self.assertFalse(gateway.only_iptables_ssh_ban(self.ipv4, "", changed, "22"))
+
+    def test_requires_one_ipv4_ipset_and_no_parallel_legacy_tables(self):
+        metadata = ("Name: f2b-sshd\nType: hash:ip\nRevision: 6\n"
+                    "Header: family inet hashsize 1024 maxelem 65536 timeout 600 bucketsize 12 initval 0x12345678\n"
+                    "Size in memory: 288\nReferences: 1\nNumber of entries: 1\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("iptables-save", "ip6tables-save"):
+                (root / name).symlink_to(root / "xtables-nft-multi")
+            (root / "xtables-nft-multi").touch()
+
+            def target_path(path):
+                return root / Path(path).name if str(path).startswith("/proc/net/") else Path(path)
+
+            def executable(name, path):
+                return str(root / name)
+
+            with patch.object(gateway, "Path", side_effect=target_path), patch.object(gateway.shutil, "which", executable):
+                for names, details, expected in (
+                    ("f2b-sshd\n", metadata, True),
+                    ("f2b-sshd\nother\n", metadata, False),
+                    ("f2b-other\n", metadata, False),
+                    ("f2b-sshd\n", metadata.replace("Name: f2b-sshd", "Name: other"), False),
+                    ("f2b-sshd\n", metadata.replace("hash:ip", "hash:net"), False),
+                    ("f2b-sshd\n", metadata.replace("family inet ", "family inet6 "), False),
+                    ("f2b-sshd\n", metadata.replace("hashsize 1024", "hashsize 0"), False),
+                    ("f2b-sshd\n", metadata.replace("maxelem 65536", "maxelem 0"), False),
+                    ("f2b-sshd\n", metadata.replace("timeout 600", "timeout -1"), False),
+                    ("f2b-sshd\n", metadata.replace("0x12345678", "0xnothex"), False),
+                    ("f2b-sshd\n", metadata.replace("family inet ", "family inet netmask 8 "), False),
+                    ("f2b-sshd\n", metadata.replace("0x12345678", "0x12345678 bitmask 255.255.0.0"), False),
+                    ("f2b-sshd\n", metadata.replace("References: 1", "References: 2"), False),
+                ):
+                    with self.subTest(sets=names, details=details), patch.object(gateway, "run", side_effect=[names, details]):
+                        self.assertEqual(gateway.provider_ssh_ipset(), expected)
+                with patch.object(gateway, "run") as commands:
+                    for name in ("ip_tables_names", "ip6_tables_names"):
+                        with self.subTest(legacy=name):
+                            legacy = root / name
+                            legacy.write_text("filter\n")
+                            self.assertFalse(gateway.provider_ssh_ipset())
+                            legacy.unlink()
+                    (root / "ip6tables-save").unlink()
+                    (root / "ip6tables-save").symlink_to(root / "xtables-legacy-multi")
+                    self.assertFalse(gateway.provider_ssh_ipset())
+                    commands.assert_not_called()
+
+
 class ProviderDockerPreflight(unittest.TestCase):
     def test_firewall_signature_ignores_counters_and_covers_packet_policy(self):
         iptables = "*filter\n:FORWARD DROP [0:0]\n-A FORWARD -j DOCKER-USER\nCOMMIT\n"
@@ -1296,6 +1531,43 @@ class ProviderDockerPreflight(unittest.TestCase):
 
 
 class NativeProtocolInventory(unittest.TestCase):
+    def test_only_verified_docker_sibling_can_retain_containerd_loopback(self):
+        ssh = 'tcp LISTEN 0 128 *:22 *:* users:(("sshd",pid=1,fd=3))'
+        base = 'tcp LISTEN 0 128 127.0.0.1:36842 *:* users:(("containerd",pid=24,fd=7))'
+        docker = {("udp", "51820"): {"docker-proxy"}}
+        with patch.object(gateway, "containerd_loopback", return_value=True) as verify:
+            self.assertFalse(gateway.reserved_socket_or_application(ssh+"\n"+base, "22", (), docker))
+            verify.assert_called_once_with("36842", 'users:(("containerd",pid=24,fd=7))')
+            verify.reset_mock()
+            for row, siblings in ((base, None), (base, {("tcp", "443"): {"xray"}}),
+                                  (base.replace("127.0.0.1", "0.0.0.0"), docker),
+                                  (base.replace("tcp", "udp"), docker), (base.replace("36842", "53"), docker),
+                                  (base.replace("containerd", "other"), docker)):
+                with self.subTest(row=row, siblings=siblings):
+                    self.assertTrue(gateway.reserved_socket_or_application(ssh+"\n"+row, "22", (), siblings))
+            verify.assert_not_called()
+            verify.return_value = False
+            self.assertTrue(gateway.reserved_socket_or_application(ssh+"\n"+base, "22", (), docker))
+
+    def test_containerd_socket_belongs_to_service_executable_in_ephemeral_range(self):
+        owners = 'users:(("containerd",pid=24,fd=7))'
+        with patch.object(Path, "read_text", return_value="32768 60999"), \
+             patch.object(gateway, "run", return_value="24\n") as unit, \
+             patch.object(Path, "lstat", return_value=SimpleNamespace(st_uid=0, st_mode=0o100755)) as executable, \
+             patch.object(Path, "samefile", return_value=True) as same:
+            self.assertTrue(gateway.containerd_loopback("36842", owners))
+            unit.assert_called_once_with(["/usr/bin/systemctl", "show", "--value", "--property=MainPID", "containerd.service"])
+            same.assert_called_once_with(Path("/proc/24/exe"))
+            self.assertFalse(gateway.containerd_loopback("3001", owners))
+            self.assertFalse(gateway.containerd_loopback("62000", owners))
+            self.assertFalse(gateway.containerd_loopback("36842", owners.replace("pid=24", "pid=25")))
+            self.assertFalse(gateway.containerd_loopback("36842", owners+owners))
+            same.return_value = False
+            self.assertFalse(gateway.containerd_loopback("36842", owners))
+            same.return_value = True
+            executable.return_value = SimpleNamespace(st_uid=1000, st_mode=0o100755)
+            self.assertFalse(gateway.containerd_loopback("36842", owners))
+
     def test_managed_native_listener_does_not_waive_ike_port_conflicts(self):
         rows = [
             'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',

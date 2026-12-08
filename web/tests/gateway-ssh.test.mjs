@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
+import { Readable } from "node:stream";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { connect as connectSocket, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import ssh2 from "ssh2";
 import { discoverSshHostKey, executeGateway, openSsh, renewSshPassword, recipeFiles } from "../scripts/gateway-ssh.mjs";
@@ -20,11 +23,20 @@ import { createWorkbenchPair } from "../src/lib/workbench-pair.mjs";
 
 test("the reviewed standalone VLESS DNS recipe preserves the pinned Double VPN archive", async () => {
   const recipe = await recipeFiles("single");
-  const { digest, archive } = await loadPairRecipe();
-  assert.equal(digest, "7adff462e515e1646405707bc303b2ba07cbc824de84ebfe40199b82d98f3247");
+  const { candidateDigest } = await loadPairRecipe();
+  await assert.rejects(loadPairRecipe("f".repeat(64)), /pair recipe/);
+  await assert.rejects(loadPairRecipe("445261dd249dade8e65665df9fff4abf3facfa2a41f038ae427244a1b6c62691"), /pair recipe/);
+  const { digest, archive } = await loadPairRecipe(candidateDigest);
+  assert.equal(digest, "2391c81f8f6bd9d7e1a97fa728d23d1238a956e612e46931baef748999f9bfe7");
+  const alpha14Digest = "7adff462e515e1646405707bc303b2ba07cbc824de84ebfe40199b82d98f3247";
+  const alpha14 = await loadPairRecipe(alpha14Digest);
+  assert.equal(alpha14.digest, alpha14Digest);
+  assert.deepEqual((await loadPairRecipe()).archive, alpha14.archive);
+  assert.notDeepEqual(alpha14.archive, archive);
   const legacyDigest = "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780";
   const legacy = await loadPairRecipe(legacyDigest);
   assert.equal(legacy.digest, legacyDigest);
+  assert.notDeepEqual(legacy.archive, alpha14.archive);
   assert.notDeepEqual(legacy.archive, archive);
   const pairFiles = new Map(JSON.parse(gunzipSync(archive)));
   const standaloneFiles = JSON.parse(gunzipSync(Buffer.from(recipe, "base64")));
@@ -759,6 +771,8 @@ test("delegated browser admission uses pinned key-only SSH with native challenge
   const expires = Math.floor(clock / 1000) + 3600;
   let enrolled;
   let role = "user_manager";
+  let revision = 2;
+  let users = [{ login: "assigned-user", private: "redacted-fixture-data" }];
   let revoked = false;
   let loseReply = true;
   const operations = [];
@@ -809,18 +823,30 @@ test("delegated browser admission uses pinned key-only SSH with native challenge
           }
           result = { account, enrolled: true };
         } else if (!revoked && authenticated === enrolled?.account && incoming.operation === "capabilities") {
-          result = { role, scope, capabilities: ["users.read"],
-            objects: [{ id: objectId, kind: "protocol", server_id: serverId, protocol: "openvpn" }] };
+          result = { role, scope, capabilities: ["users.read", "usage.read", ...(role === "user_manager" ? ["users.revoke"] : [])],
+            objects: [{ id: objectId, kind: "protocol", server_id: serverId, protocol: "openvpn", user_updates: { revoke: "restart-review" } }] };
         } else if (!revoked && authenticated === enrolled?.account && incoming.operation === "users.list") {
           assert.deepEqual(incoming, { schema: 1, operation: "users.list", object_id: objectId });
-          result = { users: [{ login: "assigned-user", private: "redacted-fixture-data" }] };
+          result = { users };
+        } else if (!revoked && authenticated === enrolled?.account && incoming.operation === "usage.read") {
+          assert.equal(incoming.object_id, objectId);
+          result = { estimated: true, monitoring_available: true, connections: [{ user: "private-name", upload: 10, download: 20 }] };
+        } else if (!revoked && authenticated === enrolled?.account && incoming.operation === "users.revoke") {
+          assert.equal(role, "user_manager");
+          assert.equal(incoming.expected_revision, revision);
+          assert.equal(incoming.acknowledge_restart, true);
+          assert.equal(incoming.parameters.login, "assigned-user");
+          assert.equal(incoming.object_id, objectId);
+          assert.ok(incoming.operation_id);
+          users = []; revision++;
+          result = { revoked: true };
         }
         if (!result) {
           channel.exit(1);
           channel.end();
           return;
         }
-        complete(channel, JSON.stringify({ ok: true, result: { ...result, schema: 1, revision: 2 } }));
+        complete(channel, JSON.stringify({ ok: true, result: { ...result, schema: 1, revision } }));
       });
     })));
   });
@@ -860,7 +886,44 @@ test("delegated browser admission uses pinned key-only SSH with native challenge
   const response = await post(input);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { role: "user_manager", method: "openvpn", users: ["assigned-user"], truncated: false });
+  assert.equal((await post({ ...input, action: "assistant" })).status, 400);
+  const http = createHttpServer(async (incoming, outgoing) => {
+    const request = new Request(url, { method: incoming.method, headers: incoming.headers,
+      ...(incoming.method === "POST" && { body: Readable.toWeb(incoming), duplex: "half" }) });
+    const result = await enabled.handleAssistant(request);
+    outgoing.writeHead(result?.status ?? 404, Object.fromEntries(result?.headers ?? []));
+    outgoing.end(result && Buffer.from(await result.arrayBuffer()));
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  t.after(() => new Promise((done) => { http.close(done); http.closeAllConnections(); }));
+  const url = new URL("http://127.0.0.1:" + http.address().port + "/vpn/api");
+  const enabled = createPilotAdminSignIn({ now: () => clock, assistantOrigin: url, reserveTargets: () => () => {} });
+  const issue = (approval) => enabled.request(new Request(url, { method: "POST", headers: {
+    "Content-Type": "application/json", "X-Rookstride-Delegated-Access": "1",
+  }, body: JSON.stringify({ ...input, action: "assistant", ...(approval && { approval }) }) }), target);
+  const choice = { login: "assigned-user", revision, restart: true };
+  assert.equal((await issue({ ...choice, revision: 1 })).status, 403);
+  assert.equal((await issue({ ...choice, restart: false })).status, 403);
+  const grant = await (await issue(choice)).json();
+  const remote = new Client({ name: "delegated-test", version: "1" });
+  await remote.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: "Bearer " + grant.token } } }));
+  t.after(() => remote.close());
+  assert.equal((await remote.listTools()).tools.length, 4);
+  const call = async (name) => JSON.parse((await remote.callTool({ name, arguments: {} })).content[0].text);
+  assert.deepEqual(await call("vpn_users"), { users: ["assigned-user"], truncated: false });
+  assert.deepEqual(await call("vpn_usage"), { available: true, estimated: true, upload: 10, download: 20 });
+  assert.deepEqual(await call("apply_approved_guest_revocation"), { revoked: true });
+  assert.equal((await remote.listTools()).tools.length, 3);
   role = "viewer";
+  await assert.rejects(remote.listTools(), { code: 401 });
+  assert.equal((await issue(choice)).status, 403);
+  const viewer = await (await issue()).json();
+  const stop = await enabled.request(new Request(url, { method: "POST", headers: {
+    "X-Rookstride-Delegated-Access": "1", "X-Rookstride-Delegated-Close": viewer.closeKey,
+  } }), target);
+  assert.equal(stop.status, 204);
+  assert.equal((await fetch(url, { method: "POST", headers: { authorization: "Bearer " + viewer.token } })).status, 401);
   const refreshed = await post({ ...input, action: "refresh" });
   assert.equal((await refreshed.json()).role, "viewer");
   assert.equal((await post({ ...input, deviceKey: generateRsa("pkcs8") })).status, 403);

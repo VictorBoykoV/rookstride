@@ -44,7 +44,7 @@ export async function handleGateway(request, service) {
         (service.requestLimit?.(token, body.action) ?? 2048) < length))
       throw new GatewayError(413, "requestTooLarge");
     const result = await service.post(body, token, request.headers.get("x-rookstride-vpn-method") ?? undefined);
-    if (typeof result?.recovery === "string") {
+    if (typeof result?.recovery === "string" || result?.recovery instanceof Uint8Array) {
       return new Response(result.recovery, {
         headers: {
           ...gatewayHeaders,

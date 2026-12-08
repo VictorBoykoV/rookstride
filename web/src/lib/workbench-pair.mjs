@@ -192,6 +192,20 @@ export function createWorkbenchPair({
     return active() && record.token === token && record.state !== "inspecting";
   }
 
+  // A browser session survives member replacement. An assistant grant belongs
+  // to one installed topology within that session.
+  function assistantPairIdentity(token) {
+    if (!hasSession(token) || record.state !== "installed" || record.rebuildRunning) return;
+    if (record.replacement && !["reviewed", "accepted", "rolledBack"].includes(record.replacement.state)) return;
+    try {
+      const recovery = rebuild?.journalStatus();
+      if (!recovery || recovery.restored) return record.assistantIdentity ??= Symbol();
+    } catch {
+      // An unreadable rebuild journal cannot establish which members are still in use.
+    }
+    delete record.assistantIdentity;
+  }
+
   function validPairNode(node, role, validate) {
     const fields = node?.keyType === "ecdsa-sha2-nistp256" ? [...nodeFields, "keyType"] : nodeFields;
     return exact(node, node?.sshUser === undefined ? fields : [...fields, "sshUser"]) && validate(node, role);
@@ -745,7 +759,10 @@ export function createWorkbenchPair({
       deny(409, "pairReplacementChanged");
     current.reading = true;
     clearTimeout(current.timer);
+    delete current.assistantIdentity;
     pending.state = "working";
+    delete current.removal;
+    pending.assistantRevision = Symbol();
     pending.attempted = action;
     pending.stage = "preflight";
     const result = runReplacement(current, pending, options, action, resume);
@@ -910,7 +927,45 @@ export function createWorkbenchPair({
   }
 
   return {
-    active, post,
+    active, post, assistantPairIdentity,
+    assistantRemovalPlan(token, review) {
+      if (!betaSession || !assistantPairIdentity(token) || record.reading) return;
+      const plan = record.removal;
+      if (!plan || plan.id !== review || now() >= plan.expires) return;
+      return { identity: plan.assistantIdentity ??= Symbol(), summary: { reconfigure: plan.reconfigure,
+        entry: record.review.entryProtocol ?? "awg", exit: record.review.exitProtocol ?? "awg" } };
+    },
+    assistantPairReplacement(token, review) {
+      if (!betaSession || !allowMemberReplacement || !hasSession(token) || record.rebuildRunning ||
+          !["installed", "recovering"].includes(record.state)) return;
+      const pending = record.replacement;
+      if (!pending || pending.id !== review) return;
+      const { state, role, attempted, canRollback } = replacementView(pending);
+      return { identity: pending.assistantIdentity ??= Symbol(), revision: pending.assistantRevision ??= Symbol(),
+        state, role, attempted, canRollback, expired: now() >= pending.expires, lost: Boolean(pending.plan.lost) };
+    },
+    assistantSetupPlan(token, review) {
+      if (!betaSession || !hasSession(token) || record.state !== "reviewed" ||
+          !record.approval || record.approval.id !== review || now() >= record.approval.expires) return;
+      return { mode: "pair", entry: record.review.entryProtocol ?? "awg", exit: record.review.exitProtocol ?? "awg",
+        login: record.review.login, expires: record.approval.expires };
+    },
+    assistantPairRebuild(token, operation) {
+      if (!rebuild || !hasSession(token) || !operationPattern.test(operation ?? "")) return;
+      const journal = rebuild.journalStatus();
+      if (journal?.record.operation !== operation) return;
+      const { state } = rebuildStatus(record, journal, false);
+      return { state, startable: state === "reviewed" && !journal.started };
+    },
+    assistantPairProfileSource(token) {
+      if (!assistantPairIdentity(token)) return;
+      const { address, fingerprint } = record.nodes.entry;
+      return { address, fingerprint };
+    },
+    assistantPairProtocols(token) {
+      if (!assistantPairIdentity(token)) return;
+      return { entry: record.review.entryProtocol ?? "awg", exit: record.review.exitProtocol ?? "awg" };
+    },
     ...(betaSession && {
       hasSession,
       operation(action, token) {

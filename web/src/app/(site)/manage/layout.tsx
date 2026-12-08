@@ -22,9 +22,7 @@ export const viewport: Viewport = {
 export default function ManageLayout({ children }: { children: ReactNode }) {
   return (
     <ModuleLanguage scope="manage">
-      <GatewayFrame personal={personalGatewayEnabled()}>
-        {children}
-      </GatewayFrame>
+      {personalGatewayEnabled() ? <GatewayFrame personal>{children}</GatewayFrame> : children}
     </ModuleLanguage>
   );
 }

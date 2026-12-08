@@ -31,6 +31,11 @@ for (const route of [
   "/manage/server",
   "/start",
   "/how-it-works",
+  "/docs",
+  "/docs/assistant",
+  "/docs/licensing",
+  "/docs/android/0.4.0-alpha14",
+  "/docs/android/0.4.0-alpha7",
   "/providers",
   "/agents?client=cursor",
   "/agents?client=constructor",
@@ -57,7 +62,8 @@ const anonymousOperations = await request("/admin/operations");
 assert.doesNotMatch(await anonymousOperations.text(), /Capacity and worker health|No worker report is available/);
 pass("public VPN aggregate and private-only Operations view");
 const homeHtml = await request("/").then((r) => r.text());
-assert.ok(homeHtml.includes('href="/agents"'));
+assert.ok(homeHtml.includes('href="/docs"'));
+assert.ok(homeHtml.includes('href="/docs/assistant"'));
 const heroStart = homeHtml.indexOf('aria-labelledby="home-title"');
 const optionsStart = homeHtml.indexOf('id="setup-options"');
 const guideStart = homeHtml.indexOf('aria-labelledby="setup-guide-title"');
@@ -219,7 +225,7 @@ assert.ok(agentsHtml.includes("get_capabilities") && agentsHtml.includes("inspec
 assert.ok(agentsHtml.includes("codex mcp add rookstride-preview --url https://rookstride.com/mcp"));
 pass("public example instructions and local operator configuration");
 const startHtml = await request("/start").then((r) => r.text());
-for (const href of ["/downloads", "/manage", "/agents"])
+for (const href of ["/downloads", "/manage", "/docs/assistant"])
   assert.ok(startHtml.includes(`href="${href}"`));
 assert.ok(startHtml.includes("Planned"));
 const cursorHtml = await request("/agents?client=cursor").then((r) => r.text());

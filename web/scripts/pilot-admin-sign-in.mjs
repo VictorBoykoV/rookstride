@@ -1,10 +1,11 @@
-import { createHash, createPrivateKey, sign } from "node:crypto";
+import { createHash, createPrivateKey, randomUUID, sign } from "node:crypto";
 import ssh2 from "ssh2";
 import { executeJson, openAdminSsh } from "./gateway-ssh.mjs";
 import { adminPrivateKey, adminSignInBodyLimit, readAdminInvitation } from "../src/lib/admin-sign-in-record.mjs";
 import { gatewayHeaders } from "../src/lib/gateway-http.mjs";
 import { singleProtocolCatalog, validLogin } from "../src/lib/gateway-input.mjs";
 import { validAdministrationRole } from "../src/lib/scoped-administration.mjs";
+import { createDelegatedAssistant } from "../src/lib/delegated-assistant.mjs";
 
 const command = "/usr/bin/sudo -n /usr/local/sbin/rookstride-access";
 const digest = (bytes) => createHash("sha256").update(bytes).digest();
@@ -25,29 +26,44 @@ async function request(client, operation, fields) {
   return result.result;
 }
 
-async function readView(client, invite) {
+async function readAuthority(client, binding) {
   const current = await request(client, "capabilities");
   const object = current.objects?.[0];
   if (!validAdministrationRole(current.role) || !Array.isArray(current.capabilities) ||
       !current.capabilities.includes("users.read") || !Number.isSafeInteger(current.revision) ||
-      current.scope?.kind !== "protocol" || current.scope.id !== invite.scope.id ||
+      current.scope?.kind !== "protocol" || current.scope.id !== binding.id || !["own", "all"].includes(current.scope.users) ||
       !Array.isArray(current.objects) || current.objects.length !== 1 ||
-      object?.id !== invite.scope.id || object.kind !== "protocol" || object.server_id !== invite.server_id ||
+      object?.id !== binding.id || object.kind !== "protocol" || object.server_id !== binding.server ||
       (object.protocol !== "ikev2" && !Object.hasOwn(singleProtocolCatalog, object.protocol)))
     throw new Error("scope");
-  const listing = await request(client, "users.list", { object_id: object.id });
+  return { role: current.role, method: object.protocol, revision: current.revision, scope: current.scope.users,
+    capabilities: current.capabilities, revokePolicy: object.user_updates?.revoke };
+}
+
+async function readView(client, binding, assistant) {
+  const current = await readAuthority(client, binding);
+  const listing = await request(client, "users.list", { object_id: binding.id });
   if (listing.revision !== current.revision || !Array.isArray(listing.users) ||
       !listing.users.every((user) => validLogin(user?.login)))
     throw new Error("roster");
   return {
-    role: current.role, method: object.protocol,
+    role: current.role, method: current.method,
     users: listing.users.slice(0, 100).map(({ login }) => login),
     truncated: listing.users.length > 100,
+    ...(assistant && { assistant: { revision: current.revision, canRevoke: current.scope === "own" &&
+      current.capabilities.includes("users.revoke") && ["live", "restart-review"].includes(current.revokePolicy),
+      restart: current.revokePolicy === "restart-review" } }),
   };
 }
 
-export function createPilotAdminSignIn({ reserveTargets, open = openAdminSsh, now = Date.now }) {
-  // Each request uses at most one address and retains no key after SSH closes.
+function delegateActor(client, binding, device, reserveTargets, address) {
+  return { device, reserve: () => reserveTargets([address]), close: () => client.destroy(), onClose: (callback) => client.once("close", callback),
+    authority: () => readAuthority(client, binding),
+    run: (operation, fields) => request(client, operation, { object_id: binding.id, ...fields }) };
+}
+
+export function createPilotAdminSignIn({ reserveTargets, open = openAdminSsh, now = Date.now, assistantOrigin }) {
+  const assistant = assistantOrigin && createDelegatedAssistant({ origin: assistantOrigin, now });
   let attempts = 0;
   let windowEnds = 0;
 
@@ -61,8 +77,10 @@ export function createPilotAdminSignIn({ reserveTargets, open = openAdminSsh, no
   }
 
   async function handle(input, enrolled) {
-    if (!input || typeof input !== "object" || Object.keys(input).length !== 3 ||
-        !["open", "refresh"].includes(input.action) || !Object.hasOwn(input, "invite") ||
+    const sharing = Boolean(assistant && input?.action === "assistant");
+    if (!input || typeof input !== "object" || Object.keys(input).some((key) =>
+        !["action", "invite", "deviceKey", ...(sharing ? ["approval"] : [])].includes(key)) ||
+        (!sharing && !["open", "refresh"].includes(input.action)) || !Object.hasOwn(input, "invite") ||
         !Object.hasOwn(input, "deviceKey")) return reply(400, { state: "invalid" });
     const target = readAdminInvitation(input.invite);
     // The invitation is accepted only for the independent operator pin. No
@@ -89,7 +107,30 @@ export function createPilotAdminSignIn({ reserveTargets, open = openAdminSsh, no
       const publicLine = "ssh-rsa " + wireKey.toString("base64");
       const fingerprint = digest(wireKey).toString("base64").replace(/=+$/, "");
       const account = "rsd" + digest(publicLine).toString("hex").slice(0, 20);
-      const inspect = () => withClient(target, account, device.pem, signal, (client) => readView(client, invite));
+      const binding = { id: invite.scope.id, server: invite.server_id };
+      if (sharing) {
+        const client = await open(target, account, device.pem, AbortSignal.timeout(5 * 60_000));
+        const deadline = setTimeout(() => client.destroy(), 18_000).unref();
+        try {
+          const current = await readAuthority(client, binding);
+          let approval;
+          if (Object.hasOwn(input, "approval")) {
+            const selected = input.approval;
+            if (!validLogin(selected?.login) || Object.keys(selected).length !== 3 ||
+                current.scope !== "own" || !current.capabilities.includes("users.revoke") ||
+                !["live", "restart-review"].includes(current.revokePolicy) || selected.revision !== current.revision ||
+                selected.restart !== (current.revokePolicy === "restart-review")) throw new Error("review");
+            const list = await request(client, "users.list", { object_id: binding.id });
+            if (list.revision !== selected.revision || !Array.isArray(list.users) ||
+                !list.users.some((item) => item.login === selected.login)) throw new Error("review");
+            approval = { revision: selected.revision, login: selected.login, policy: current.revokePolicy, operationId: randomUUID() };
+          }
+          const actor = delegateActor(client, binding, account + ":" + binding.id + ":" + target.fingerprint, reserveTargets, target.address);
+          return reply(200, assistant.issue(actor, current, approval));
+        } catch (error) { client.destroy(); throw error; }
+        finally { clearTimeout(deadline); }
+      }
+      const inspect = () => withClient(target, account, device.pem, signal, (client) => readView(client, binding, assistant));
       try {
         return reply(200, await inspect());
       } catch (error) {
@@ -118,7 +159,12 @@ export function createPilotAdminSignIn({ reserveTargets, open = openAdminSsh, no
   }
 
   return {
+    ...(assistant && { handleAssistant: assistant.handle }),
     async request(request, enrolled) {
+      if (assistant && request.method === "POST" && !request.headers.has("authorization") &&
+          request.headers.get("x-rookstride-delegated-access") === "1" && request.headers.has("x-rookstride-delegated-close"))
+        return new Response(null, { status: assistant.close(request.headers.get("x-rookstride-delegated-close")) ? 204 : 400,
+          headers: gatewayHeaders });
       if (!enrolled || request.method !== "POST" || request.headers.has("authorization") ||
           request.headers.get("X-Rookstride-Delegated-Access") !== "1" || request.headers.has("X-Rookstride-Recovery") ||
           request.headers.get("content-type")?.split(";", 1)[0].trim() !== "application/json")

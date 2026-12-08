@@ -30,7 +30,7 @@ export function SetupOptions({
       ...browser,
     },
     { icon: "phone", link: "/downloads", ...copy.android },
-    { icon: "agent", link: "/agents", ...copy.assistant },
+    { icon: "agent", link: "/docs/assistant", ...copy.assistant },
   ];
   const Heading = showTelegram ? "h2" : "h3";
   const layout = showTelegram ? styles.channels : styles.channelPins;

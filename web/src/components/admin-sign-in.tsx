@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMessages } from "@/i18n/client";
 import { hostedRequestHeaders } from "@/lib/hosted-admission-client";
 import { singleProtocolCatalog } from "@/lib/gateway-input.mjs";
@@ -8,13 +8,84 @@ import { validAdministrationRole, type AdministrationRole } from "@/lib/scoped-a
 import { adminInviteFileLimit, adminRecoveryFileLimit, readAdminInvitation } from "@/lib/admin-sign-in-record.mjs";
 import { isAdminRecovery, prepareAdminRecovery, unlockAdminRecovery, type AdminDraft } from "@/lib/admin-sign-in-file";
 import styles from "./server-setup.module.css";
+import { AssistantConnectionDetails } from "./assistant-sign-in";
 
 type AdminView = {
   role: AdministrationRole;
   method: keyof typeof singleProtocolCatalog | "ikev2";
   users: string[];
   truncated: boolean;
+  assistant?: { revision: number; canRevoke: boolean; restart: boolean };
 };
+
+function AdminAssistant({ invite, draft, view }: { invite: string; draft: AdminDraft; view: AdminView }) {
+  const copy = useMessages("manage").delegatedAdministrator;
+  const [grant, setGrant] = useState<{ token: string; closeKey: string; expires: number } | null>(null);
+  const active = useRef(true);
+  const closeKey = useRef("");
+  const [selection, setSelection] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const access = view.assistant!;
+  function release(key: string) {
+    return fetch("/vpn/api", { method: "POST", credentials: "omit", cache: "no-store", redirect: "error", keepalive: true,
+      headers: { ...hostedRequestHeaders(invite), "X-Rookstride-Delegated-Access": "1", "X-Rookstride-Delegated-Close": key } });
+  }
+  useEffect(() => {
+    active.current = true;
+    const close = () => { if (closeKey.current) void release(closeKey.current).catch(() => {}); };
+    window.addEventListener("pagehide", close);
+    return () => { active.current = false; window.removeEventListener("pagehide", close); close(); };
+  }, [invite]);
+  useEffect(() => {
+    if (!grant) return;
+    const timer = window.setTimeout(() => { closeKey.current = ""; setGrant(null); setNotice(copy.assistantExpired); },
+      Math.max(0, grant.expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [grant, copy]);
+  async function change() {
+    setBusy(true);
+    setNotice("");
+    try {
+      if (grant) {
+        if (!(await release(grant.closeKey)).ok) throw new Error("release");
+        closeKey.current = ""; setGrant(null); setNotice(copy.assistantRevoked);
+      } else {
+        const response = await fetch("/vpn/api", { method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
+          headers: { ...hostedRequestHeaders(invite), "X-Rookstride-Delegated-Access": "1", "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "assistant", ...draft,
+            ...(selection && confirmed && { approval: { login: selection, revision: access.revision, restart: access.restart } }) }) });
+        if (!response.ok) throw new Error("grant");
+        const value = await response.json();
+        if (!/^rs_delegate_[A-Za-z0-9_-]{43}$/.test(value.token) || !/^[A-Za-z0-9_-]{43}$/.test(value.closeKey) ||
+            !Number.isSafeInteger(value.expires) || value.expires <= Date.now()) throw new Error("grant");
+        if (!active.current) { await release(value.closeKey); return; }
+        closeKey.current = value.closeKey; setGrant(value); setSelection(""); setConfirmed(false);
+      }
+    } catch { setNotice(copy.failed); }
+    finally { if (active.current) setBusy(false); }
+  }
+  return <section className={styles.workspace}>
+    <h3>{copy.assistantTitle}</h3><p>{copy.assistantHint}</p>
+    {!grant && access.canRevoke && view.users.length > 0 && <label>{copy.assistantChoice}
+      <select value={selection} disabled={busy} onChange={(event) => { setSelection(event.target.value); setConfirmed(false); }}>
+        <option value="">{copy.assistantRead}</option>
+        {view.users.map((name) => <option key={name} value={name}>{name}</option>)}
+      </select></label>}
+    {selection && <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
+      {copy.assistantConfirm} {access.restart && copy.assistantRestart}</label>}
+    <AssistantConnectionDetails tokenIssued={Boolean(grant)} onNotice={setNotice} />
+    <div className="button-row">
+      {grant && <button type="button" className="button secondary" onClick={async () => {
+        try { if (grant.expires <= Date.now()) throw new Error("expired"); await navigator.clipboard.writeText(grant.token); setNotice(copy.copied); }
+        catch { setNotice(copy.failed); }
+      }}>{copy.assistantCopy}</button>}
+      <button type="button" className="button secondary" disabled={busy || Boolean(selection && !confirmed)}
+        onClick={() => void change()}>{grant ? copy.assistantEnd : copy.assistantStart}</button>
+    </div><p role="status">{notice}</p>
+  </section>;
+}
 
 export function AdminSignIn({ invite, onClose }: { invite: string; onClose: () => void }) {
   const manage = useMessages("manage");
@@ -156,6 +227,7 @@ export function AdminSignIn({ invite, onClose }: { invite: string; onClose: () =
           <h3>{copy.users}</h3>
           {view.users.length ? <ul>{view.users.map((user) => <li key={user}>{user}</li>)}</ul> : <p>{copy.noUsers}</p>}
           {view.truncated && <p>{copy.limited}</p>}
+          {view.assistant && draft && <AdminAssistant invite={invite} draft={draft} view={view} />}
         </>
       )}
       <div className="button-row">

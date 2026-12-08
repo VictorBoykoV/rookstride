@@ -1,13 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { rootCertificates } from "node:tls";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { solveChallenge } from "altcha-lib";
+import { deriveKey } from "altcha-lib/algorithms/web/pbkdf2";
 import { openBetaReceipts } from "../scripts/beta-receipts.mjs";
 import { createBrowserBeta } from "../scripts/browser-beta.mjs";
 import { createBetaQueue } from "../src/lib/beta-queue.mjs";
-import { GatewayError } from "../src/lib/gateway-service.mjs";
+import { createGatewayService, GatewayError } from "../src/lib/gateway-service.mjs";
+import { createPilotAssistant } from "../src/lib/pilot-assistant.mjs";
+import { createPortfolioMcp } from "../src/lib/portfolio-mcp.mjs";
+import { createWorkbenchPair } from "../src/lib/workbench-pair.mjs";
 
 const origin = new URL("https://web.example.test");
 const firstAddress = "198.51.100.8";
@@ -16,6 +28,399 @@ const firstGrant = "a".repeat(43);
 const secondGrant = "b".repeat(43);
 const session = "s".repeat(43);
 const owner = createHash("sha256").update(firstGrant).digest("base64url");
+const queueTools = ["vpn_worker_turn_status", "cancel_waiting_worker_turn"];
+
+test("an authorized MCP client reads and applies one confirmed change through beta admission, queue and receipts", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "rookstride-mcp-queue-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const receipts = openBetaReceipts(join(folder, "receipts.sqlite"));
+  t.after(() => receipts.close());
+  const usage = { available: true, sessions: 2, upload: 301, download: 700 };
+  const calls = [];
+  let holdUsage;
+  let beta;
+  const server = createServer(async (incoming, outgoing) => {
+    try {
+      const request = new Request(new URL(incoming.url, endpoint), {
+        method: incoming.method, headers: incoming.headers,
+        ...(incoming.method === "POST" && (incoming.headers["transfer-encoding"] || Number(incoming.headers["content-length"])) &&
+          { body: Readable.toWeb(incoming), duplex: "half" }),
+      });
+      const response = await beta.handle(request);
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+      outgoing.end(Buffer.from(await response.arrayBuffer()));
+    } catch {
+      outgoing.writeHead(500).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const endpoint = new URL("http://127.0.0.1:" + server.address().port + "/vpn/api");
+  const tickets = new Map();
+  beta = createBrowserBeta({
+    origin: endpoint, assistant: createPilotAssistant(endpoint), limit: 1,
+    receipts: { ...receipts, begin(id, owner, action, ...rest) {
+      tickets.set(action, id);
+      return receipts.begin(id, owner, action, ...rest);
+    } },
+    makeService: () => createGatewayService(() => ({
+      async request(input) {
+        calls.push(input.action);
+        if (input.action === "inspect") return { state: "installed", os: "Ubuntu 24.04" };
+        if (input.action === "guests") return { owner: "fixture-owner", guests: ["maya"], revision: "a".repeat(64) };
+        if (input.action === "profile") {
+          assert.deepEqual(input, { action: "profile", login: "maya", includeVpnPassword: true });
+          return { profile: { uuid: "33333333-aaaa-1111-aaaa-bbbbbbbbbbbb", type: "ikev2-eap",
+            remote: { addr: firstAddress, id: firstAddress, cert: new X509Certificate(rootCertificates[0]).raw.toString("base64") },
+            local: { eap_id: "maya", shared_secret: "fixture-device-password" } } };
+        }
+        if (input.action === "protocolReview") {
+          assert.deepEqual(input, { action: "protocolReview", additional: true, method: "awg", login: "fixture-owner" });
+          return { port: 51820 };
+        }
+        if (input.action === "protocolApply") {
+          assert.deepEqual(input, { action: "protocolApply", additional: true, method: "awg", port: 51820, login: "fixture-owner" });
+          return { state: "protocolInstalled", method: "awg", port: 51820, installedMethods: ["ikev2", "awg"],
+            job: "a".repeat(32) };
+        }
+        if (input.action === "filter") {
+          assert.deepEqual(input, { action: "filter", level: "strong" });
+          return { presets: ["strong"], queries: 20, blocked: 3 };
+        }
+        assert.deepEqual(input, { action: "usage" });
+        if (holdUsage) { holdUsage.entered.resolve(); await holdUsage.finish.promise; }
+        return usage;
+      },
+      stop() {},
+    }), (address) => address === firstAddress, { betaSession: true }),
+  });
+  const browser = (method, headers = {}, payload) => fetch(endpoint, {
+    method, headers: { origin: endpoint.origin, "x-rookstride-beta": "1",
+      ...(payload && { "content-type": "application/json" }), ...headers },
+    ...(payload && { body: JSON.stringify(payload) }),
+  });
+  const challengeResponse = await browser("GET");
+  assert.equal(challengeResponse.status, 428);
+  const { id, challenge } = await challengeResponse.json();
+  const solution = await solveChallenge({ challenge, deriveKey, timeout: 15_000 });
+  assert.ok(solution);
+  const proof = Buffer.from(JSON.stringify({ id, counter: solution.counter, derivedKey: solution.derivedKey })).toString("base64url");
+  const admitted = await browser("POST", { "x-rookstride-altcha": proof });
+  assert.equal(admitted.status, 204);
+  assert.equal(admitted.headers.get("X-Rookstride-Hosted-Assistant"), "1");
+  const grant = admitted.headers.get("x-rookstride-browser-grant");
+  const verified = { "x-rookstride-browser-grant": grant };
+  const command = async (name, extra) => (await browser("POST", { ...verified, "x-rookstride-queue": name, ...extra })).json();
+  assert.equal((await command("join")).state, "admitted");
+  const inspection = await command("request", { "x-rookstride-queue-action": "inspect" });
+  assert.equal(inspection.state, "granted");
+  const inspected = await browser("POST", { ...verified, "x-rookstride-queue-start": inspection.ticket }, {
+    action: "inspect", address: firstAddress, sshPort: 22, fingerprint: "SHA256:" + "C".repeat(43), password: "fixture-only",
+  });
+  assert.equal(inspected.status, 200);
+  const { session: ownerSession } = await inspected.json();
+  const auth = { authorization: "Bearer " + ownerSession };
+  assert.equal((await browser("GET", { ...verified, ...auth })).status, 200);
+
+  const authorize = (operation, extra) => browser("POST", { ...verified, ...auth,
+    "x-rookstride-assistant-mode": "single", "x-rookstride-assistant-access": operation, ...extra });
+  assert.equal((await authorize("create", { "x-rookstride-browser-grant": "z".repeat(43) })).status, 403);
+  assert.equal((await authorize("create", { authorization: "Bearer " + "q".repeat(43) })).status, 401);
+  const consent = await authorize("create", { "x-rookstride-assistant-preset": "strong" });
+  assert.equal(consent.status, 200);
+  const { token } = await consent.json();
+  const client = new Client({ name: "beta-queue-uat", version: "1" });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { authorization: "Bearer " + token } } }));
+  const browserTicket = await command("request", { ...auth, "x-rookstride-queue-action": "usage" });
+  assert.equal(browserTicket.state, "granted");
+  const read = () => client.callTool({ name: "vpn_usage", arguments: {} });
+  assert.equal((await read()).isError, true);
+  assert.deepEqual(calls, ["inspect"]);
+  const reserved = { "x-rookstride-queue-ticket": browserTicket.ticket };
+  assert.equal((await command("poll", reserved)).state, "granted");
+  assert.equal((await command("cancel", reserved)).state, "cancelled");
+  const result = await read();
+  assert.deepEqual(JSON.parse(result.content[0].text), usage);
+  assert.deepEqual(calls, ["inspect", "usage"]);
+  const usageReceipt = tickets.get("usage");
+  assert.deepEqual(await command("receipt", { "x-rookstride-queue-ticket": usageReceipt }), { action: "usage", state: "completed" });
+  assert.equal(receipts.read(usageReceipt, owner), undefined);
+  assert.equal(JSON.stringify(result).includes(usageReceipt), false);
+  const change = () => client.callTool({ name: "apply_browser_approved_dns_preset", arguments: {} });
+  assert.deepEqual(JSON.parse((await change()).content[0].text), { level: "strong" });
+  assert.deepEqual(await command("receipt", { "x-rookstride-queue-ticket": tickets.get("filter") }),
+    { action: "filter", state: "completed" });
+  // Discovery no longer offers the one-use change.
+  assert.equal((await client.listTools()).tools.some(({ name }) => name === "apply_browser_approved_dns_preset"), false);
+  assert.deepEqual(calls, ["inspect", "usage", "filter"]);
+  assert.equal(beta.queue.stats().running, 0);
+  const nextConsent = await authorize("create", { "x-rookstride-assistant-preset": "strong" });
+  const next = new Client({ name: "next-approval", version: "1" });
+  t.after(() => next.close());
+  await next.connect(new StreamableHTTPClientTransport(endpoint, {
+    requestInit: { headers: { authorization: "Bearer " + (await nextConsent.json()).token } },
+  }));
+  await assert.rejects(client.listTools(), { code: 401 });
+  const otherTicket = beta.queue.request("independent-test-owner", "usage", session, true);
+  const releaseOther = beta.queue.claim("independent-test-owner", otherTicket.ticket, "usage", session);
+  const pending = next.callTool({ name: "apply_browser_approved_dns_preset", arguments: {} });
+  const ownerId = createHash("sha256").update(grant).digest("base64url");
+  for (let poll = 0; poll < 200 && !beta.queue.active(ownerId); poll++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(beta.queue.active(ownerId), true);
+  assert.equal((await authorize("revoke")).status, 204);
+  releaseOther("completed");
+  assert.equal((await pending).isError, true);
+  assert.deepEqual(calls, ["inspect", "usage", "filter"]);
+  assert.equal(beta.queue.active(ownerId), false);
+  let previousTurn;
+  await t.test("a portfolio cancels its own waiting mutation before dispatch and cannot cancel a running worker, browser ticket, or older turn", async t => {
+    const allowed = await authorize("create", { "x-rookstride-assistant-preset": "strong" });
+    const { token } = await allowed.json();
+    const agent = new Client({ name: "queue-controls", version: "1" });
+    t.after(() => agent.close());
+    await agent.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { authorization: "Bearer " + token } } }));
+    const portfolio = createPortfolioMcp({ version: 1, endpoint: endpoint.href, setups: [{ label: "Test VPN", grant: token }] });
+    const picker = new Client({ name: "queue-portfolio", version: "1" });
+    const [local, remote] = InMemoryTransport.createLinkedPair();
+    await Promise.all([portfolio.connect(remote), picker.connect(local)]);
+    t.after(async () => { await picker.close(); await portfolio.close(); });
+    const call = async (client, name, args = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.ok(!result.isError, JSON.stringify(result));
+      return JSON.parse(result.content[0].text);
+    };
+    const [status, cancel] = queueTools;
+    assert.deepEqual(await call(agent, status), { state: "none" });
+    const { setups: [item] } = await call(picker, "workspace_list_setups");
+    assert.ok(item.actions.includes(cancel));
+    const cancelTool = (await picker.listTools()).tools.find(tool => tool.name === cancel);
+    assert.deepEqual(cancelTool.inputSchema.required, ["setup", "turn"]);
+    const browserTurn = await command("request", { ...auth, "x-rookstride-queue-action": "usage" });
+    assert.equal(browserTurn.state, "granted");
+    assert.deepEqual(await call(agent, cancel, { turn: browserTurn.ticket }), { state: "unknown" });
+    assert.equal((await command("cancel", { "x-rookstride-queue-ticket": browserTurn.ticket })).state, "cancelled");
+    const blocker = beta.queue.request("independent-test-owner", "usage", session, true);
+    const releaseBlocker = beta.queue.claim("independent-test-owner", blocker.ticket, "usage", session);
+    assert.ok(releaseBlocker);
+    t.after(() => releaseBlocker("completed"));
+    const changeName = "apply_browser_approved_dns_preset";
+    const change = agent.callTool({ name: changeName, arguments: {} });
+    for (let i = 0; i < 200 && !beta.queue.active(ownerId); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(beta.queue.active(ownerId));
+    const { result: waiting } = await call(picker, status, { setup: item.setup });
+    assert.equal(waiting.tool, changeName);
+    assert.equal(waiting.state, "waiting");
+    previousTurn = waiting.turn;
+    assert.equal((await command("cancel", { "x-rookstride-queue-ticket": previousTurn })).state, "expired");
+    const { result: cancelled } = await call(picker, cancel, { setup: item.setup, turn: previousTurn });
+    assert.deepEqual(cancelled, { ...waiting, state: "cancelled" });
+    assert.equal(beta.queue.active(ownerId), false);
+    releaseBlocker("completed");
+    assert.equal((await change).isError, true);
+    assert.equal((await agent.callTool({ name: changeName, arguments: {} })).isError, true);
+    assert.equal(calls.filter(action => action === "filter").length, 1);
+    holdUsage = { entered: Promise.withResolvers(), finish: Promise.withResolvers() };
+    t.after(() => holdUsage?.finish.resolve());
+    const read = agent.callTool({ name: "vpn_usage", arguments: {} });
+    await holdUsage.entered.promise;
+    try {
+      const running = await call(agent, status);
+      assert.equal(running.state, "dispatched");
+      assert.equal(running.tool, "vpn_usage");
+      assert.notEqual(running.turn, previousTurn);
+      assert.deepEqual(await call(agent, cancel, { turn: previousTurn }), cancelled);
+      assert.deepEqual(await call(agent, cancel, { turn: running.turn }), running);
+      assert.equal(beta.queue.stats().running, 1);
+    } finally { holdUsage.finish.resolve(); holdUsage = undefined; }
+    assert.deepEqual(JSON.parse((await read).content[0].text), usage);
+  });
+  const profileApproval = await browser("POST", { ...verified, ...auth,
+    "x-rookstride-assistant-mode": "single", "x-rookstride-assistant-access": "create" },
+    { operation: "deliverProfile", label: "Studio", login: "maya", includeVpnPassword: true });
+  assert.equal(profileApproval.status, 200);
+  const profileClient = new Client({ name: "private-profile-uat", version: "1" });
+  t.after(() => profileClient.close());
+  const profileToken = (await profileApproval.json()).token;
+  await profileClient.connect(new StreamableHTTPClientTransport(endpoint, {
+    requestInit: { headers: { authorization: "Bearer " + profileToken } },
+  }));
+  const foreign = await profileClient.callTool({ name: queueTools[1], arguments: { turn: previousTurn } });
+  assert.deepEqual(JSON.parse(foreign.content[0].text), { state: "unknown" });
+  const requested = await profileClient.callTool({ name: "prepare_approved_device_profile", arguments: {} });
+  assert.deepEqual(JSON.parse(requested.content[0].text), { state: "ready", destination: "owner_workspace" });
+  const delivery = await (await authorize("profile-status")).json();
+  const deliveryHeaders = { "x-rookstride-assistant-delivery": delivery.delivery };
+  assert.equal((await authorize("profile-download", { ...deliveryHeaders, authorization: "Bearer " + profileToken })).status, 400);
+  const download = await authorize("profile-download", deliveryHeaders);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-type"), "application/octet-stream");
+  assert.match(decodeURIComponent(download.headers.get("content-disposition")), /Studio.*ikev2.*maya.*\.sswan$/i);
+  assert.deepEqual((await download.json()).local, { eap_id: "maya", shared_secret: "fixture-device-password" });
+  assert.equal((await authorize("profile-download", deliveryHeaders)).status, 409);
+  assert.deepEqual(await command("receipt", { "x-rookstride-queue-ticket": tickets.get("profile") }),
+    { action: "profile", state: "completed" });
+  assert.equal(calls.filter((action) => action === "profile").length, 1);
+  const approveInstall = (operation, body) => browser("POST", { ...verified, ...auth,
+    "x-rookstride-assistant-mode": "single", "x-rookstride-assistant-access": operation }, body);
+  const reviewed = await approveInstall("review-install", { method: "awg", login: "fixture-owner" });
+  assert.equal(reviewed.status, 200);
+  const selection = await reviewed.json();
+  assert.equal(selection.port, 51820);
+  assert.equal(Object.hasOwn(selection, "review"), false);
+  const installation = await approveInstall("create", { operation: "installProtocol", choice: selection.choice });
+  assert.equal(installation.status, 200);
+  const installer = new Client({ name: "reviewed-install", version: "1" });
+  t.after(() => installer.close());
+  await installer.connect(new StreamableHTTPClientTransport(endpoint, {
+    requestInit: { headers: { authorization: "Bearer " + (await installation.json()).token } },
+  }));
+  const plan = JSON.parse((await installer.callTool({ name: "vpn_protocol_install_plan", arguments: {} })).content[0].text);
+  assert.deepEqual(plan, { method: "awg", port: 51820, expires: selection.expires });
+  const applied = await installer.callTool({ name: "apply_browser_approved_protocol_install", arguments: {} });
+  assert.deepEqual(JSON.parse(applied.content[0].text), { method: "awg", state: "completed" });
+  assert.deepEqual((await installer.listTools()).tools.map((tool) => tool.name), [...queueTools, "vpn_protocol_install_status"]);
+  const finished = await installer.callTool({ name: "vpn_protocol_install_status", arguments: {} });
+  assert.deepEqual(JSON.parse(finished.content[0].text), { method: "awg", state: "completed" });
+  const installed = await (await browser("GET", { ...verified, ...auth })).json();
+  assert.deepEqual(installed.installedMethods, ["ikev2", "awg"]);
+  assert.deepEqual({ ...receipts.read(tickets.get("protocolApply"), ownerId) }, { action: "protocolApply", state: "completed" });
+  assert.equal(calls.filter((action) => action === "protocolApply").length, 1);
+  await browser("POST", { ...verified, ...auth }, { action: "close" });
+  await assert.rejects(next.listTools(), { code: 401 });
+});
+
+test("fresh VPN assistants can install only the browser-reviewed Single or Double setup and follow its own receipt", async t => {
+  for (const kind of ["ikev2", "awg", "pair"]) await t.test(kind, async t => {
+    const pair = kind === "pair";
+    const needsPassword = kind !== "awg";
+    const mode = pair ? "pair" : "single";
+    const password = "test-only-client-password";
+    const directory = mkdtempSync(join(tmpdir(), "rookstride-fresh-install-"));
+    const receipts = openBetaReceipts(join(directory, "status.sqlite"));
+    t.after(() => { receipts.close(); rmSync(directory, { recursive: true, force: true }); });
+    const entry = { address: firstAddress, sshPort: 22, fingerprint: "SHA256:" + "C".repeat(43), password: "fixture-only" };
+    const exit = { ...entry, address: secondAddress, fingerprint: "SHA256:" + "D".repeat(43) };
+    const nodes = { entry: { machine: "1".repeat(64), ubuntu: "24.04", address: entry.address, state: "ready" },
+      exit: { machine: "2".repeat(64), ubuntu: "24.04", address: exit.address, state: "ready" } };
+    const pending = Promise.withResolvers();
+    let installs = 0;
+    const beta = createBrowserBeta({ origin, receipts, limit: 1, assistant: createPilotAssistant(origin),
+      checkBrowser: Object.assign(() => undefined, { assistantIdentity: grant => grant === firstGrant ? "fixture-owner" : undefined }),
+      makeService: () => createGatewayService(() => ({
+        async request(input) {
+          if (input.action === "inspect") return { state: "ready", os: "Ubuntu 24.04" };
+          if (input.action === "protocolReview") return { port: 51820 };
+          if (input.action === "protocolApply") {
+            assert.equal(input.method, "awg"); assert.equal(input.login, "fixture-owner");
+            installs++;
+            return { state: "protocolInstalled", method: "awg", installedMethods: ["awg"], port: 51820, job: "a".repeat(32) };
+          }
+          assert.deepEqual(input, { action: "install", login: "fixture-owner", vpnPassword: password });
+          installs++;
+          return pending.promise;
+        }, stop() {},
+      }), address => [firstAddress, secondAddress].includes(address), { betaSession: true,
+        pairFactory: options => createWorkbenchPair({ ...options, allowAllPairMethods: true, allowMixedExits: true,
+          inspectServers: async () => nodes,
+          review: async input => ({ ...nodes, pairId: "2".repeat(32), login: input.login, entryProtocol: input.entryProtocol, exitProtocol: input.exitProtocol }),
+          deploy: async input => {
+            assert.equal(input.password, password); assert.equal(input.entry.address, firstAddress); assert.equal(input.exit.address, secondAddress);
+            assert.equal(input.review.entryProtocol, "ikev2"); assert.equal(input.review.exitProtocol, "xhttp");
+            installs++;
+            return pending.promise;
+          },
+        }),
+      }),
+    });
+    let session;
+    const endpoint = new URL("/vpn/api", origin);
+    const request = (headers, body) => beta.handle(new Request(endpoint, { method: "POST",
+      headers: { host: origin.host, origin: origin.origin, "x-rookstride-beta": "1", "x-rookstride-browser-grant": firstGrant,
+        ...(session && { authorization: "Bearer " + session }), ...(body && { "content-type": "application/json" }), ...headers },
+      ...(body && { body: JSON.stringify(body) }),
+    }));
+    const queued = async body => {
+      const turn = await (await request({ "x-rookstride-queue": "request", "x-rookstride-queue-action": body.action })).json();
+      assert.equal(turn.state, "granted");
+      const response = await request({ "x-rookstride-queue-start": turn.ticket }, body);
+      const value = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(value));
+      return value;
+    };
+    await request({ "x-rookstride-queue": "join" });
+    const inspected = await queued(pair ? { action: "pairInspect", entry, exit } : { action: "inspect", ...entry });
+    session = inspected.session;
+    assert.match(session, /^[A-Za-z0-9_-]{43}$/);
+    const consent = body => request({ "x-rookstride-assistant-access": "create", "x-rookstride-assistant-mode": mode }, body);
+    assert.equal((await consent()).status, 409);
+    const checked = await queued(pair ? { action: "pairReview", entryProtocol: "ikev2", exitProtocol: "xhttp", login: "fixture-owner" } :
+      { action: "protocolReview", method: kind, login: "fixture-owner" });
+    const id = pair ? checked.approval : checked.review;
+    const decision = { operation: "installFresh", review: id };
+    assert.equal((await consent({ ...decision, review: "b".repeat(32) })).status, 409);
+    assert.equal((await consent({ ...decision, ...(needsPassword ? {} : { vpnPassword: password }) })).status, 400);
+    const allowed = await consent({ ...decision, ...(needsPassword && { vpnPassword: password }) });
+    assert.equal(allowed.status, 200);
+    const { token } = await allowed.json();
+    const client = new Client({ name: "setup-fixture", version: "1" });
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { authorization: "Bearer " + token } },
+      fetch: async (url, init) => {
+        const input = new Request(url, init);
+        input.headers.set("host", origin.host);
+        return beta.handle(input);
+      },
+    }));
+    const tools = (await client.listTools()).tools.map(tool => tool.name);
+    assert.deepEqual(tools, [...queueTools, "vpn_protocol_install_plan", "apply_browser_approved_protocol_install", "vpn_protocol_install_status"]);
+    const call = async name => {
+      const output = await client.callTool({ name, arguments: {} });
+      assert.ok(!output.isError, JSON.stringify(output));
+      return JSON.parse(output.content[0].text);
+    };
+    const scope = pair ? { entry: "ikev2", exit: "xhttp" } : { method: kind, port: checked.port };
+    const { expires, ...plan } = await call("vpn_protocol_install_plan");
+    assert.deepEqual(plan, scope); assert.ok(expires > Date.now());
+    const applied = await call("apply_browser_approved_protocol_install");
+    assert.equal(applied.state, kind === "awg" ? "completed" : "running");
+    assert.equal(installs, 1);
+    assert.equal((await client.callTool({ name: "apply_browser_approved_protocol_install", arguments: {} })).isError, true);
+    pending.resolve(pair ? { state: "installed", pairId: "2".repeat(32) } : { state: "installed" });
+    await new Promise(resolve => setImmediate(resolve));
+    const status = await call("vpn_protocol_install_status");
+    assert.deepEqual(status, { ...(pair ? { entry: "ikev2", exit: "xhttp" } : { method: kind }), state: "completed" });
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), [...queueTools, "vpn_protocol_install_status"]);
+    assert.equal(installs, 1);
+    assert.equal((await request({ "x-rookstride-assistant-access": "revoke", "x-rookstride-assistant-mode": mode })).status, 204);
+    await assert.rejects(client.listTools(), { code: 401 });
+  });
+});
+
+test("assistant consent is unavailable by default and queue tickets are bound to their caller", async () => {
+  const closed = createBrowserBeta({ origin, receipts: {}, checkBrowser() {
+    throw new Error("A disabled consent endpoint must not require a challenge");
+  } });
+  const response = await closed.handle(new Request(new URL("/vpn/api", origin), { method: "POST", headers: {
+    host: origin.host, origin: origin.origin, "x-rookstride-beta": "1",
+    authorization: "Bearer " + session, "x-rookstride-assistant-access": "create",
+    "x-rookstride-assistant-mode": "single",
+  } }));
+  assert.equal(response.status, 404);
+
+  const queue = createBetaQueue();
+  const assistant = Symbol();
+  const { ticket } = queue.request(owner, "usage", session, true, assistant);
+  assert.equal(queue.request(owner, "usage", session, true).state, "busy");
+  assert.equal(queue.request(owner, "usage", session, true, Symbol()).ticket, undefined);
+  assert.equal(queue.ticketCommand(owner, ticket, "cancel").state, "expired");
+  assert.equal(queue.claim(owner, ticket, "usage", session), undefined);
+  assert.equal(queue.ticketCommand(owner, ticket, "poll", assistant).state, "granted");
+  queue.claim(owner, ticket, "usage", session, assistant)("completed");
+  assert.equal(queue.active(owner), false);
+});
 
 test("Ubuntu recovery binds both host keys and the approved job across a worker restart", (t) => {
   const folder = mkdtempSync(join(tmpdir(), "rookstride-beta-ubuntu-"));

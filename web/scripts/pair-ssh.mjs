@@ -46,8 +46,10 @@ export async function openRelayedPairSsh(peer, node) {
 }
 
 export const novemberPairDigest = "299dabcf6f7ec144d3abd19b8f43a54cbe20a5c42496e32ee77b45dd19ad1780";
+export const alpha14PairDigest = "7adff462e515e1646405707bc303b2ba07cbc824de84ebfe40199b82d98f3247";
 
-export async function loadPairRecipe(requestedDigest) {
+// Fresh browser pairs use the recipe carried by the published Android app.
+export async function loadPairRecipe(requestedDigest = alpha14PairDigest) {
   // Keep this list byte-equivalent to the Android gateway bundle. Additions
   // require updating the reviewed manifest and digest together.
   const root = webRoot();
@@ -55,8 +57,10 @@ export async function loadPairRecipe(requestedDigest) {
     await readFile(resolve(root, "src/lib/pair-recipe.json"), "utf8"),
   );
   const { paths } = manifest;
-  const previous = requestedDigest === novemberPairDigest;
-  const digest = previous ? novemberPairDigest : manifest.digest;
+  const november = requestedDigest === novemberPairDigest;
+  const historical = november || requestedDigest === alpha14PairDigest;
+  if (!historical && requestedDigest !== manifest.digest) throw new Error("pair recipe");
+  const digest = requestedDigest;
   if (
     !/^[a-f0-9]{64}$/.test(digest) ||
     !Array.isArray(paths) || paths.length < 1 || paths.length > 256
@@ -66,15 +70,15 @@ export async function loadPairRecipe(requestedDigest) {
   let size = 0;
   let routePins;
   for (const name of paths) {
-    if (previous && name === "server/owner_profile.py") continue;
+    if (november && name === "server/owner_profile.py") continue;
     if (
       typeof name !== "string" ||
       !/^(server|twohop|gateway|single)\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+$/.test(name) ||
       name.split("/").some((part) => part === "." || part === "..")
     ) throw new Error("pair recipe");
-    const sourcePath = previous && name === "server/rookstride/admin.py"
-      ? resolve(root, "scripts/recipe-compat/admin-299dabcf.py")
-      : resolve(root, "..", name);
+    let sourcePath = resolve(root, "..", name);
+    if (november && name === "server/rookstride/admin.py") sourcePath = resolve(root, "scripts/recipe-compat/admin-299dabcf.py");
+    if (historical && name === "server/deploy.py") sourcePath = resolve(root, "scripts/recipe-compat/deploy-7adff462.py");
     const bytes = await readFile(sourcePath);
     size += bytes.length;
     if (size > maxSourceBytes) throw new Error("pair recipe");
@@ -89,7 +93,7 @@ export async function loadPairRecipe(requestedDigest) {
     source.length > maxSourceBytes ||
     archive.length > maxArchiveBytes
   ) throw new Error("pair recipe");
-  return { digest, archive, routePins };
+  return { digest, archive, routePins, candidateDigest: manifest.digest };
 }
 
 export async function executePairRuntime(client, { topology, architecture, routePins, archive }) {

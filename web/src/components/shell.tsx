@@ -17,6 +17,7 @@ export function Header({ navigationOrigin = "", workspace = "/manage" }: { navig
           <Link href={`${navigationOrigin}/how-it-works`}>{copy.how}</Link>
           <Link href={workspace}>{copy.webApp}</Link>
           <Link href={`${navigationOrigin}/connect`}>{connect.navLabel}</Link>
+          <Link href={`${navigationOrigin}/docs`}>{copy.docs}</Link>
           <details className={styles.journalNav}>
             <summary>{copy.journal}</summary>
             <div>
@@ -53,6 +54,7 @@ export function Footer({ navigationOrigin = "", workspace = "/manage" }: { navig
             <Link href={`${navigationOrigin}/agents`}>{copy.agents}</Link>
           </div>
           <div>
+            <Link href={`${navigationOrigin}/docs`}>{copy.docs}</Link>
             <Link href={`${navigationOrigin}/providers`}>{copy.partner}</Link>
             <Link href={`${navigationOrigin}/status`} prefetch={false}>{copy.status}</Link>
             <a

@@ -2,16 +2,20 @@
 
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { useMessages } from "@/i18n/client";
-import { filterPresets, singleProtocolCatalog, singleVpnCatalog, webSupportReport } from "@/lib/gateway-input.mjs";
+import { singleProtocolCatalog, singleVpnCatalog, webSupportReport } from "@/lib/gateway-input.mjs";
 import { gatewayMessage } from "@/lib/gateway-messages";
 import { formatMessage } from "@/i18n/format";
 import styles from "./server-setup.module.css";
-import { AccountActions, AccountLabelEditor, AccountTable, ConnectionProfileAction, DnsPresetGuide, ProfileActions, ProfileDownloadOptions, type AccountLabels, type LabelChange, type ManagementArea } from "./guided-workspace";
+import { AccountActions, AccountLabelEditor, AccountTable, ConnectionProfileAction, DnsActivity, DnsPresetChoices, ProfileActions, ProfileDownloadOptions, type AccountLabels, type LabelChange, type ManagementArea } from "./guided-workspace";
 import type { DeviceExportTarget } from "@/lib/connection-bundle";
 import { SupportReport } from "./owner-workspace";
 import { Icon } from "./icons";
+import { WorkspaceAction } from "./workspace-action";
+import studio from "./workspace-access.module.css";
 import { showWorkspaceDetails } from "./gateway-frame";
 import { WorkerQueueStatus } from "./worker-queue";
+import { AssistantSetupAccess } from "./assistant-setup-access";
+import { AssistantSingleMaintenance, type MaintenanceAccess } from "./assistant-single-maintenance";
 
 type Service = "vpn" | "filter" | "resolver" | "firewall";
 type Preset = "standard" | "strong" | "strict";
@@ -69,6 +73,7 @@ type Props = {
 };
 
 type LifecycleProps = Props & {
+  maintenanceAssistant?: MaintenanceAccess & { refresh: () => void };
   compatibilityOnly: boolean;
   canRemove: boolean;
   isSingleProtocol: boolean;
@@ -81,6 +86,7 @@ type LifecycleProps = Props & {
 };
 
 type ProtocolProps = Props & {
+  assistantSetup?: { invite: string; session: string; label: string };
   installed: boolean;
   method: SingleMethod;
   practice?: boolean;
@@ -97,6 +103,7 @@ type ProtocolProps = Props & {
 export type SingleMethod = keyof typeof singleProtocolCatalog;
 
 export function ProtocolTools({
+  assistantSetup,
   busy,
   post,
   perform,
@@ -394,6 +401,7 @@ export function ProtocolTools({
               </button>
             </div>
           </fieldset>
+          {assistantSetup && <AssistantSetupAccess key={review.code} {...assistantSetup} mode="single" review={review.code} disabled={busy} />}
           <WorkerQueueStatus actions={["protocolApply"]} />
         </form>
       )}
@@ -403,7 +411,6 @@ export function ProtocolTools({
           {addAccountForm}
         </AccountActions>
       )}
-      {installed && <p role="status" className={styles.notice}>{notice}</p>}
       {installed && !guided && (
         <button
           className="button secondary"
@@ -435,6 +442,7 @@ export function ProtocolTools({
           {!guided && addAccountForm}
         </>
       )}
+      {installed && <p role="status" className={styles.notice}>{notice}</p>}
       {installed && !guided && (
         <ServerTools busy={busy} post={post} perform={perform} nativeProtocol />
       )}
@@ -443,6 +451,7 @@ export function ProtocolTools({
 }
 
 export function LifecycleTools({
+  maintenanceAssistant,
   compatibilityOnly,
   busy,
   post,
@@ -500,16 +509,13 @@ export function LifecycleTools({
   return (
     <section className={guided ? styles.managementPanel : styles.guests} aria-labelledby="gateway-lifecycle">
       <h3 id="gateway-lifecycle" tabIndex={-1}>{text.title}</h3>
-      <div className={guided ? styles.maintenanceList : undefined}>
+      <div className={guided ? studio.toolGrid : undefined}>
         {canRemove && !review && replacementMethods.length > 0 && (
-          <div className={guided ? styles.maintenanceItem : undefined}>
-            <details className={guided ? styles.serverRecord : undefined} open={suggestedReplacement ? true : undefined}>
-              <summary className={guided ? "button secondary" : undefined}>
-                {guided && <Icon name="tools" />}
-                {currentMethod && replacementMethods.includes(currentMethod)
-                  ? text.changeOrReinstallProtocol : text.changeProtocol}
-              </summary>
-              {guided && <p>{copy.workspace.maintenanceReplacement}</p>}
+            <details className={guided ? studio.disclosure : undefined} open={suggestedReplacement ? true : undefined}>
+              <summary>{guided ? <WorkspaceAction icon="Repeat2"
+                title={currentMethod && replacementMethods.includes(currentMethod) ? text.changeOrReinstallProtocol : text.changeProtocol}
+                hint={copy.workspace.maintenanceReplacement} /> :
+                currentMethod && replacementMethods.includes(currentMethod) ? text.changeOrReinstallProtocol : text.changeProtocol}</summary>
               <form onSubmit={(event) => {
                 event.preventDefault();
                 if (replacement && replacementMethods.includes(replacement)) prepareRemoval(replacement);
@@ -532,7 +538,6 @@ export function LifecycleTools({
                 </fieldset>
               </form>
             </details>
-          </div>
         )}
         {compatibilityOnly && (
           <div className={guided ? styles.maintenanceItem : "button-row"}>
@@ -549,13 +554,10 @@ export function LifecycleTools({
           </div>
         )}
         {canRemove && !review && (
-          <div className={guided ? styles.maintenanceItem : "button-row"}>
-            {guided && <p>{copy.workspace.maintenanceRemoval}</p>}
-            <button className="button secondary" type="button" disabled={busy} onClick={() => prepareRemoval()}>
-              {guided && <Icon name="stop" />}
-              {hasSiblingProtocols ? text.reviewProtocolRemoval : text.review}
-            </button>
-          </div>
+          <button className={guided ? studio.toolButton : "button secondary"} type="button" disabled={busy} onClick={() => prepareRemoval()}>
+            {guided ? <WorkspaceAction icon="ShieldMinus" title={hasSiblingProtocols ? text.reviewProtocolRemoval : text.review}
+              hint={copy.workspace.maintenanceRemoval} /> : hasSiblingProtocols ? text.reviewProtocolRemoval : text.review}
+          </button>
         )}
       </div>
       {canRemove && review && (
@@ -595,6 +597,10 @@ export function LifecycleTools({
             </div>
           </fieldset>
           <WorkerQueueStatus actions={["removeApply", "protocolRemove"]} />
+          {maintenanceAssistant && <><AssistantSingleMaintenance key={review.token} access={maintenanceAssistant}
+            review={review.token} kind="remove" disabled={busy} />
+            <button type="button" className="button quiet" disabled={busy} onClick={maintenanceAssistant.refresh}>
+              {copy.hostedAssistant.refreshServerState}</button></>}
         </form>
       )}
       <WorkerQueueStatus actions={["removeReview", "protocolRemoveReview", "ubuntuCheck"]} />
@@ -675,15 +681,17 @@ export function ServerTools({
   perform,
   nativeProtocol = false,
   reportMethod,
+  allowSessionControls = true,
   accountUsage = false,
-  sharedDns = false,
+  dnsMethods = [],
   area = "all",
   visible = true,
 }: Props & {
   nativeProtocol?: boolean;
   reportMethod?: SetupMethod;
+  allowSessionControls?: boolean;
   accountUsage?: boolean;
-  sharedDns?: boolean;
+  dnsMethods?: readonly SetupMethod[];
   area?: ManagementArea | "all";
   visible?: boolean;
 }) {
@@ -769,14 +777,15 @@ export function ServerTools({
 
   const showDns = area === "all" || area === "dns";
   const showUsage = area === "all" || area === "usage";
-  const showHealth = !nativeProtocol && (area === "all" || area === "overview");
-  const showReport = Boolean(reportMethod && area === "overview");
+  const showHealth = !nativeProtocol && (area === "all" || area === "overview" || area === "maintenance");
+  const showReport = Boolean(reportMethod && (area === "overview" || area === "maintenance"));
   return (
     <section hidden={!showDns && !showUsage && !showHealth && !showReport}
       className={area === "all" ? styles.guests : styles.managementPanel} aria-labelledby="gateway-tools">
       <h3 id="gateway-tools" tabIndex={-1}>
-        {area === "all" ? nativeProtocol ? text.protocolTitle : text.title : copy.workspace.areas[area]}
+        {area === "all" ? nativeProtocol ? text.protocolTitle : text.title : area === "maintenance" ? copy.studio.checks : copy.workspace.areas[area]}
       </h3>
+      {area === "dns" && <p>{copy.workspace.dnsIntro}</p>}
       {showUsage && area !== "all" && <p>{copy.workspace.usageNote}</p>}
       <div className="button-row">
         {showHealth && (
@@ -826,23 +835,14 @@ export function ServerTools({
         </div> : <p role="status">{copy.workspace.dnsLoading}</p>
       )}
       {showDns && (area === "all" || filter) && <form method="post" onSubmit={applyPreset}>
+        {area === "all" && <p>{copy.workspace.dnsIntro}</p>}
         <fieldset disabled={busy}>
-          <label>
-            {text.choose}
-            <select key={filter?.presets.join(",")} name="preset" required defaultValue={filter?.presets[0] ?? ""}>
-              <option value="" disabled>
-                {text.chooseOption}
-              </option>
-              {filterPresets.map((key) => (
-                <option key={key} value={key}>
-                  {text.presets[key as Preset]}
-                </option>
-              ))}
-            </select>
-          </label>
+          <DnsPresetChoices key={filter?.presets.join(",")} level={filter?.presets[0]} />
           <label className={styles.check}>
             <input type="checkbox" name="confirmed" required />
-            {nativeProtocol ? text.confirmSharedPreset : text.confirm}
+            {dnsMethods.length > 1 ? formatMessage(text.confirmSharedPreset, {
+              protocols: dnsMethods.map(method => singleVpnCatalog[method].name).join(", "),
+            }) : reportMethod === "ikev2" ? text.confirmIkePreset : text.confirm}
           </label>
           <button className={area === "all" ? "button secondary" : "button primary"} type="submit">
             {area !== "all" && <Icon name="check" />}
@@ -851,8 +851,6 @@ export function ServerTools({
         </fieldset>
         <WorkerQueueStatus actions={[filterAction]} intent="preset" />
       </form>}
-      {showDns && area !== "all" && <DnsPresetGuide />}
-      {showDns && sharedDns && <p>{text.sharedDns}</p>}
       {showReport && <SupportReport report={webSupportReport("single", "installed", reportMethod, undefined, services)} />}
       {showHealth && services && (
         <ul className={styles.plan}>
@@ -900,7 +898,7 @@ export function ServerTools({
       {showUsage && usage?.available && usage.accounts && (
         <TrafficByAccount title={text.accountUsage} accounts={usage.accounts} empty={text.noAccountUsage} />
       )}
-      {showUsage && area === "usage" && accountUsage && reportMethod === "ikev2" && <IkeUsageControls busy={busy} post={post} perform={perform} />}
+      {showUsage && area === "usage" && accountUsage && allowSessionControls && reportMethod === "ikev2" && <IkeUsageControls busy={busy} post={post} perform={perform} />}
       {showUsage && accountUsage && !nativeProtocol && usage && (
         <section className={styles.accountUsage}>
           {usage.monthly ? (
@@ -941,13 +939,7 @@ export function ServerTools({
               text.noPreset
             )}
           </p>
-          <section className={styles.dnsActivity} aria-label={copy.workspace.dnsActivity}>
-            <h4>{copy.workspace.dnsActivity}</h4>
-            <dl className={styles.vpnDetails}>
-              <div><dt>{text.queries}</dt><dd>{usageNumber.format(filter.queries)}</dd></div>
-              <div><dt>{text.blocked}</dt><dd>{usageNumber.format(filter.blocked)}</dd></div>
-            </dl>
-          </section>
+          <DnsActivity queries={filter.queries} blocked={filter.blocked} />
           {nativeProtocol && typeof filter.protectionEnabled === "boolean" && (
             <form method="post" onSubmit={applyProtection}>
               <fieldset disabled={busy}>

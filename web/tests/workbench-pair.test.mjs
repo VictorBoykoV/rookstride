@@ -155,21 +155,47 @@ test("replacement retains its candidate reservation through client testing and o
     },
   });
   const { session } = await run.post({ action: "pairAdopt", entry, exit });
+  const initialIdentity = run.assistantPairIdentity(session);
+  assert.equal(typeof initialIdentity, "symbol");
+  assert.equal(run.assistantPairIdentity("other"), undefined);
   const { review } = await run.post({ action: "pairExitReplacementReview", role: "entry", candidate }, session);
+  assert.equal(run.assistantPairIdentity(session), initialIdentity);
   assert.equal(reserveTargets([candidate.address]), undefined);
   await assert.rejects(run.post({ action: "pairReplacementApply", review, confirmed: false }, session), { status: 400 });
   assert.deepEqual(calls, []);
   await run.post({ action: "pairReplacementApply", review, confirmed: true }, session);
   assert.equal((await run.post({ action: "pairReplacementStatus", review }, session)).state, "clientCheck");
+  assert.equal(run.assistantPairIdentity(session), undefined);
   await assert.rejects(run.post({ action: "pairClose" }, session), { status: 409 });
   await assert.rejects(run.post({ action: "pairReplacementProfile", review, login: "owner" }, "other"), { status: 401 });
   assert.equal((await run.post({ action: "pairReplacementProfile", review, login: "owner" }, session)).filename, "fixture.conf");
   await run.post({ action: "pairReplacementFinish", review, operation: "accept", confirmed: true }, session);
   assert.equal((await run.post({ action: "pairReplacementStatus", review }, session)).state, "accepted");
+  const replacementIdentity = run.assistantPairIdentity(session);
+  assert.equal(typeof replacementIdentity, "symbol");
+  assert.notEqual(replacementIdentity, initialIdentity);
   assert.deepEqual(await run.post({ action: "pairManage" }, session), { entryHealthy: true });
   await run.post({ action: "pairClose" }, session);
+  assert.equal(run.assistantPairIdentity(session), undefined);
   assert.equal(typeof reserveTargets([candidate.address]), "function");
   assert.deepEqual(calls, ["prepare", "profile", "accept"]);
+});
+
+test("an unreadable pair rebuild journal withdraws the assistant identity until state is verified again", async () => {
+  let unreadable = false;
+  const api = fixture({ adopt: async () => plan, rebuild: { journalStatus() {
+    if (unreadable) throw new Error("journal unreadable");
+    return null;
+  } } });
+  const { session } = await api.post({ action: "pairAdopt", entry, exit });
+  const identity = api.assistantPairIdentity(session);
+  unreadable = true;
+  assert.equal(api.assistantPairIdentity(session), undefined);
+  unreadable = false;
+  const renewed = api.assistantPairIdentity(session);
+  assert.equal(typeof renewed, "symbol");
+  assert.notEqual(renewed, identity);
+  await api.post({ action: "pairClose" }, session);
 });
 
 test("an abandoned beta replacement expires while client verification is pending", async () => {
@@ -197,6 +223,34 @@ test("an abandoned beta replacement expires while client verification is pending
   const release = reserveTargets([entry.address, exit.address, candidate.address]);
   assert.equal(typeof release, "function", "the worker drops memory reservations; the independent receipt keeps the durable write lock");
   release();
+});
+
+test("rolling back a replacement cannot restore the old assistant grant", async () => {
+  const preparing = Promise.withResolvers();
+  const api = fixture({
+    betaSession: true, adopt: async () => plan,
+    allowExitReplacementReview: true, allowMemberReplacement: true,
+    memberReview: async () => ({
+      state: "candidateReady", entry: plan.entry, currentExit: plan.exit,
+      candidate: { address: candidate.address, os: "Ubuntu 24.04" }, topologyRevision: 1,
+      candidateReview: { ...plan, exit: candidate }, roster: "a".repeat(64), bridge: "b".repeat(64),
+    }),
+    replaceMember: async ({ action }) => action === "prepare" ? preparing.promise : { state: "rolledBack" },
+  });
+  const { session } = await api.post({ action: "pairAdopt", entry, exit });
+  const identity = api.assistantPairIdentity(session);
+  const { review } = await api.post({ action: "pairExitReplacementReview", candidate, role: "exit" }, session);
+  await api.post({ action: "pairReplacementApply", review, confirmed: true }, session);
+  assert.equal(api.assistantPairIdentity(session), undefined);
+  preparing.resolve({ state: "clientCheck", expectedExitIp: candidate.address });
+  await api.operation("pairReplacementApply", session);
+  await api.post({ action: "pairReplacementFinish", operation: "rollback", review, confirmed: true }, session);
+  assert.equal((await api.operation("pairReplacementFinish", session)).state, "rolledBack");
+  const afterRollback = api.assistantPairIdentity(session);
+  assert.equal(typeof afterRollback, "symbol");
+  assert.notEqual(afterRollback, identity);
+  assert.equal(api.assistantPairIdentity(session), afterRollback);
+  await api.post({ action: "pairClose" }, session);
 });
 
 test("protocol selection uses the verified pair session without sending credentials twice", async () => {

@@ -1,0 +1,108 @@
+.verified,
+.credentials,
+.memberForm {
+  display: grid;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.verified ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.verified li {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-block: 0.4rem;
+}
+
+.verified svg,
+.memberCommands svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: none;
+}
+
+.verified > button {
+  justify-self: start;
+}
+
+.credentials,
+.roleCard,
+.memberForm,
+.memberCommands > button {
+  padding: 1rem;
+  border: 1px solid var(--line, #deded9);
+  border-radius: 12px;
+  background: var(--paper, #fff);
+  overflow-wrap: anywhere;
+}
+
+.roleCards,
+.memberCommands {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .75rem;
+}
+
+.roleCard,
+.memberCommands > button {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  text-align: start;
+  gap: 0.3rem;
+}
+
+.memberCommands > button {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.memberCommands > button:hover,
+.memberCommands > button[aria-pressed="true"] {
+  border-color: var(--red, #a52c32);
+}
+
+.roleCard small,
+.memberCommands small,
+.setupKind {
+  color: var(--muted, #575b63);
+}
+
+.setupKind {
+  font-weight: 650;
+  font-size: .875rem;
+  margin-block: 0 .25rem;
+}
+
+.toolGrid, .memberCommands { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+.toolGrid { margin: 8px 0 16px; }
+.disclosure, .toolButton, .memberCommands > button { min-width: 0; padding: 0; background: white; border: 1px solid #d6d9df; border-radius: 10px; align-self: stretch; }
+.disclosure[open] { grid-column: 1/-1; padding: 0 14px 14px; }
+.disclosure[open] > summary { margin-inline: -14px; }
+.disclosure > summary { padding: 0; list-style: none; cursor: pointer; }
+.disclosure > summary::-webkit-details-marker { display: none; }
+.action { width: 100%; display: grid; grid-template-columns: 36px minmax(0,1fr) 15px; gap: 10px; align-items: center; min-height: 76px; padding: 12px 14px; text-align: start; }
+.action strong, .action small { display: block; }
+.action strong { color: var(--text); font-size: 15px; font-weight: 610; line-height: 1.3; }
+.action small { margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.45; font-weight: 400; }
+.actionIcon { display: grid; place-items: center; width: 36px; height: 38px; border-radius: 10px; background: #f5f6f8; color: var(--action); }
+.actionIcon svg, .action > svg { width: 16px; height: 16px; }
+.roleCard { border-color: #d9dce1; border-radius: 10px; background: #f8f9fa; padding: 12px 14px; }
+.roleCard bdi { font-family: ui-monospace, monospace; font-size: 12px; }
+.roleCards { grid-template-columns: minmax(0,1fr) minmax(0,1fr); column-gap: 30px; margin: 12px 0; position: relative; }
+.roleCards::after { content: "→"; position: absolute; inset-inline-start: 50%; top: 50%; transform: translate(-50%, -50%); }
+.setupKind { color: var(--action); font-size: 12px; font-weight: 570; }
+@container (max-width: 540px) {
+  .toolGrid, .memberCommands, .roleCards { grid-template-columns: 1fr; }
+  .roleCards { row-gap: 22px; }
+  .roleCards::after { transform: translate(-50%, -50%) rotate(90deg); }
+}
+
+.toolButton { font: inherit; cursor: pointer; }
+.toolButton:hover, .disclosure:has(> summary:hover) { border-color: var(--action); }

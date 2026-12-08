@@ -1,5 +1,7 @@
 "use client";
 
+import { AssistantPairReplacement } from "./assistant-pair-replacement";
+
 import { useEffect, useState, type FormEvent } from "react";
 import { formatMessage } from "@/i18n/format";
 import { useMessages } from "@/i18n/client";
@@ -8,7 +10,7 @@ import { pairProfileExtension, readServerRecord } from "@/lib/gateway-input.mjs"
 import { gatewayMessage } from "@/lib/gateway-messages";
 import { PasswordField, ServerConnectionFields, readServerConnection, useHostKeyReview } from "./server-connection-fields";
 import { useSshPasswordRenewal, type RenewedPassword } from "./ssh-password-renewal";
-import { savePairFile } from "./pair-management";
+import { PairRoleCommands, SamplePairServer, savePairFile, type SampleCandidate } from "./pair-management";
 import { WorkerQueueStatus } from "./worker-queue";
 
 type Role = "entry" | "exit";
@@ -30,7 +32,8 @@ export type RecoveryView = {
 type Request = (body: { action: string; [key: string]: unknown }, session?: string, signal?: AbortSignal) => Promise<Response>;
 
 export function PairMemberRecovery({ setup, view, setView, session, setSession, send, run, busy,
-  notify, accepted, cancel, onPasswordVerified }: {
+  notify, accepted, cancel, onPasswordVerified, initialRole, releaseManagement, sampleCandidate, assistantInvite }: {
+  assistantInvite?: string;
   setup?: OwnerSetup;
   view?: RecoveryView;
   setView: (v: RecoveryView) => void;
@@ -43,16 +46,19 @@ export function PairMemberRecovery({ setup, view, setView, session, setSession, 
   accepted: (signal: AbortSignal) => Promise<void>;
   cancel: () => void;
   onPasswordVerified?: RenewedPassword;
+  initialRole?: Role;
+  sampleCandidate?: SampleCandidate;
+  releaseManagement?: (signal: AbortSignal) => Promise<boolean>;
 }) {
   const copy = useMessages("manage");
   const text = copy.pair.replacement;
   const labels = copy.pair.missingMember;
   const [bookmark, setBookmark] = useState<Decision>();
-  const [choice, choose] = useState<Role>("exit");
+  const [choice, choose] = useState<Role | undefined>(initialRole);
   const [verified, confirmTraffic] = useState(false);
   const pin = useHostKeyReview();
   const renewal = useSshPasswordRenewal(onPasswordVerified);
-  const role = view?.role ?? choice;
+  const role = view?.role ?? choice ?? "exit";
   const retained = role === "entry" ? "exit" : "entry";
   const surviving = setup?.[retained];
   const retired = setup?.[role];
@@ -106,8 +112,9 @@ export function PairMemberRecovery({ setup, view, setView, session, setSession, 
       password: String(fields.get("survivorPassword") ?? "") };
     const login = String(fields.get("login") ?? "");
     run(async (signal) => {
-      if (!candidate.fingerprint && !await pin.review([{ label: formatMessage(labels.candidate, { role: choice }), connection: candidate }],
+      if (!candidate.fingerprint && !await pin.review([{ label: `New ${role} VPS`, connection: candidate }],
         (body) => send(body, undefined, signal), true)) return;
+      if (signal.aborted || releaseManagement && !await releaseManagement(signal)) return;
       const nodes = { [role]: candidate, [retained]: survivor };
       const body = { action: "pairRecoverReview", role, ...nodes, retired: retired.server, ...(role === "entry" && { login }) };
       const response = await renewal.check(nodes, () => send(body, undefined, signal), (request) => send(request, undefined, signal));
@@ -170,9 +177,10 @@ export function PairMemberRecovery({ setup, view, setView, session, setSession, 
   }
 
   return <section className="workspace-card">
-    <h3>{labels.title}</h3>
+    <h2>{choice || view ? `Replace unreachable ${role} VPS` : labels.title}</h2>
+    {setup && <p>{setup.label} · {copy.hosted.double}</p>}
     {pin.dialog}{renewal.dialog}
-    {!view && <details open={!setup || Boolean(bookmark)}><summary>{labels.reopen}</summary>
+    {!view && !initialRole && <details open={!setup || Boolean(bookmark)}><summary>{labels.reopen}</summary>
       <label>{labels.receipt}<input type="file" accept=".rookdecision,.json" disabled={busy}
         onChange={(event) => void openFile(event.currentTarget.files?.[0])} /></label>
       {bookmark && <form method="post" autoComplete="off" onSubmit={reconnect}><fieldset disabled={busy}>
@@ -183,19 +191,19 @@ export function PairMemberRecovery({ setup, view, setView, session, setSession, 
         <button className="button primary">{labels.reopenCheck}</button>
       </fieldset></form>}
     </details>}
-    {!view && !setup && <button type="button" className="button quiet" onClick={cancel}>{copy.pair.management.cancel}</button>}
-    {!view && setup && !bookmark && <form method="post" onSubmit={inspect} autoComplete="off">
+    {!view && (!setup || !choice) && <button type="button" className="button quiet" disabled={busy} onClick={cancel}>{copy.pair.management.cancel}</button>}
+    {!view && setup && !bookmark && !initialRole && <PairRoleCommands selected={choice} busy={busy} choose={choose} />}
+    {!view && setup && choice && !bookmark && <form key={choice} method="post" onSubmit={inspect} autoComplete="off">
       <fieldset disabled={busy}>
-        <label>{labels.choose}
-          <select value={choice} onChange={(event) => choose(event.target.value as Role)}>
-            <option value="exit">{copy.pair.exit}</option><option value="entry">{copy.pair.entry}</option>
-          </select>
-        </label>
         <p>{formatMessage(labels.previous, { retained: copy.pair[retained], survivor: surviving?.server.address ?? "", role: copy.pair[role], retired: retired?.server.address ?? "" })}</p>
-        <PasswordField key={role} name="survivorPassword" label={formatMessage(labels.survivorPassword, { role: copy.pair[retained] })}
-          defaultValue={surviving?.password} autoComplete="off" maxLength={512} required />
+        <p>{role === "exit" ? labels.exitImpact : copy.studio.entryImpact}</p>
+        {releaseManagement && <p>{copy.studio.recoveryHandoff}</p>}
+        {sampleCandidate ? <label>{formatMessage(labels.survivorPassword, { role: copy.pair[retained] })}
+          <input name="survivorPassword" value={copy.practice.examplePassword} readOnly /></label> :
+          <PasswordField key={role} name="survivorPassword" label={formatMessage(labels.survivorPassword, { role: copy.pair[retained] })}
+            defaultValue={surviving?.password} autoComplete="off" maxLength={512} required />}
         <h4>{formatMessage(labels.candidate, { role: copy.pair[role] })}</h4>
-        <ServerConnectionFields allowDiscovery allowEcdsa />
+        {sampleCandidate ? <SamplePairServer server={sampleCandidate(role)} /> : <ServerConnectionFields allowDiscovery allowEcdsa />}
         {role === "entry" && <label>{labels.account}<input name="login" defaultValue="admin" required maxLength={48}
           pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,47}" autoComplete="off" /></label>}
         <button className="button primary">{labels.check}</button>
@@ -221,12 +229,22 @@ export function PairMemberRecovery({ setup, view, setView, session, setSession, 
           <p>{labels.receiptHelp}</p>
         </div>}
         {role === "entry" && <button type="button" className="button secondary" disabled={busy} onClick={download}>{text.updatedProfile}</button>}
-        <p>{formatMessage(role === "entry" ? labels.checkEntry : labels.checkExit, { address: view.expectedExitIp ?? "" })}</p>
-        <label><input type="checkbox" checked={verified} onChange={(event) => confirmTraffic(event.target.checked)} /> {labels.confirm}</label>
-        <button type="button" className="button primary" disabled={busy || !verified} onClick={() => advance("accept")}>{formatMessage(labels.accept, { role: copy.pair[role] })}</button>
+        {sampleCandidate ? <><p>{copy.practicePair.deviceCheck}</p><p>{copy.studio.expected} · <bdi>{view.expectedExitIp}</bdi></p></> :
+          <p>{formatMessage(role === "entry" ? labels.checkEntry : labels.checkExit, { address: view.expectedExitIp ?? "" })}</p>}
+        <label><input type="checkbox" checked={verified} onChange={(event) => confirmTraffic(event.target.checked)} /> {sampleCandidate ? copy.practicePair.confirm : labels.confirm}</label>
+        <button type="button" className="button primary" disabled={busy || !verified} onClick={() => advance("accept")}>{sampleCandidate ? copy.practicePair.accept : formatMessage(labels.accept, { role: copy.pair[role] })}</button>
       </>}
       {view.state === "attention" && view.attempted === "prepare" && <p role="status">{text.attention}
         <button type="button" className="button secondary" disabled={busy} onClick={() => advance("prepare")}>{text.resume}</button></p>}
+      {assistantInvite !== undefined && <AssistantPairReplacement invite={assistantInvite} session={session} role={role}
+        review={view.review} label={copy.pair[role] + " · " + view.pair[role].address} lost progress={view}
+        busy={busy} verified={verified} refresh={() => run(async signal => {
+          const response = await send({ action: "pairStatus" }, session, signal);
+          if (!response.ok || signal.aborted) return;
+          const status = await response.json();
+          if (status.state === "installed") await accepted(signal);
+          else if (status.recovery?.review === view.review) setView(status.recovery);
+        })} />}
     </div>}
   </section>;
 }

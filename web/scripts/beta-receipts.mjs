@@ -59,6 +59,8 @@ export function openBetaReceipts(ledgerPath, now = Date.now) {
     }
     const recordUbuntu = database.prepare("INSERT INTO ubuntu_recovery VALUES (?, ?)");
     const findUbuntu = database.prepare("SELECT receipt FROM ubuntu_recovery WHERE binding = ?");
+    const readUbuntu = database.prepare(`SELECT state FROM receipts JOIN ubuntu_recovery ON receipt = id
+      WHERE binding = ? AND action = 'ubuntuApply' AND (expires IS NULL OR expires > ?)`);
     const insert = database.prepare("INSERT INTO receipts VALUES (?, ?, ?, 'running', NULL)");
     const lock = database.prepare("INSERT INTO pending_targets VALUES (?, ?)");
     const isLocked = database.prepare("SELECT receipt FROM pending_targets WHERE target = ?");
@@ -190,6 +192,11 @@ export function openBetaReceipts(ledgerPath, now = Date.now) {
       knowsUbuntuRecovery(value) {
         const binding = ubuntuBinding(value);
         return Boolean(binding && findUbuntu.get(binding));
+      },
+      readUbuntuRecovery(value) {
+        const binding = ubuntuBinding(value);
+        if (!binding) return;
+        return readUbuntu.get(binding, now());
       },
       finishUbuntuRecovery(value, state) {
         const binding = ubuntuBinding(value);

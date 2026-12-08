@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { rootCertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import test from "node:test";
 import { executePairRequest, executePairRuntime, loadPairRecipe } from "../scripts/pair-ssh.mjs";
 import { createPairRuntime, pairArchiveDigest, pairRestoreStages, pairStages } from "../src/lib/pair-deployment.mjs";
@@ -30,6 +33,14 @@ const config = [
   "AllowedIPs = 0.0.0.0/0, ::/0",
   "",
 ].join("\n");
+
+// Stream archive inputs so Python can finish reading stdin even when the full suite is busy.
+const execFileAsync = promisify(execFile);
+async function checkPythonArchive(args, archive) {
+  const command = execFileAsync("python3", args, { timeout: 60_000 });
+  const [result] = await Promise.all([command, pipeline(Readable.from([archive]), command.child.stdin)]);
+  return result;
+}
 
 function nativeProfile(protocol, login) {
   if (protocol === "awg") return { format: protocol, content: config };
@@ -67,6 +78,7 @@ function nativeProfile(protocol, login) {
 function fixture(testRequest, {
   machines = { entry: "1".repeat(64), exit: "2".repeat(64) },
   architectures = { entry: "x86_64", exit: "aarch64" },
+  loadRecipe = async () => ({ digest, archive: Buffer.from("fixture archive"), routePins: Buffer.from("fixture pins") }),
   loadRuntime = async (architecture) => Buffer.from(architecture),
   transferReady = true,
   cachedRuntime = [],
@@ -99,7 +111,7 @@ function fixture(testRequest, {
       return { role, destroy: () => closed.push(role) };
     },
     eligibleTarget: (address) => address === entry.address || address === exit.address || allowCandidate && address === candidate.address,
-    loadRecipe: async () => ({ digest, archive: Buffer.from("fixture archive"), routePins: Buffer.from("fixture pins") }),
+    loadRecipe,
     loadRuntime,
     async transferRuntime({ role }, { topology: req, architecture, archive, routePins }) {
       assert.equal(routePins.toString(), "fixture pins");
@@ -200,7 +212,7 @@ function fixture(testRequest, {
       if (req.command === "preflight") return { ready: true, role: req.role };
       if (req.command === "start") {
         if (req.action === "bootstrap") owners[role] = {
-          pairId: req.pair, role, bundle: digest,
+          pairId: req.pair, role, bundle,
           ...(req.entry_protocol !== "awg" && { entryProtocol: req.entry_protocol }),
           ...(req.exit_protocol !== "awg" && { exitProtocol: req.exit_protocol }),
         };
@@ -503,11 +515,12 @@ test("refuses an exit transport that does not match the reviewed protocol and ad
   assert.ok(!f.calls.some(({ mode }) => mode === "resolver"));
 });
 
-test("the upload manifest is byte-identical to the reviewed Android source digest", async () => {
-  const { digest: actual, archive } = await loadPairRecipe();
+test("the candidate archive is byte-identical to the native Android source digest", async () => {
+  const { candidateDigest } = await loadPairRecipe();
+  const { digest: actual, archive } = await loadPairRecipe(candidateDigest);
   const wrapper = fileURLToPath(new URL("../scripts/pair_remote.py", import.meta.url));
   const project = fileURLToPath(new URL("../../", import.meta.url));
-  const result = spawnSync("python3", [
+  const result = await checkPythonArchive([
     "-B", "-c", `
 import runpy, sys, tempfile
 from pathlib import Path
@@ -522,8 +535,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert pair.source_digest(target) == expected
 print(expected)
 `, project, wrapper,
-  ], { input: archive, encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
+  ], archive);
   assert.equal(result.stdout.trim(), actual);
 });
 
@@ -704,7 +716,7 @@ test("runtime identities are scoped to each pinned pair role and disclose only v
 });
 
 test("the last reviewed recipe remains manageable only on matching installed roles", async () => {
-  const run = fixture();
+  const run = fixture(undefined, { loadRecipe: loadPairRecipe });
   const current = await run.review();
   await run.deploy(current);
   const previous = "445261dd249dade8e65665df9fff4abf3facfa2a41f038ae427244a1b6c62691";
@@ -719,6 +731,27 @@ test("the last reviewed recipe remains manageable only on matching installed rol
   run.owners.exit.bundle = digest;
   await assert.rejects(run.adopt(), { code: "ownership-mismatch", uncertain: false });
 });
+
+for (const generation of ["published", "candidate"]) {
+test(`a ${generation} Android pair opens and restores using its reviewed recipe`, async () => {
+  const browser = await loadPairRecipe();
+  const installed = generation === "published" ? browser.digest : browser.candidateDigest;
+  const existing = fixture(undefined, { loadRecipe: loadPairRecipe });
+  const current = await existing.review();
+  await existing.deploy(current);
+  for (const owner of Object.values(existing.owners)) owner.bundle = installed;
+  const opened = await existing.adopt();
+  assert.equal(opened.bundle, installed);
+  const archive = await existing.manage("capturePairRecovery", opened);
+  const clean = fixture(undefined, { loadRecipe: loadPairRecipe });
+  const restored = await clean.restore(archive, { expectedBundle: installed });
+  assert.equal(restored.review.bundle, installed);
+  assert.ok(clean.calls.filter(call => call.bundle).every(call => call.bundle === installed));
+  const unknown = fixture(undefined, { loadRecipe: loadPairRecipe });
+  await assert.rejects(unknown.restore(archive, { expectedBundle: "f".repeat(64) }), { code: "recipe-unavailable" });
+  assert.deepEqual(unknown.calls, []);
+});
+}
 
 test("grant and revoke use reviewed revisions and profiles are scoped to enabled entry accounts", async () => {
   const run = fixture();
@@ -1039,7 +1072,7 @@ test("fresh remote archive validation uses the native cryptographic checks", asy
   const { digest, archive } = await loadPairRecipe();
   const wrapper = fileURLToPath(new URL("../scripts/pair_remote.py", import.meta.url));
   const project = fileURLToPath(new URL("../../", import.meta.url));
-  const result = spawnSync("python3", [
+  await checkPythonArchive([
     "-B", "-c", `
 import io, runpy, sys
 from pathlib import Path
@@ -1064,8 +1097,7 @@ try:
 except wrapper['PairRejected'] as error:
     assert str(error) == 'invalid-recovery'
 `, project, wrapper, process.execPath, digest,
-  ], { input: archive, encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
+  ], archive);
 });
 
 test("native complete restore receipts reconcile without replaying identity writes", () => {

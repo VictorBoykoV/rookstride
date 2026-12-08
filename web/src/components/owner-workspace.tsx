@@ -156,10 +156,9 @@ function needsSshPassword({ entry, exit }: OwnerSetup) {
   return !entry.password || Boolean(exit && !exit.password);
 }
 
-export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRename, onRemove, onChecking, onCheck }: {
+export function OwnerWorkspace({ setups, checks, onLoad, onOpen, onRename, onRemove, onChecking, onCheck }: {
   setups: OwnerSetup[];
   checks: Record<string, string>;
-  onConnect: () => void;
   onLoad: (setups: OwnerSetup[]) => boolean;
   onOpen: (setup: OwnerSetup) => void;
   onRename: (setup: OwnerSetup, label: string) => void;
@@ -174,6 +173,10 @@ export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRe
   const [checkingMode, setCheckingMode] = useState<"single" | "pair" | null>(null);
   const checking = checkingMode !== null;
   const blocked = busy || checking || pending !== null;
+  useEffect(() => {
+    onChecking(blocked);
+    return () => onChecking(false);
+  }, [blocked, onChecking]);
   const singleQueue = useWorkerQueue(true, "single");
   const pairQueue = useWorkerQueue(true, "pair");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -269,7 +272,6 @@ export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRe
 
   async function checkAll() {
     if (busy || checking) return;
-    onChecking(true);
     setMessage("");
     const start = Math.max(0, setups.findIndex(({ entry }) => entry.server.address === remainingFrom.current));
     remainingFrom.current = undefined;
@@ -332,19 +334,17 @@ export function OwnerWorkspace({ setups, checks, onConnect, onLoad, onOpen, onRe
       }
     } finally {
       setCheckingMode(null);
-      onChecking(false);
     }
   }
 
   return <section className={styles.ownerWorkspace} aria-label={copy.savedSetups}>
+    <p>{copy.openHelp}</p>
     <div className="button-row">
       <button type="button" ref={fileButton} className="button primary" disabled={busy || checking}
         onClick={() => fileInput.current?.click()}>{copy.openAccess}</button>
-      <button type="button" className="button secondary" disabled={blocked} onClick={onConnect}>{copy.connectManually}</button>
       <input id="owner-workspace-file" ref={fileInput} type="file" accept=".rookaccess,.json,application/json"
         hidden disabled={busy || checking} onChange={(event) => void select(event.currentTarget.files?.[0])} />
     </div>
-    <p>{copy.openHelp}</p>
     {pending?.kind === "locked" && <form method="post" autoComplete="off" onSubmit={(event) => void unlock(event)}>
       <p className={styles.ownerFilename} id="owner-import-file">{pending.filename}</p>
       <label>{copy.passphrase}

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { setImmediate as flush } from "node:timers/promises";
 import test from "node:test";
 import { androidRelease } from "../src/lib/android-release.mjs";
+import { docs } from "../src/i18n/en/docs.ts";
 import {
   configuredPilotMethods,
   configuredUserTargetPolicy,
@@ -91,6 +92,7 @@ test("public reading only permits named pages and single-file asset routes", () 
     "/agents",
     "/comics/story-1",
     "/connect",
+    "/docs",
     "/how-it-works",
     "/journal/caf%C3%A9",
     "/manage",
@@ -119,6 +121,9 @@ test("public reading only permits named pages and single-file asset routes", () 
     "/api/local-status",
     "/api/preview/inspect",
     "/manage/server",
+    "/docs/internal",
+    "/docs/assistant/private",
+    "/docs/android/unpublished",
     androidRelease.arm64.sitePath.replace("-arm64.apk", "-universal.apk"),
     "/downloads/other.apk",
     "/.private/cms.sqlite",
@@ -132,6 +137,17 @@ test("public reading only permits named pages and single-file asset routes", () 
     "/api/media/file/another/path.png",
   ])
     assert.equal(publicReaderRoute(path, "GET"), false, path);
+});
+
+test("the reader and sitemap admit exactly the published documentation pages", () => {
+  const paths = docs.pages.map(({ path }) => path ? `/docs/${path}` : "/docs");
+  const indexed = indexableSitePaths.filter(path => path === "/docs" || path.startsWith("/docs/"));
+  assert.deepEqual(indexed.toSorted(), paths.toSorted());
+  for (const path of paths) {
+    assert.equal(publicReaderRoute(path, "GET"), true, path);
+    assert.equal(publicReaderRoute(path, "HEAD"), true, path);
+    assert.equal(publicReaderRoute(path, "POST"), false, path);
+  }
 });
 
 test("discovery files require the canonical reader role and its configured HTTPS origin", (context) => {
@@ -675,6 +691,9 @@ test("an opted-in fixed invitation reviews and reopens replacements only on its 
   assert.deepEqual(seen, []);
   const { session, pair } = await service.post(adopt);
   assert.equal(pair.memberReplacement, true);
+  const enrolledIdentity = service.assistantPairIdentity(session);
+  assert.equal(typeof enrolledIdentity, "symbol");
+  assert.equal(service.assistantPairIdentity("foreign-session"), undefined);
   const review = { action: "pairExitReplacementReview", role: "exit", candidate: node(spare) };
   await assert.rejects(service.post({ ...review, candidate: node(foreign) }, session), { status: 400 });
   await assert.rejects(service.post({ ...review, candidate: { ...node(spare), fingerprint: foreign.fingerprint } }, session), { status: 400 });
@@ -682,6 +701,8 @@ test("an opted-in fixed invitation reviews and reopens replacements only on its 
   await service.post({ action: "pairClose" }, session);
   const reopened = await service.post({ ...adopt, exit: node(spare) });
   assert.equal(reopened.pair.exit.address, spare.address);
+  assert.notEqual(service.assistantPairIdentity(reopened.session), enrolledIdentity);
+  assert.equal(service.assistantPairIdentity(session), undefined);
   await service.post({ action: "pairClose" }, reopened.session);
   assert.deepEqual(seen, [exit.address, spare.address, spare.address]);
   assert.throws(() => createEnrolledPairService({ entry, exit }, undefined, { allowMemberReplacement: true }));
@@ -776,12 +797,14 @@ test("hosted rebuild reattaches the same operation after restart and admits only
   );
   assert.equal((await send()).headers.get("X-Rookstride-Pair-Rebuild"), "1");
   const { session } = await (await send({ action: "pairAdopt", ...originalNodes })).json();
+  assert.equal(typeof current.assistantPairIdentity(session), "symbol");
   const review = { action: "pairRebuildReview", entryUbuntu: "24.04", exitUbuntu: "26.04", archive, password, confirmed: true };
   assert.equal((await send(review, session, { recovery: false })).status, 413);
   assert.equal((await send(review, "x".repeat(43))).status, 413);
   assert.equal((await send({ ...review, action: "pairRebuildStatus" }, session)).status, 413);
   const approved = await (await send(review, session)).json();
   assert.equal(approved.operation, operation);
+  assert.equal(current.assistantPairIdentity(session), undefined);
   assert.deepEqual(Object.keys(approved.exit), ["ubuntu", "boot", "diskBytes", "fingerprint"]);
   assert.doesNotMatch(JSON.stringify(approved), /ssh-fixture|archive-passphrase|job/);
   const start = { action: "pairRebuildStart", operation, confirmation: pairRebuildConfirmation };
@@ -789,6 +812,7 @@ test("hosted rebuild reattaches the same operation after restart and admits only
   assert.equal((await send({ ...start, operation: "b".repeat(32) }, session)).status, 409);
   const begun = await (await send(start, session)).json();
   assert.equal(begun.state, "rebuilding");
+  assert.equal(current.assistantPairIdentity(session), undefined);
   assert.deepEqual(begun.progress, { role: "exit", state: "rebooting" });
   assert.equal((await send(start, session)).status, 409);
   assert.equal((await send({ action: "pairClose" }, session)).status, 409);

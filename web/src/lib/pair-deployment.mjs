@@ -1,6 +1,6 @@
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { executePairRequest, executePairRuntime, loadPairRecipe, novemberPairDigest, openRelayedPairSsh, pairRemoteRejections } from "../../scripts/pair-ssh.mjs";
+import { alpha14PairDigest, executePairRequest, executePairRuntime, loadPairRecipe, novemberPairDigest, openRelayedPairSsh, pairRemoteRejections } from "../../scripts/pair-ssh.mjs";
 import { openSsh, verifiedRouteArchive } from "../../scripts/gateway-ssh.mjs";
 import { accountCreationFields, accountLabelFields, isMixedPairEntry, isMixedPairExit, pairEntryPorts, pairExitPorts, pairProfileExtension, readServerRecord, ubuntuVersions, validAccountLabel, validVpnPassword } from "./gateway-input.mjs";
 import { publicDestination } from "./gateway-service.mjs";
@@ -14,6 +14,7 @@ const readTimeoutMs = 100_000;
 const managementTimeoutMs = 3 * 60_000;
 const removeTimeoutMs = 5 * 60_000;
 const maxRecoveryBytes = 2 * 1024 * 1024 - 56;
+const managementOnlyDigest = "445261dd249dade8e65665df9fff4abf3facfa2a41f038ae427244a1b6c62691";
 const hex32 = /^[a-f0-9]{32}$/;
 const hex64 = /^[a-f0-9]{64}$/;
 const loginPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
@@ -328,7 +329,11 @@ export function createPairRuntime({
     };
     try {
       signal.throwIfAborted();
-      let recipe = await loadRecipe(options.review?.bundle).catch(() => fail("recipe-unavailable"));
+      // The oldest manageable pair uses the code already installed on its nodes.
+      // Its recipe is unavailable for uploading, resuming or restoring.
+      const requested = options.expectedBundle ?? options.review?.bundle;
+      const managementOnly = !options.expectedBundle && requested === managementOnlyDigest;
+      let recipe = await loadRecipe(managementOnly ? undefined : requested).catch(() => fail("recipe-unavailable"));
       if (!hex64.test(recipe?.digest ?? "") || !Buffer.isBuffer(recipe.archive))
         fail("recipe-unavailable");
       const open = async (role, peer) => {
@@ -446,8 +451,9 @@ export function createPairRuntime({
     const { recipe, probes, fail } = context;
     // The previous reviewed bundle can still manage an installed pair. Never
     // use a different recipe to continue its installation or restore.
-    const previousBundle = "445261dd249dade8e65665df9fff4abf3facfa2a41f038ae427244a1b6c62691";
-    if (review.bundle !== recipe.digest && !(installed && [previousBundle, novemberPairDigest].includes(review.bundle)))
+    const manageable = [managementOnlyDigest, novemberPairDigest, alpha14PairDigest];
+    if (hex64.test(recipe.candidateDigest ?? "")) manageable.push(recipe.candidateDigest);
+    if (review.bundle !== recipe.digest && !(installed && manageable.includes(review.bundle)))
       fail("review-mismatch");
     for (const role of ["entry", "exit"]) {
       if (

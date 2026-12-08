@@ -3,7 +3,7 @@
 MCP (Model Context Protocol) lets an assistant discover tools and call them when
 you ask a question. The MCP server URL tells the assistant where to find
 Rookstride’s tools. You enter your own VPS address later if you choose to
-manage a real VPN.
+manage a real VPN. [Online connection guide](https://rookstride.com/docs/assistant) · [MCP architecture](https://rookstride.com/docs/mcp-architecture)
 
 ## Try the public example
 
@@ -49,21 +49,21 @@ Your assistant starts the connector on your computer. When you request a
 change, open its generated review in a separate terminal. It identifies the
 servers and action you are approving.
 
-**In an enrolled hosted workspace.** Authenticated remote management is in
-private testing. Open **Overview → Assistant access** for the VPN. For a
-registered OAuth client, use **Copy sign-in URL**. Its path is `/vpn/mcp`
-on your workspace’s domain. The client ID and exact callback URL must match the
-registration for that workspace. Sign in through your assistant to open
+**In an enabled hosted workspace.** Open **Overview → Assistant access** for
+the VPN to see the connection methods available for this setup. For a registered
+OAuth client, choose **Copy sign-in URL** and paste that full address into the
+client’s remote MCP settings. The client ID and exact callback URL must match
+the registration for that workspace. Sign in through your assistant to open
 Rookstride’s approval screen in a browser. Review the setup, client and
 requested permissions.
 
-For manual token access, choose **Copy token access URL** instead. The path is
-`/vpn/api`. Create the assistant grant in that workspace and enter its token
-in your client's bearer-token setting. Keep it out of chat and the URL.
+For manual token access, choose **Copy token access URL** and paste it into
+your client’s remote MCP settings. Choose **Create assistant access** in the
+workspace and paste the token into your client’s private bearer-token field.
 
 ![Example Assistant access panel with separate URL fields and copy buttons for browser sign-in and token access](../web/public/brand/assistant-workspace-access.webp)
 
-*Private workspace preview. The addresses shown use a sample domain. Copy the
+*Example workspace. The addresses shown use a sample domain. Copy the
 address from your own enabled workspace.*
 
 Enter the VPS credentials in the workspace. The worker checks the approved SSH

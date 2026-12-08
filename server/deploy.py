@@ -22,11 +22,28 @@ from ubuntu_support import require as require_ubuntu
 ROOT=Path('/opt/rookstride')
 STATE=Path('/var/lib/rookstride')
 JOBS=STATE/'jobs'
+MANAGEMENT_LOCK=Path('/run/rookstride-management.lock')
+SYSTEM_SLICE=Path('/sys/fs/cgroup/system.slice')
+INTERRUPTED_PHASE='Installation was interrupted on the VPS. Inspect it before starting again.'
 
 
-def state(job,value):
-    value['updated']=time.time()
-    atomic(job/'status.json',json.dumps(value))
+def state(job,value,expected=None):
+    # The job directory is stable even when the receipt is atomically replaced.
+    fd=os.open(job,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        if expected is not None:
+            current=json.loads((job/'status.json').read_text())
+            if current!=expected:return current
+        value['updated']=time.time()
+        atomic(job/'status.json',json.dumps(value))
+        return value
+    finally:
+        os.close(fd)
+
+
+def unconfirmed_interruption(receipt):
+    return receipt.get('state')=='failed' and receipt.get('phase')==INTERRUPTED_PHASE and receipt.get('workerStatus')!='stopped'
 
 
 def validate(req,enroll=False):
@@ -56,11 +73,12 @@ def start(req):
     if req.get('mode') not in ('install','enroll'): raise ValueError('Invalid deployment mode')
     validate(req,enroll)
     JOBS.mkdir(mode=0o700,parents=True,exist_ok=True)
-    with Path('/run/rookstride-management.lock').open('a') as lock:
+    with MANAGEMENT_LOCK.open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         for p in list(JOBS.glob('*/status.json'))+list(Path('/var/lib/rookstride-single/jobs').glob('*/status.json')):
             previous=json.loads(p.read_text())
-            if previous.get('state') in ('starting','running'):
+            interrupted=p.parent.parent==JOBS and unconfirmed_interruption(previous)
+            if previous.get('state') in ('starting','running') or interrupted and installer_observation(p.parent.name)!='stopped':
                 raise ValueError('An installation is already recorded as running. Check its status first.')
         ident=uuid.uuid4().hex
         job=JOBS/ident; job.mkdir(mode=0o700)
@@ -171,15 +189,56 @@ def execute(ident):
         (job/'vpn-password').unlink(missing_ok=True)
 
 
+def installer_observation(ident):
+    unit='rookstride-install-'+ident+'.service'
+    fields=('LoadState','ActiveState','SubState','MainPID','ControlPID','Job')
+    try:
+        probe=subprocess.run(['systemctl','show',unit,'--all','--property='+','.join(fields)],
+                             capture_output=True,text=True,timeout=5)
+        if probe.returncode:return 'unavailable'
+        observed=dict(line.split('=',1) for line in probe.stdout.splitlines())
+        if set(observed)!=set(fields):return 'unavailable'
+        if observed['LoadState']=='loaded' and observed['ActiveState'] in ('active','activating','deactivating','reloading'):
+            return 'live'
+        state_tuple=(observed['LoadState'],observed['ActiveState'],observed['SubState'])
+        if (state_tuple not in {('loaded','inactive','dead'),('loaded','failed','failed'),('not-found','inactive','dead')}
+                or observed['MainPID']!='0' or observed['ControlPID']!='0' or observed['Job']):
+            return 'unavailable'
+        # A manager reload can temporarily lose sight of a still-running process.
+        # systemd-run starts our system service in system.slice, also for old jobs.
+        if not (SYSTEM_SLICE/'cgroup.events').is_file():return 'unavailable'
+        try:
+            events=(SYSTEM_SLICE/unit/'cgroup.events').read_text()
+        except FileNotFoundError:
+            return 'stopped' if not (SYSTEM_SLICE/unit).exists() else 'unavailable'
+        populated=dict(line.split() for line in events.splitlines()).get('populated')
+        return {'0':'stopped','1':'live'}.get(populated,'unavailable')
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return 'unavailable'
+
+
 def status(ident):
     if not re.fullmatch(r'[a-f0-9]{32}',ident): raise ValueError('Invalid job identifier')
     job=JOBS/ident
     result=json.loads((job/'status.json').read_text())
-    if result['state'] in ('starting','running'):
-        active=subprocess.run(['systemctl','is-active','--quiet','rookstride-install-'+ident]).returncode==0
-        if not active and time.time()-result['updated']>15:
-            result.update(state='failed',phase='Installation was interrupted on the VPS. Inspect it before starting again.')
-            state(job,result)
+    if unconfirmed_interruption(result):
+        # Previous readers could write this exact message while the installer was alive.
+        observed=installer_observation(ident)
+        current=json.loads((job/'status.json').read_text())
+        if current==result and observed!='stopped':
+            return {**current,'state':'running','phase':'Checking the recorded installation on the VPS.','workerStatus':observed}
+        return current
+    if result['state'] in ('starting','running') and time.time()-result['updated']>15:
+        with MANAGEMENT_LOCK.open('a') as lock:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return json.loads((job/'status.json').read_text())
+            observed=installer_observation(ident)
+            if observed=='stopped':
+                failed={**result,'state':'failed','phase':INTERRUPTED_PHASE,'workerStatus':'stopped'}
+                return state(job,failed,expected=result)
+            current=json.loads((job/'status.json').read_text())
+            if current==result and observed=='unavailable':return {**current,'workerStatus':'unavailable'}
+            return current
     # Logs remain root-only on the VPS. Do not copy package-manager output into public telemetry.
     return result
 

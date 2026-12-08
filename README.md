@@ -34,7 +34,7 @@ Rookstride sets up and manages a VPN on your own Ubuntu VPS. The Android app
 includes ten connection methods, account management and experimental Double VPN.
 See the [device guide](https://rookstride.com/connect) for supported clients and
 profile formats. The website offers a browser demo, a public VPN workspace and
-assistant setup. [Rookstride website](https://rookstride.com) · [VPN workspace](https://web.rookstride.com/) · [Assistant setup](https://rookstride.com/agents)
+assistant setup. [Rookstride Docs](https://rookstride.com/docs) · [VPN workspace](https://web.rookstride.com/) · [Connect an AI assistant](https://rookstride.com/docs/assistant)
 
 **Android 0.4.0-alpha14** requires Android 8 or later. ARM64 is the recommended
 download for most Android phones.
@@ -214,6 +214,9 @@ route and use dedicated test servers. [Pair contract and test scope](docs/PAIR-M
 | [Public VPN workspace](https://web.rookstride.com/) | Verify your browser, then sign in to Ubuntu servers you control to set up or manage Single VPN or Double VPN. |
 | [Local browser app](web/README.md#start-locally) | Manage your own single server or Double VPN from a loopback workspace. |
 | [Agent setup](https://rookstride.com/agents) | Use read-only examples over public MCP or run the local operator connector for real, approved actions. |
+
+Read the online manuals for your Android release and find the licenses and
+corresponding source for each component. [Versions](https://rookstride.com/docs/versions) · [Licensing and source](https://rookstride.com/docs/licensing)
 
 [Connect an AI assistant](docs/CONNECT-AN-ASSISTANT.md) includes the public MCP URL,
 a first request to try, and the owner approval and profile download steps for an
