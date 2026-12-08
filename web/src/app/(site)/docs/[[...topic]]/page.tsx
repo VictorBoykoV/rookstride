@@ -35,6 +35,6 @@ export default async function Docs({ params, searchParams }: Props) {
   const root = webRuntimeRole() === "workstation" && process.env.ROOKSTRIDE_WEB_ROOT;
   const operator = root
     ? { nodePath: process.execPath, runnerPath: resolve(root, "scripts/mcp-gateway.mjs") }
-    : { nodePath: "/path/to/node24", runnerPath: "/path/to/rookstride/web/scripts/mcp-gateway.mjs" };
+    : undefined;
   return <DocsReader page={page} initialHost={initialHost ?? "Codex"} previewUrl={new URL("/mcp", origin).href} operator={operator} />;
 }

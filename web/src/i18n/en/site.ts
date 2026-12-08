@@ -524,7 +524,7 @@ export const site = {
     prepare: "{guide} from the reviewed public source on macOS or Linux. Install the dependencies and create the private target file with verified SSH fingerprints.",
     operatorGuide: "Prepare the local connector",
     open: "Open {file} in your {host} setup.",
-    merge: "Replace the example paths with absolute paths on this computer. Merge the settings with your existing configuration.",
+    merge: "Replace the uppercase placeholders with absolute paths on your computer. Run node -p process.execPath with Node 24 to find the executable. The gateway script is scripts/mcp-gateway.mjs in the Rookstride web directory. Merge the settings with your existing configuration.",
     reload:
       "Reload your assistant’s MCP connections, then ask it to inspect the server.",
     settings: "Connection settings for {host}",

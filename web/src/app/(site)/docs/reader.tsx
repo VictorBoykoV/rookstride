@@ -95,7 +95,7 @@ export function DocsReader({ page, initialHost, previewUrl, operator }: {
   page: DocPage;
   initialHost: Host;
   previewUrl: string;
-  operator: { nodePath: string; runnerPath: string };
+  operator?: { nodePath: string; runnerPath: string };
 }) {
   const isHome = page.path === "";
   const isAssistant = page.path === "assistant";

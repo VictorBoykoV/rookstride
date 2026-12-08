@@ -103,6 +103,7 @@ test("public reading only permits named pages and single-file asset routes", () 
     "/brand/assistants/cursor-cube.svg",
     "/_next/static/chunks/app/(site)/journal/%5Bslug%5D/page-123.js",
     "/_next/static/media/font.woff2",
+    "/_next/static/media/rook-bridge-team-672.a0123456.avif",
     "/api/media/file/chapter%20one.webp",
   ]) {
     assert.equal(publicReaderRoute(path, "GET"), true, path);
@@ -112,6 +113,8 @@ test("public reading only permits named pages and single-file asset routes", () 
   for (const path of [
     "/admin",
     "/admin/create-first-user",
+    "/_next/static/media/arbitrary.a0123456.avif",
+    "/_next/static/media/rook-bridge-team-672.unversioned.avif",
     "/admin/operations",
     "/api/users/first-register",
     "/api/articles",

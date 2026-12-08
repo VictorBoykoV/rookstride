@@ -143,6 +143,8 @@ export function publicReaderRoute(encodedPath, method) {
     )
   )
     return true;
+  if (/^\/_next\/static\/media\/rook-bridge-team-(?:384|672|1000)\.[a-f0-9]{8}\.avif$/.test(path))
+    return true;
   if (/^\/_next\/static\/[\w.()[\]/-]+\.(?:js|css|woff2?)$/.test(path))
     return true;
   const media = path.match(/^\/api\/media\/file\/([^/]+)$/);

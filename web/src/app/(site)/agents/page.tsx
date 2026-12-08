@@ -29,7 +29,7 @@ export default async function Agents({
   const remoteOrigin = publicSiteOrigin();
   const operator = localRoot
     ? { nodePath: process.execPath, runnerPath: resolve(localRoot, "scripts/mcp-gateway.mjs") }
-    : { nodePath: "/path/to/node24", runnerPath: "/path/to/rookstride/web/scripts/mcp-gateway.mjs" };
+    : undefined;
   const previewUrl = new URL("/mcp", remoteOrigin ?? "https://rookstride.com").href;
   const initialHost =
     hostNames.get(typeof client === "string" ? client : "") || "Codex";

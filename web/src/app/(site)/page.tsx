@@ -1,6 +1,9 @@
 import { getLanguage, getMessages } from "@/i18n/messages";
 import { RichMessage } from "@/i18n/rich-message";
 import Link from "next/link";
+import bridgeSmall from "@/assets/rook-bridge-team-384.avif";
+import bridgeMedium from "@/assets/rook-bridge-team-672.avif";
+import bridgeLarge from "@/assets/rook-bridge-team-1000.avif";
 import { Icon } from "@/components/icons";
 import { RookSetupIllustration } from "@/components/rook-character";
 import { RookJourney } from "@/components/route-preview";
@@ -132,13 +135,20 @@ export default async function Home() {
           </dl>
         </section>
         <figure className={styles.bridgeIllustration}>
-          <img
-            src="/brand/rook-bridge-team.webp"
-            alt={copy.bridgeAlt}
-            width="1000"
-            height="1000"
-            loading="lazy"
-          />
+          <picture>
+            <source
+              type="image/avif"
+              srcSet={`${bridgeSmall.src} ${bridgeSmall.width}w, ${bridgeMedium.src} ${bridgeMedium.width}w, ${bridgeLarge.src} ${bridgeLarge.width}w`}
+              sizes="auto, (max-width: 640px) calc(100vw - 40px), (max-width: 880px) calc(100vw - 48px), (min-width: 1320px) 590px, 46vw"
+            />
+            <img
+              src="/brand/rook-bridge-team.webp"
+              alt={copy.bridgeAlt}
+              width="1000"
+              height="1000"
+              loading="lazy"
+            />
+          </picture>
           <figcaption>
             <Link href="/comics#rook-origin">{copy.meetRook}</Link>
           </figcaption>

@@ -114,6 +114,13 @@ assert.equal(
   (await request("/comics/missing-chapter-for-local-check")).status,
   404,
 );
+const bridgeSources = [...homeHtml.matchAll(/(\/_next\/static\/media\/rook-bridge-team-(\d+)\.[a-f0-9]{8}\.avif) (\d+)w/g)];
+assert.deepEqual(bridgeSources.slice(0, 3).map(match => [match[2], match[3]]), [["384", "384"], ["672", "672"], ["1000", "1000"]]);
+for (const [, path] of bridgeSources.slice(0, 3)) {
+  const response = await request(path);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /image\/avif/);
+}
 const bridge = await request("/brand/rook-bridge-team.webp");
 assert.equal(bridge.status, 200);
 assert.match(bridge.headers.get("content-type"), /image\/webp/);
@@ -246,7 +253,7 @@ for (const client of ["claude", "cursor", "gemini", "antigravity"]) {
   const operator = JSON.parse(code(local)).mcpServers["rookstride-operator"];
   assert.ok(operator.command.endsWith("/node"));
   assert.ok(operator.args[0].endsWith("/scripts/mcp-gateway.mjs"));
-  assert.deepEqual(operator.env, { ROOKSTRIDE_MCP_TARGET_FILE: "/path/to/private/target.json" });
+  assert.deepEqual(operator.env, { ROOKSTRIDE_MCP_TARGET_FILE: "ABSOLUTE_PATH_TO_PRIVATE_TARGET_JSON" });
   assert.equal(operator.type, client === "claude" ? "stdio" : undefined);
 }
 const headingText = (html) =>

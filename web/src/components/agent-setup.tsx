@@ -49,12 +49,12 @@ const targetSettings = {
   single: {
     name: "rookstride-operator",
     variable: "ROOKSTRIDE_MCP_TARGET_FILE",
-    path: "/path/to/private/target.json",
+    path: "ABSOLUTE_PATH_TO_PRIVATE_TARGET_JSON",
   },
   pair: {
     name: "rookstride-pair-operator",
     variable: "ROOKSTRIDE_MCP_PAIR_TARGET_FILE",
-    path: "/path/to/private/pair-targets.json",
+    path: "ABSOLUTE_PATH_TO_PRIVATE_PAIR_TARGETS_JSON",
   },
 };
 
@@ -127,11 +127,11 @@ export function PublicExampleAddress({ url }: { url: string }) {
 }
 
 export function AgentSetup({
-  operator,
+  operator = { nodePath: "ABSOLUTE_PATH_TO_NODE_24", runnerPath: "ABSOLUTE_PATH_TO_MCP_GATEWAY_SCRIPT" },
   previewUrl = "https://rookstride.com/mcp",
   initialHost = "Codex",
 }: {
-  operator: OperatorPaths;
+  operator?: OperatorPaths;
   previewUrl?: string;
   initialHost?: Host;
 }) {
