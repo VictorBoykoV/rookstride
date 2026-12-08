@@ -104,6 +104,10 @@ test("public reading only permits named pages and single-file asset routes", () 
     "/_next/static/chunks/app/(site)/journal/%5Bslug%5D/page-123.js",
     "/_next/static/media/font.woff2",
     "/_next/static/media/rook-bridge-team-672.a0123456.avif",
+    "/_next/static/media/rook-persia-atlas-384.a0123456.avif",
+    "/_next/static/media/rook-persia-atlas-672.a0123456.avif",
+    "/_next/static/media/rook-persia-atlas-1008.a0123456.avif",
+    "/_next/static/media/rook-persia-atlas.a0123456.webp",
     "/api/media/file/chapter%20one.webp",
   ]) {
     assert.equal(publicReaderRoute(path, "GET"), true, path);
@@ -114,6 +118,9 @@ test("public reading only permits named pages and single-file asset routes", () 
     "/admin",
     "/admin/create-first-user",
     "/_next/static/media/arbitrary.a0123456.avif",
+    "/_next/static/media/rook-persia-atlas.webp",
+    "/_next/static/media/rook-persia-atlas-1008.a0123456.png",
+    "/_next/static/media/rook-persia-atlas-9999.a0123456.avif",
     "/_next/static/media/rook-bridge-team-672.unversioned.avif",
     "/admin/operations",
     "/api/users/first-register",
@@ -150,6 +157,21 @@ test("the reader and sitemap admit exactly the published documentation pages", (
     assert.equal(publicReaderRoute(path, "GET"), true, path);
     assert.equal(publicReaderRoute(path, "HEAD"), true, path);
     assert.equal(publicReaderRoute(path, "POST"), false, path);
+  }
+});
+
+test("architecture guides link to source and label every connection in their diagrams", () => {
+  for (const path of ["web-architecture", "mcp-architecture", "ssh-worker", "android-architecture"]) {
+    const page = docs.pages.find(page => page.path === path);
+    assert.ok(page, path);
+    const diagrams = page.sections.flatMap(section => section.diagrams ?? []);
+    assert.ok(diagrams.length > 0, path);
+    assert.ok(page.sections.some(section => section.links?.some(link => link.href.startsWith("https://github.com/VictorBoykoV/rookstride/blob/"))), path);
+    for (const diagram of diagrams) {
+      assert.ok(diagram.nodes.length >= 2, diagram.title);
+      assert.equal(diagram.connections.length, diagram.nodes.length - 1, diagram.title);
+      assert.ok(diagram.connections.every(label => label.trim()), diagram.title);
+    }
   }
 });
 

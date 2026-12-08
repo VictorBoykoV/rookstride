@@ -3,7 +3,7 @@ import { OperationCapacity } from "@/components/operation-capacity";
 import { formatMessage } from "@/i18n/format";
 import { getLanguage, getMessages } from "@/i18n/messages";
 import { publicStatus } from "@/lib/public-status";
-import { publicPageMetadata } from "@/lib/site-discovery";
+import { publicPageMetadata, publicProjectLinks } from "@/lib/site-discovery";
 import { hostedBetaOrigin, publicSiteOrigin } from "@/lib/web-runtime.mjs";
 import styles from "./status.module.css";
 
@@ -55,9 +55,9 @@ function waitRange([start, end]: number[]) {
 }
 
 export default async function Status() {
-  const { queue, verified, updatedAt, mcp, android } = await publicStatus();
+  const { queue, verified, updatedAt, mcp, managedMcp, android } = await publicStatus();
   const workspace = hostedBetaOrigin()?.href ?? "/manage";
-  const mcpPage = publicSiteOrigin() ? "/mcp" : "/agents";
+  const managedPage = publicSiteOrigin() ? "/mcp" : "/docs/assistant";
   return (
     <main className={`page-width inner-page ${styles.layout}`}>
       <header className="page-intro">
@@ -75,13 +75,18 @@ export default async function Status() {
             <Availability available={queue ? true : undefined} />
           </li>
           <li>
-            <Link href={mcpPage}>{copy.mcp}</Link>
+            <Link href={managedPage}>{copy.managedMcp}</Link>
+            <Availability available={managedMcp} />
+          </li>
+          <li>
+            <Link href="/agents">{copy.mcp}</Link>
             <Availability available={mcp} />
           </li>
           <li>
-            <Link href="/downloads">{copy.android}</Link>
+            <a href={publicProjectLinks.androidApk}>{copy.android}</a>
             <Availability available={android} />
           </li>
+          <li><a href={publicProjectLinks.androidApkUniversal}>{copy.universal}</a></li>
         </ul>
       </section>
       <section aria-labelledby="service-metrics" className={styles.metrics}>

@@ -1,0 +1,531 @@
+.home {
+  --gutter: clamp(16px, 3.8vw, 46px);
+}
+.heroGrid,
+.chooser,
+.lifecycleGrid,
+.story {
+  width: min(1240px, calc(100% - 2 * var(--gutter)));
+  margin-inline: auto;
+}
+.hero {
+  border-bottom: 1px solid var(--border);
+  background: var(--canvas);
+}
+.heroGrid,
+.lifecycleGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.98fr) minmax(0, 1.02fr);
+  align-items: center;
+  gap: clamp(18px, 3.7vw, 46px);
+}
+.heroGrid {
+  padding-block: clamp(22px, 3.1vw, 32px);
+}
+.intro {
+  container-type: inline-size;
+}
+.intro h1 {
+  font-size: clamp(39px, 13cqw, 63px);
+  font-weight: 600;
+  letter-spacing: -0.067em;
+  line-height: 1.04;
+}
+.intro em {
+  display: block;
+  color: var(--action);
+}
+.intro p {
+  color: var(--text);
+  font-size: clamp(16px, 1.7vw, 19px);
+  line-height: 1.5;
+  max-width: 40ch;
+  margin: 12px 0 16px;
+}
+.home .primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 9px 16px;
+  border-radius: 7px;
+  background: var(--action);
+  color: white;
+  font-size: 14px;
+  font-weight: 600;
+}
+.home .primary:hover {
+  background: var(--action-hover);
+}
+.primary svg,
+.textLink svg,
+.profile svg {
+  width: 16px;
+}
+.intro .cost {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+.chooser {
+  padding-block: clamp(24px, 3.6vw, 42px);
+}
+.chooser h2,
+.sectionTitle h2,
+.story h2 {
+  font-size: clamp(22px, 2.9vw, 34px);
+  font-weight: 620;
+  line-height: 1.16;
+  letter-spacing: -0.047em;
+}
+.tools {
+  display: grid;
+  grid-template-columns: minmax(152px, 0.72fr) minmax(0, 1.75fr);
+  gap: clamp(20px, 4vw, 56px);
+  margin-block: 20px 14px;
+}
+.tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tabs button {
+  display: grid;
+  grid-template-columns: 20px 1fr 15px;
+  gap: 9px;
+  align-items: center;
+  min-height: 44px;
+  width: 100%;
+  padding: 8px 12px;
+  text-align: start;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: white;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.28;
+  font-weight: 570;
+}
+.tabs button:hover {
+  border-color: var(--control-border);
+}
+.tabs button[aria-selected="true"] {
+  color: white;
+  background: #24272d;
+}
+.tabs svg:first-child {
+  width: 19px;
+}
+.tabs svg:last-child {
+  width: 14px;
+}
+.panels {
+  display: grid;
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: clamp(18px, 3.5vw, 42px);
+}
+.panels section {
+  display: grid;
+  grid-area: 1 / 1;
+  align-content: center;
+  gap: 8px;
+}
+.panels section[hidden] {
+  visibility: hidden;
+  pointer-events: none;
+}
+.panels h3 {
+  font-size: clamp(20px, 2.45vw, 29px);
+  font-weight: 590;
+  letter-spacing: -0.045em;
+  line-height: 1.24;
+}
+.panels p {
+  margin: 0;
+  max-width: 51ch;
+  font-size: 15px;
+  line-height: 1.48;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 16px;
+  padding-top: 3px;
+}
+.actions a,
+.textLink,
+.profile a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  color: #a61931;
+  font-weight: 600;
+}
+.actions a,
+.profile {
+  font-size: 13px;
+}
+.actions a:hover,
+.textLink:hover,
+.profile a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.profile {
+  margin: 0;
+  border-block-start: 1px solid var(--border);
+  padding-top: 4px;
+}
+.profile a {
+  margin-inline-start: 4px;
+}
+.lifecycle {
+  border-block: 1px solid var(--border);
+  background: #fcfcfd;
+}
+.lifecycleGrid {
+  align-items: start;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(24px, 4vw, 60px);
+  padding-block: clamp(22px, 3.6vw, 42px);
+}
+.sectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 80px;
+}
+.sectionTitle h2 {
+  max-width: 15ch;
+}
+.sectionTitle svg {
+  flex: none;
+  width: clamp(78px, 11vw, 118px);
+  height: auto;
+}
+.steps {
+  list-style: none;
+  counter-reset: steps;
+  padding: 0;
+  margin: 12px 0 0;
+}
+.steps li {
+  position: relative;
+  counter-increment: steps;
+  padding: 1px 0 11px 35px;
+}
+.steps li::before {
+  content: counter(steps);
+  position: absolute;
+  top: 1px;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border: 1px solid #e5cbd0;
+  border-radius: 50%;
+  background: #fff7f8;
+  color: #a61931;
+  font-size: 12px;
+  font-weight: 600;
+}
+.steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 26px;
+  bottom: 2px;
+  left: 11px;
+  border-left: 1px solid #e6d5d8;
+}
+.steps h3,
+.ownership dt {
+  font-size: 15px;
+  font-weight: 620;
+}
+.steps p,
+.ownership dd,
+.story p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.42;
+}
+.ownership {
+  padding-inline-start: clamp(18px, 3vw, 40px);
+  border-inline-start: 1px solid var(--border);
+}
+.ownership dl {
+  margin: 12px 0 0;
+}
+.ownership dl > div {
+  margin-bottom: 14px;
+}
+.ownership dt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ownership dt svg {
+  width: 18px;
+  height: 18px;
+  color: var(--action);
+}
+.ownership dd,
+.caveat {
+  margin-inline-start: 28px;
+}
+.caveat {
+  font-size: 12px;
+}
+.textLink {
+  font-size: 14px;
+}
+.story {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  align-items: center;
+  margin-block: clamp(22px, 3.6vw, 42px);
+  overflow: hidden;
+  border-radius: 10px;
+  background: #f5f1e9;
+}
+.story picture,
+.story img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  height: auto;
+}
+.story img {
+  object-fit: cover;
+}
+.story > div {
+  padding: clamp(15px, 2.6vw, 35px);
+}
+.story .storyLabel {
+  color: #6b5d52;
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: 0.02em;
+}
+.story h2 {
+  margin: 5px 0;
+}
+@media (max-width: 700px) {
+  .heroGrid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .intro h1 {
+    font-size: clamp(36px, 7.8vw, 51px);
+  }
+  .intro em {
+    display: inline;
+  }
+}
+@media (max-width: 570px) {
+  .heroGrid {
+    padding-block: 19px;
+  }
+  .intro p {
+    margin-block: 9px 13px;
+  }
+  .tools {
+    display: block;
+    margin-block: 13px 10px;
+  }
+  .tabs {
+    flex-direction: row;
+    gap: 3px;
+    padding-bottom: 7px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tabs button {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    padding: 5px 2px;
+    min-height: 47px;
+    font-size: 12px;
+    text-align: center;
+  }
+  .tabs svg:last-child {
+    display: none;
+  }
+  .panels {
+    border: 0;
+    padding: 15px 0 0;
+  }
+  .lifecycleGrid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .sectionTitle {
+    min-height: 0;
+  }
+  .sectionTitle h2 {
+    max-width: none;
+  }
+  .sectionTitle svg {
+    width: 77px;
+  }
+  .ownership {
+    padding: 18px 0 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+  .story {
+    grid-template-columns: 1fr;
+  }
+  .story > div {
+    padding: 16px;
+  }
+}
+.routeCard {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: white;
+  box-shadow: none;
+}
+.routeHeader,
+.routeFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 13px;
+}
+.routeHeader h2 {
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -0.03em;
+}
+.routeSwitch {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
+  background: var(--canvas);
+  border: 0;
+  border-radius: 7px;
+}
+.routeSwitch button {
+  min-height: 36px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 570;
+}
+.routeSwitch button[aria-pressed="true"] {
+  background: white;
+  color: #981d2c;
+  border-color: #e1c5c9;
+}
+.routeIntro {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 14px;
+  background: var(--canvas);
+}
+.routeHeader[data-expanded="true"] {
+  display: block;
+  padding: 0;
+}
+.routeHeader[data-expanded="true"] h2 {
+  font-size: clamp(18px, 2.3vw, 25px);
+}
+.routeHeader[data-expanded="true"] .routeSwitch {
+  display: flex;
+  width: fit-content;
+  margin: 10px 13px;
+}
+.routeSwitch small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+}
+.routeIntro p {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+}
+.routeMap {
+  padding: 4px 12px 6px;
+}
+.routeView[data-expanded="false"] :global(.route-caption),
+.miniStops {
+  display: none;
+}
+.routeFoot {
+  border-top: 1px solid var(--border);
+  padding-block: 0;
+}
+.routeFoot p {
+  margin: 0;
+  max-width: 34ch;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.routeFoot button {
+  margin-inline-start: auto;
+  padding: 4px 0;
+  min-height: 44px;
+  flex: none;
+  color: #a61931;
+  border: 0;
+  background: white;
+  font-size: 12px;
+  font-weight: 600;
+}
+.routeFoot button::after {
+  content: "⌄";
+  display: inline-block;
+  margin-inline-start: 5px;
+}
+.routeFoot button[aria-expanded="true"]::after {
+  transform: rotate(180deg);
+}
+@media (max-width: 570px) {
+  .routeHeader {
+    flex-wrap: wrap;
+  }
+  .routeSwitch button {
+    min-height: 44px;
+    padding-inline: 5px;
+  }
+  .routeView[data-expanded="false"] .routeMap {
+    display: none;
+  }
+  .routeView[data-expanded="false"] .miniStops {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    list-style: none;
+    margin: 0 13px 8px;
+    padding: 0;
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .miniStops span {
+    margin-inline-end: 6px;
+    color: #af2335;
+  }
+  .routeFoot p {
+    font-size: 11px;
+  }
+}

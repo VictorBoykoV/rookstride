@@ -1,6 +1,8 @@
 # Android and gateway architecture
 
-The diagram shows the single-server IKEv2 route and its optional accounting
+The [Android architecture guide](https://rookstride.com/docs/android-architecture) diagrams the app, server management, VPN traffic and APK build.
+
+The diagram below shows the single-server IKEv2 route and its optional accounting
 service. See [web app architecture](WEB-ARCHITECTURE.md) for the browser,
 hosted worker, CMS and MCP.
 

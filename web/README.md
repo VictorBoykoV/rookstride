@@ -405,3 +405,11 @@ NODE_OPTIONS overrides it when the operator has measured appropriate headroom.
 
 Supplied Cursor/Gemini CLI marks retain separate trademark/provenance notices in
 `public/licenses/assistant-marks.txt`; they are not original GPL Rookstride art.
+
+## Reader artwork and discovery
+
+The homepage uses three AVIF renditions and one WebP fallback of the journey illustration. The browser selects a width from the layout and pixel density. Keep the image dimensions, responsive sizes, reader asset allowlist and HTTP checks together when changing artwork. Serve fingerprinted assets with a long immutable cache. Give below-the-fold art a reserved space and lazy loading. Check the image actually requested on a narrow screen and a high-density display before shipping.
+
+The GitHub mark in the project footer identifies the source repository and remains a trademark of GitHub. [GitHub logo guidance](https://github.com/logos)
+
+The public architecture guides cover the [web workspace](https://rookstride.com/docs/web-architecture), [MCP server](https://rookstride.com/docs/mcp-architecture), [SSH worker](https://rookstride.com/docs/ssh-worker) and [Android app](https://rookstride.com/docs/android-architecture). For a new guide, check the visible navigation, canonical URL, sitemap and assistant index. Inspect search exclusions by URL. Browser workspaces, private operations and MCP transport endpoints serve different purposes from indexed reader pages.

@@ -87,7 +87,7 @@ export function CompactManagementScene() {
   </span>;
 }
 
-export function NetworkScene({ mode }: { mode: RouteMode }) {
+export function NetworkScene({ mode, summary = false }: { mode: RouteMode; summary?: boolean }) {
   const { diagram } = useMessages("route");
   const { tag, dir } = useLanguage("route");
   const two = mode === "two";
@@ -183,7 +183,7 @@ export function NetworkScene({ mode }: { mode: RouteMode }) {
       lang={tag}
       dir={dir}
     >
-      <div className={styles.map} data-mode={mode} dir="ltr">
+      <div className={`${styles.map}${summary ? " " + styles.summaryMap : ""}`} data-mode={mode} dir="ltr">
         <RouteLines compact={false} />
         <RouteLines compact />
         <i className={styles.firstArrow} aria-hidden="true" />

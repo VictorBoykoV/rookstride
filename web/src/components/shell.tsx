@@ -1,70 +1,127 @@
-import { getMessages } from "@/i18n/messages";
 import Link from "next/link";
+import { getMessages } from "@/i18n/messages";
+import { publicProjectLinks } from "@/lib/site-discovery";
 import { Icon } from "./icons";
-import styles from "./site-guide.module.css";
+import styles from "./site-shell.module.css";
 
-const { shell: copy, connect } = getMessages("site");
+const { shell: copy, home } = getMessages("site");
+type SiteShellProps = { navigationOrigin?: string; workspace?: string };
 
-export function Header({ navigationOrigin = "", workspace = "/manage" }: { navigationOrigin?: string; workspace?: string }) {
+export function Header({ navigationOrigin = "" }: SiteShellProps) {
+  const destinations = [
+    [copy.how, "/how-it-works"],
+    [copy.journal, "/journal"],
+    [copy.providers, "/providers"],
+  ];
+  const links = destinations.map(([label, path]) => (
+    <Link key={path} href={navigationOrigin + path}>
+      {label}
+    </Link>
+  ));
   return (
-    <header className={styles.masthead}>
-      <div className={`page-width ${styles.mastheadInner}`}>
-        <Link className={styles.wordmark} href={`${navigationOrigin}/`} aria-label={copy.homeLabel}>
-          <img src="/brand/rook.svg" alt="" width="36" height="36" />
+    <header className={styles.header}>
+      <div className={styles.headerInner}>
+        <Link
+          className={styles.brand}
+          href={navigationOrigin + "/"}
+          aria-label={copy.homeLabel}
+        >
+          <img src="/brand/rook.svg" alt="" width="30" height="30" />
           {copy.wordmark}
         </Link>
-        <nav className={styles.menu} aria-label={copy.mainNav}>
-          <Link href={`${navigationOrigin}/how-it-works`}>{copy.how}</Link>
-          <Link href={workspace}>{copy.webApp}</Link>
-          <Link href={`${navigationOrigin}/connect`}>{connect.navLabel}</Link>
-          <Link href={`${navigationOrigin}/docs`}>{copy.docs}</Link>
-          <details className={styles.journalNav}>
-            <summary>{copy.journal}</summary>
-            <div>
-              <Link href={`${navigationOrigin}/journal`}>{copy.articles}</Link>
-              <Link href={`${navigationOrigin}/comics`}>{copy.comics}</Link>
-            </div>
-          </details>
-          <Link href={`${navigationOrigin}/providers`}>{copy.providers}</Link>
+        <nav className={styles.desktopNav} aria-label={copy.mainNav}>
+          {links}
         </nav>
-        <Link href={`${navigationOrigin}/start`} className={styles.startLink}>
-          {copy.start} <Icon name="arrow" />
+        <details className={styles.menu}>
+          <summary>{copy.menu}</summary>
+          <nav aria-label={copy.mainNav}>{links}</nav>
+        </details>
+        <Link
+          href={navigationOrigin + "/#setup-options"}
+          className={styles.start}
+        >
+          {copy.start}
+          <Icon name="arrow" />
         </Link>
       </div>
     </header>
   );
 }
 
-export function Footer({ navigationOrigin = "", workspace = "/manage" }: { navigationOrigin?: string; workspace?: string }) {
+export function Footer({
+  navigationOrigin = "",
+  workspace = "/manage",
+}: SiteShellProps) {
+  const groups = [
+    {
+      title: copy.getConnected,
+      links: [
+        [copy.webApp, workspace],
+        [copy.android, navigationOrigin + "/downloads"],
+        [copy.agents, navigationOrigin + "/mcp"],
+        [home.device, navigationOrigin + "/connect"],
+      ],
+    },
+    {
+      title: copy.explore,
+      links: [
+        [copy.docs, navigationOrigin + "/docs"],
+        [copy.journal, navigationOrigin + "/journal"],
+        [copy.comics, navigationOrigin + "/comics"],
+        [copy.providers, navigationOrigin + "/providers"],
+      ],
+    },
+    {
+      title: copy.project,
+      links: [
+        [copy.source, publicProjectLinks.androidRepository],
+        [copy.license, navigationOrigin + "/docs/licensing"],
+        [copy.status, navigationOrigin + "/status"],
+      ],
+    },
+  ];
   return (
     <footer className={styles.footer}>
-      <div className={`page-width ${styles.footerInner}`}>
+      <div className={styles.footerInner}>
         <div>
-          <Link href={`${navigationOrigin}/`} className={styles.wordmark}>
+          <Link href={navigationOrigin + "/"} className={styles.brand}>
             <img src="/brand/rook.svg" width="30" height="30" alt="" />
             {copy.wordmark}
           </Link>
           <p>{copy.tagline}</p>
         </div>
         <nav aria-label={copy.footerNav} className={styles.footerNav}>
-          <div>
-            <Link href={workspace}>{copy.browser}</Link>
-            <Link href={`${navigationOrigin}/downloads`}>{copy.android}</Link>
-            <Link href={`${navigationOrigin}/connect`}>{connect.navLabel}</Link>
-            <Link href={`${navigationOrigin}/agents`}>{copy.agents}</Link>
-          </div>
-          <div>
-            <Link href={`${navigationOrigin}/docs`}>{copy.docs}</Link>
-            <Link href={`${navigationOrigin}/providers`}>{copy.partner}</Link>
-            <Link href={`${navigationOrigin}/status`} prefetch={false}>{copy.status}</Link>
-            <a
-              href="https://github.com/VictorBoykoV/rookstride"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {copy.source} <Icon name="external" />
-            </a>
-          </div>
+          {groups.map((group) => (
+            <section key={group.title}>
+              <h2>{group.title}</h2>
+              <ul>
+                {group.links.map(([label, href]) => (
+                  <li key={label}>
+                    <Link
+                      href={href}
+                      prefetch={label === copy.status ? false : undefined}
+                    >
+                      {label === copy.source && (
+                        <img
+                          src="/brand/github-mark.svg"
+                          width="16"
+                          height="16"
+                          alt=""
+                        />
+                      )}
+                      {label === copy.license && (
+                        <Icon name="license" width="16" height="16" />
+                      )}
+                      {label === copy.status && (
+                        <Icon name="activity" width="16" height="16" />
+                      )}
+                      {label}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
         </nav>
       </div>
     </footer>

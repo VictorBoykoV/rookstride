@@ -1,18 +1,21 @@
 # Web app architecture
 
-Rookstride has a public website, a browser VPN workspace and a local operator
-connector. The workspace is open to everyone. You verify your browser and sign
+Rookstride has a public website, a browser VPN workspace, a hosted MCP server
+and a local operator connector. The workspace is open to everyone. You verify your browser and sign
 in to Ubuntu servers you control. Your VPN client connects to those servers to
 carry its traffic. [Online architecture guide](https://rookstride.com/docs/web-architecture) · [Public VPN workspace](https://web.rookstride.com/) · [How Rookstride works](https://rookstride.com/how-it-works)
 
 The hosted workspace has its own deployment and release evidence. This
 repository provides the released Android source and the public source for
-running the website, browser tools and local operator connector. [Android release tests](TESTING.md) · [Run the web app locally](../web/README.md#start-locally)
+running the website, browser tools, the hosted MCP service, its gateway worker and the local operator connector. [Android release tests](TESTING.md) · [Run the web app locally](../web/README.md#start-locally)
 
 ```mermaid
 flowchart LR
   Visitor["Website visitor"] -->|HTTPS| Reader["Next.js public reader"]
-  Viewer["Verified browser"] -->|HTTPS| Worker["Node.js SSH worker"]
+  Viewer["Verified browser"] -->|HTTPS| Service["Hosted workspace service"]
+  Agent["Authorized assistant"] -->|Streamable HTTP| MCP["Hosted MCP endpoint"]
+  MCP -->|Scoped operation| Service
+  Service -->|Dispatch approved job| Worker["SSH worker process"]
   Editor["Site editor"] -->|CMS sign-in| CMS["Payload CMS"]
   PublicMCP["Public MCP client"] -->|HTTPS| Reader
   Local["Local browser or operator MCP"] --> LocalWorker["Local management runtime"]
@@ -23,6 +26,8 @@ flowchart LR
   Entry -->|Double VPN| Exit["Your exit VPS"]
   Exit --> Internet
 ```
+
+The [MCP architecture](https://rookstride.com/docs/mcp-architecture) traces sign-in and file delivery. The [SSH worker diagram](https://rookstride.com/docs/ssh-worker) follows a management job from admission to its result.
 
 ## What runs where
 
@@ -35,7 +40,7 @@ flowchart LR
 | [Local browser](../web/README.md#start-locally) | The loopback workspace uses the workstation’s SSH connection for operations supported by the local runtime. |
 | [Local operator MCP](../web/README.md#operate-one-real-vps-with-a-local-assistant) | Runs over stdio on the operator’s computer. Uses a private target file and a separate terminal approval for installation, management changes, sensitive downloads and recovery. |
 | [Public MCP](https://rookstride.com/mcp) | Serves read-only examples over Streamable HTTP. [Assistant setup](https://rookstride.com/agents) |
-| Workspace MCP | In an enabled workspace, a registered client uses the sign-in URL supplied by the workspace and returns to its registered callback. The owner approves access to a specific VPN and the SSH worker executes eligible operations. Device profiles are delivered to the owner’s browser. [Connection guide and request diagram](CONNECT-AN-ASSISTANT.md#how-a-hosted-request-reaches-your-vps) |
+| [Hosted MCP](https://mcp.rookstride.com/) | In an enabled workspace, a registered client uses the sign-in URL supplied by the workspace and returns to its registered callback. The owner approves access to a specific VPN and the SSH worker executes eligible operations. Device profiles are delivered to the owner’s browser. [Connection guide and request diagram](CONNECT-AN-ASSISTANT.md#how-a-hosted-request-reaches-your-vps) |
 | Ubuntu gateways | Run the VPN service, own its user list and apply DNS filtering where supported. The browser exports a profile for a compatible device client. |
 
 ## The workspace on Web and Android

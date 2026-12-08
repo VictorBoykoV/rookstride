@@ -1,23 +1,31 @@
-import { getLanguage, getMessages } from "@/i18n/messages";
-import { RichMessage } from "@/i18n/rich-message";
 import Link from "next/link";
-import bridgeSmall from "@/assets/rook-bridge-team-384.avif";
-import bridgeMedium from "@/assets/rook-bridge-team-672.avif";
-import bridgeLarge from "@/assets/rook-bridge-team-1000.avif";
+import atlasSmall from "@/assets/rook-persia-atlas-384.avif";
+import atlasMedium from "@/assets/rook-persia-atlas-672.avif";
+import atlasLarge from "@/assets/rook-persia-atlas-1008.avif";
+import atlasFallback from "@/assets/rook-persia-atlas.webp";
 import { Icon } from "@/components/icons";
+import { HomeSetupOptions } from "@/components/home-setup-options";
 import { RookSetupIllustration } from "@/components/rook-character";
 import { RookJourney } from "@/components/route-preview";
-import { SetupOptions } from "@/components/setup-options";
-import styles from "@/components/site-guide.module.css";
-import { articleCategory, articles, featuredChapter } from "@/lib/content";
+import styles from "@/components/home-atlas.module.css";
+import { getLanguage, getMessages } from "@/i18n/messages";
+import { RichMessage } from "@/i18n/rich-message";
 import { publicPageMetadata } from "@/lib/site-discovery";
+import {
+  hostedBetaOrigin,
+  hostedPilotVisible,
+  personalGatewayEnabled,
+} from "@/lib/web-runtime.mjs";
 
-const { home: copy, connect, demo } = getMessages("site");
+const { home: copy } = getMessages("site");
 const setup = getMessages("route").guide.setup;
 const guideLanguage = getLanguage("route");
-const setupSteps = [setup.rent, setup.details, setup.connect, setup.invite];
-const stepNumber = new Intl.NumberFormat(guideLanguage.tag);
-
+const steps = [setup.rent, setup.details, setup.connect, setup.invite];
+const controls = [
+  ["guests", copy.accessTitle, copy.accessBody],
+  ["traffic", copy.usageTitle, copy.usageBody],
+  ["shield", copy.filterTitle, copy.filterBody],
+];
 export const dynamic = "force-dynamic";
 
 export function generateMetadata() {
@@ -26,27 +34,33 @@ export function generateMetadata() {
       "/",
       copy.metaTitle,
       copy.metaDescription,
-      "/brand/rook-bridge-team.webp",
+      atlasFallback.src,
     ),
     title: { absolute: copy.metaTitle },
   };
 }
 
-export default async function Home() {
-  const [[latest], story] = await Promise.all([articles(), featuredChapter()]);
+export default function Home() {
+  const workspace =
+    hostedBetaOrigin()?.href ??
+    (hostedPilotVisible()
+      ? "/vpn"
+      : personalGatewayEnabled()
+        ? "/manage"
+        : "/manage#practice");
   return (
-    <main>
+    <main className={styles.home}>
       <section className={styles.hero} aria-labelledby="home-title">
-        <div className={`page-width ${styles.heroGrid}`}>
-          <div className={styles.introduction}>
+        <div className={styles.heroGrid}>
+          <div className={styles.intro}>
             <h1 id="home-title">
               <RichMessage
                 text={copy.headline}
-                values={{ ownership: <span>{copy.accent}</span> }}
+                values={{ ownership: <em>{copy.accent}</em> }}
               />
             </h1>
-            <p className={styles.lead}>{copy.lead}</p>
-            <a className="button primary" href="#setup-options">
+            <p>{copy.lead}</p>
+            <a className={styles.primary} href="#setup-options">
               {copy.start} <Icon name="arrow" />
             </a>
             <p className={styles.cost}>{copy.cost}</p>
@@ -55,149 +69,97 @@ export default async function Home() {
         </div>
       </section>
       <section
-        className={`page-width ${styles.setupOptions}`}
+        className={styles.chooser}
         id="setup-options"
         aria-labelledby="setup-options-title"
       >
         <h2 id="setup-options-title">{copy.options}</h2>
-        <SetupOptions />
-        <div className={styles.setupSupport}>
-          <Link className="button secondary" href="/manage#practice">
-            {demo.action} <Icon name="arrow" />
+        <HomeSetupOptions
+          workspace={workspace}
+          copy={{
+            methods: copy.methods,
+            demo: copy.demo,
+            assistantGuide: copy.assistantGuide,
+            example: copy.example,
+          }}
+        />
+        <p className={styles.profile}>
+          {copy.haveProfile}{" "}
+          <Link href="/connect">
+            {copy.device} <Icon name="arrow" />
           </Link>
-          <div className={styles.setupHelp}>
-            <Link className="text-link" href="/connect">
-              {connect.navLabel}
-            </Link>
-            <Link className="text-link" href="/how-it-works">
-              {copy.technology}
-            </Link>
-          </div>
-        </div>
+        </p>
       </section>
-      <section
-        className={`page-width ${styles.setupStrip}`}
-        aria-labelledby="setup-guide-title"
-        lang={guideLanguage.tag}
-        dir={guideLanguage.dir}
-      >
-        <div className={styles.setupIntro}>
-          <h2 id="setup-guide-title">{setup.title}</h2>
-          <div className={styles.setupPortrait}>
-            <RookSetupIllustration />
-          </div>
-        </div>
-        <ol role="list" className={styles.setupSteps}>
-          {setupSteps.map((step, index) => (
-            <li key={index}>
-              <span aria-hidden="true" className={styles.waypoint}>
-                {stepNumber.format(index + 1)}
-              </span>
-              <div>
-                <h3>{step.title}</h3>
-                <p>{step.body}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </section>
-      <div className={`page-width ${styles.afterSetup}`}>
-        <section
-          className={styles.ownership}
-          aria-labelledby="ownership-heading"
-        >
-          <div>
-            <h2 id="ownership-heading">{copy.ownerTitle}</h2>
-            <p>{copy.ownerLead}</p>
-          </div>
-          <dl className={styles.controls}>
-            <div>
-              <dt>
-                <Icon name="guests" />
-                <span>{copy.accessTitle}</span>
-              </dt>
-              <dd>{copy.accessBody}</dd>
-            </div>
-            <div>
-              <dt>
-                <Icon name="traffic" />
-                <span>{copy.usageTitle}</span>
-              </dt>
-              <dd>{copy.usageBody}</dd>
-            </div>
-            <div>
-              <dt>
-                <Icon name="shield" />
-                <span>{copy.filterTitle}</span>
-              </dt>
-              <dd>{copy.filterBody}</dd>
-            </div>
-          </dl>
-        </section>
-        <figure className={styles.bridgeIllustration}>
-          <picture>
-            <source
-              type="image/avif"
-              srcSet={`${bridgeSmall.src} ${bridgeSmall.width}w, ${bridgeMedium.src} ${bridgeMedium.width}w, ${bridgeLarge.src} ${bridgeLarge.width}w`}
-              sizes="auto, (max-width: 640px) calc(100vw - 40px), (max-width: 880px) calc(100vw - 48px), (min-width: 1320px) 590px, 46vw"
-            />
-            <img
-              src="/brand/rook-bridge-team.webp"
-              alt={copy.bridgeAlt}
-              width="1000"
-              height="1000"
-              loading="lazy"
-            />
-          </picture>
-          <figcaption>
-            <Link href="/comics#rook-origin">{copy.meetRook}</Link>
-          </figcaption>
-        </figure>
-      </div>
-      {story && (
-        <section
-          className={`page-width ${styles.storyPreview}`}
-          aria-labelledby="story-title"
-        >
-          <img
-            loading="lazy"
-            src={story.pages[0].src}
-            alt={story.pages[0].alt}
-          />
-          <div>
-            <p>{getMessages("site").comics.title}</p>
-            <h2 id="story-title">{story.title}</h2>
-            <p>{story.summary}</p>
-            <Link className="text-link" href={story.href}>
-              {getMessages("site").comics.read} <Icon name="arrow" />
-            </Link>
-          </div>
-        </section>
-      )}
-      {latest && (
-        <section
-          className={`page-width ${styles.journal}`}
-          aria-labelledby="latest-journal-title"
-        >
-          <div>
-            <h2 id="latest-journal-title">{copy.journalTitle}</h2>
-            <Link className="text-link" href="/journal">
-              {copy.articles} <Icon name="arrow" />
-            </Link>
-          </div>
-          <Link
-            className={styles.featuredPost}
-            href={`/journal/${latest.slug}`}
+      <div className={styles.lifecycle}>
+        <div className={styles.lifecycleGrid}>
+          <section
+            aria-labelledby="setup-guide-title"
+            lang={guideLanguage.tag}
+            dir={guideLanguage.dir}
           >
-            <div>
-              <p className={styles.byline}>{articleCategory(latest)}</p>
-              <h3>{latest.title}</h3>
-              <p>{latest.summary}</p>
+            <div className={styles.sectionTitle}>
+              <h2 id="setup-guide-title">{setup.title}</h2>
+              <RookSetupIllustration />
             </div>
-            <Icon name="arrow" />
+            <ol className={styles.steps} role="list">
+              {steps.map((step) => (
+                <li key={step.title}>
+                  <h3>{step.title}</h3>
+                  <p>{step.body}</p>
+                </li>
+              ))}
+            </ol>
+            <Link className={styles.textLink} href="/start">
+              {copy.guide} <Icon name="arrow" />
+            </Link>
+          </section>
+          <section
+            className={styles.ownership}
+            aria-labelledby="ownership-heading"
+          >
+            <div className={styles.sectionTitle}>
+              <h2 id="ownership-heading">{copy.ownerTitle}</h2>
+            </div>
+            <dl>
+              {controls.map(([icon, label, body]) => (
+                <div key={icon}>
+                  <dt>
+                    <Icon name={icon} />
+                    {label}
+                  </dt>
+                  <dd>{body}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className={styles.caveat}>{copy.ownerLead}</p>
+          </section>
+        </div>
+      </div>
+      <section className={styles.story} aria-labelledby="story-title">
+        <picture>
+          <source
+            type="image/avif"
+            srcSet={`${atlasSmall.src} ${atlasSmall.width}w, ${atlasMedium.src} ${atlasMedium.width}w, ${atlasLarge.src} ${atlasLarge.width}w`}
+            sizes="(max-width: 570px) calc(100vw - 2 * clamp(16px, 3.8vw, 46px)), (min-width: 1332px) 517px, calc((100vw - 2 * clamp(16px, 3.8vw, 46px)) / 2.4)"
+          />
+          <img
+            src={atlasFallback.src}
+            width={atlasFallback.width}
+            height={atlasFallback.height}
+            alt={copy.storyAlt}
+            loading="lazy"
+            decoding="async"
+          />
+        </picture>
+        <div>
+          <p className={styles.storyLabel}>{copy.storyLabel}</p>
+          <h2 id="story-title">{copy.storyTitle}</h2>
+          <p>{copy.storyBody}</p>
+          <Link className={styles.textLink} href="/comics#rook-origin">
+            {copy.storyLink} <Icon name="arrow" />
           </Link>
-        </section>
-      )}
+        </div>
+      </section>
     </main>
   );
 }

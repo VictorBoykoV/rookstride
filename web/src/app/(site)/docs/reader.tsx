@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Icon } from "@/components/icons";
 import { AgentSetup, PublicExampleAddress, type Host } from "@/components/agent-setup";
 import { getMessages } from "@/i18n/messages";
-import type { DocPage, DocSection } from "@/i18n/en/docs";
+import type { DocDiagram, DocPage, DocSection } from "@/i18n/en/docs";
 import styles from "./docs.module.css";
 
 const { docs, agents } = getMessages("site");
@@ -65,10 +65,33 @@ function Landing() {
   ));
 }
 
+function FlowDiagram({ diagram, id }: { diagram: DocDiagram; id: string }) {
+  return (
+    <figure className={styles.diagram} aria-labelledby={id}>
+      <figcaption id={id}>{diagram.title}</figcaption>
+      <ol className={styles.flow} role="list">
+        {diagram.nodes.map((node, index) => (
+          <li key={node.name + index}>
+            <div className={styles.flowNode}>
+              <strong>{node.name}</strong>
+              <p>{node.detail}</p>
+            </div>
+            {diagram.connections[index] && <span className={styles.flowConnector}>
+              <Icon name="arrow" aria-hidden="true" />
+              <span>{diagram.connections[index]}</span>
+            </span>}
+          </li>
+        ))}
+      </ol>
+    </figure>
+  );
+}
+
 function Section({ section, showApproval }: { section: DocSection; showApproval: boolean }) {
   return (
     <section className={styles.section} id={section.id} aria-labelledby={`heading-${section.id}`}>
       <h2 id={`heading-${section.id}`}>{section.title}</h2>
+      {section.diagrams?.map((diagram, index) => <FlowDiagram key={diagram.title} diagram={diagram} id={`${section.id}-diagram-${index}`} />)}
       {section.paragraphs?.map(text => <p key={text}>{text}</p>)}
       {section.items && <ol className={styles.steps}>{section.items.map(text => <li key={text}>{text}</li>)}</ol>}
       {section.terms && <dl className={styles.terms}>{section.terms.map(term => (

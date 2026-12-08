@@ -7,11 +7,17 @@ const alpha7 = repository + "/blob/v0.4.0-alpha7";
 const managedMcpUrl = "https://mcp.rookstride.com/mcp";
 
 type Reference = { title: string; href: string };
+export type DocDiagram = {
+  title: string;
+  nodes: { name: string; detail: string }[];
+  connections: string[];
+};
 export type DocSection = {
   id: string;
   title: string;
   paragraphs?: string[];
   items?: string[];
+  diagrams?: DocDiagram[];
   terms?: { term: string; meaning: string }[];
   example?: { label: string; code: string; after: string };
   links?: Reference[];
@@ -23,6 +29,7 @@ export type DocPage = {
   intro: string;
   sections: DocSection[];
 };
+const androidCode = alpha14 + "/android/overlay/java/org/strongswan/android/rookstride";
 const pages: DocPage[] = [
   {
     path: "", label: "Start here", title: "Rookstride Docs",
@@ -66,10 +73,19 @@ const pages: DocPage[] = [
     }],
   },
   {
-    path: "web-architecture", label: "Web workspace", title: "How the web workspace works",
+    path: "web-architecture", label: "Web app workspace", title: "How the web app workspace works",
     intro: "The browser manages your VPN. When a device connects, its traffic travels through the Ubuntu server or servers you chose.",
     sections: [{
       id: "setup", title: "From the browser to Ubuntu",
+      diagrams: [{
+        title: "Management path · install a protocol",
+        nodes: [
+          { name: "Browser workspace", detail: "React and TypeScript collect your server details and installation choices." },
+          { name: "Hosted service", detail: "Node.js checks the session, schedules the operation and returns progress." },
+          { name: "Your Ubuntu VPS", detail: "The reviewed recipe configures the selected VPN service." },
+        ],
+        connections: ["HTTPS", "Pinned SSH"],
+      }],
       terms: [
         { term: "1. Open the workspace", meaning: "Choose Single VPN, Double VPN or Manage an existing VPN. Verify your browser, then enter your VPS sign-in or open your encrypted owner-access file." },
         { term: "2. Verify the server", meaning: "Compare the SSH host-key fingerprint with the one from your hosting provider. The worker checks that identity before sending your credentials. Double VPN uses a separate pin for each VPS." },
@@ -78,18 +94,45 @@ const pages: DocPage[] = [
       ],
       links: [{ title: "Open the VPN workspace", href: "https://web.rookstride.com/" }, { title: "Device connection guides", href: "/connect" }],
     }, {
+      id: "traffic", title: "Where connected traffic goes",
+      diagrams: [{
+        title: "Double VPN · device traffic",
+        nodes: [
+          { name: "Your device", detail: "A compatible client imports the profile." },
+          { name: "Entry VPS", detail: "Accepts the device’s VPN connection." },
+          { name: "Exit VPS", detail: "Forwards the connection to its destination." },
+          { name: "Destination", detail: "Receives traffic from the exit." },
+        ],
+        connections: ["VPN tunnel", "VPN bridge", "Internet"],
+      }],
+      paragraphs: ["Single VPN uses one VPS for both entry and exit. In both routes the management session can close while the installed VPN continues to carry traffic."],
+      links: [{ title: "Compare Single and Double VPN", href: "/how-it-works" }],
+    }, {
       id: "storage", title: "Where your settings live",
       paragraphs: ["The VPS holds the installed VPN, accounts, routing and DNS settings. The worker uses a limited management session. The browser’s setup list belongs to the active tab. Save owner access to reopen a setup later or move it to Android."],
       links: [{ title: "Owner access and device files", href: "/docs/owner-access" }],
     }, {
       id: "reader", title: "Website, demo and service status",
       paragraphs: ["The public website serves guides, downloads and a practice workspace using example data. Editors publish approved articles from a separate CMS. Opening the demo lets you try a task before connecting the live workspace to a server."],
-      links: [{ title: "Try the workspace demo", href: "/manage#practice" }, { title: "Service status", href: "/status" }, { title: "Web architecture in the source repository", href: source + "/docs/WEB-ARCHITECTURE.md" }],
+      links: [{ title: "Try the workspace demo", href: "/manage#practice" }, { title: "Service status", href: "/status" }],
+    }, {
+      id: "build", title: "How the website is built and served",
+      diagrams: [{
+        title: "Web release · from source to a visitor",
+        nodes: [
+          { name: "Web source", detail: "TypeScript, React components, CSS and a locked npm dependency tree." },
+          { name: "Next.js build", detail: "Produces the standalone Node.js server, static assets and a release archive with a checksum." },
+          { name: "Reader and CMS", detail: "Separate processes serve the public site and the private Payload editor." },
+        ],
+        connections: ["Build", "Deploy"],
+      }],
+      paragraphs: ["Cloudflare accepts public HTTPS connections. Caddy routes requests on the origin host. The control endpoints go to the hosted service, while the Next.js reader serves the website. Payload uses SQLite for editorial content."],
+      links: [{ title: "Workspace components", href: source + "/web/src/components/guided-workspace.tsx" }, { title: "Web packages and framework versions", href: source + "/web/package.json" }, { title: "Release packaging", href: source + "/web/deploy/package-source.sh" }, { title: "Shared SSH worker", href: "/docs/ssh-worker" }],
     }],
   },
   {
-    path: "mcp-architecture", label: "MCP and SSH", title: "How MCP reaches your server",
-    intro: "An assistant sends a named tool request. The connector and workspace decide which approved operation the worker may run.",
+    path: "mcp-architecture", label: "MCP connector", title: "How the MCP connector works",
+    intro: "An AI assistant sends a named tool request to Rookstride. The hosted connector checks its permission and hands the approved operation to the same management service the web workspace uses.",
     sections: [{
       id: "paths", title: "Choose the connection path",
       terms: [
@@ -100,6 +143,16 @@ const pages: DocPage[] = [
       links: [{ title: "Find the settings for your AI client", href: "/docs/assistant" }],
     }, {
       id: "request", title: "Follow a workspace request",
+      diagrams: [{
+        title: "Managed MCP · control path",
+        nodes: [
+          { name: "AI assistant", detail: "Calls a named MCP tool using Streamable HTTP." },
+          { name: "MCP connector", detail: "Node.js and the MCP SDK check the scoped grant and tool arguments." },
+          { name: "Shared SSH worker", detail: "Runs the permitted operation for the selected setup." },
+          { name: "Your VPS", detail: "Applies the gateway operation and returns its result." },
+        ],
+        connections: ["HTTPS", "Dispatch", "Pinned SSH"],
+      }],
       items: [
         "The assistant discovers tools for the authorized setup and requests an operation, such as listing users or preparing a guest profile.",
         "The service checks the grant, its scope and any approval required for that operation. A change is bound to the reviewed target and parameters.",
@@ -107,9 +160,104 @@ const pages: DocPage[] = [
         "The owner retrieves approved profile files in the browser. The assistant receives a delivery status. Your device later connects directly to the VPN gateway.",
       ],
     }, {
+      id: "consent", title: "Where sign-in and consent happen",
+      diagrams: [{
+        title: "Workspace sign-in for a registered client",
+        nodes: [
+          { name: "MCP client", detail: "Discovers the protected resource at mcp.rookstride.com/mcp." },
+          { name: "Owner’s browser", detail: "The web.rookstride.com workspace identifies the requesting client, setup and permissions." },
+          { name: "MCP client", detail: "Exchanges the authorization code and its PKCE verifier for scoped access." },
+        ],
+        connections: ["Sign in", "Approved callback"],
+      }],
+      paragraphs: ["The hosted JavaScript service loads the OAuth and MCP handlers alongside the browser operation handlers. The worker release packages these server modules with the npm lockfile specifying the MCP SDK version. The SSH job runs in a child process. An approved device profile goes back to the owner’s browser. The assistant receives the delivery status."],
+      links: [{ title: "OAuth and resource discovery", href: source + "/web/src/lib/hosted-mcp-oauth.mjs" }, { title: "Assistant tools and grants", href: source + "/web/src/lib/pilot-assistant.mjs" }, { title: "Local stdio connector", href: source + "/web/scripts/mcp-gateway.mjs" }, { title: "Worker release pipeline", href: "/docs/ssh-worker#release" }],
+    }, {
       id: "access", title: "End access",
       paragraphs: ["Choose Revoke assistant access in the workspace to end the assistant’s grant. To disconnect a guest from the VPN, revoke that guest separately under Users and profiles."],
       links: [{ title: "Owner access and device files", href: "/docs/owner-access" }, { title: "VPN workspace", href: "https://web.rookstride.com/" }],
+    }],
+  },
+  {
+    path: "ssh-worker", label: "Hosted SSH worker", title: "How the hosted SSH worker runs a job",
+    intro: "A browser action and an approved MCP tool call can both ask the hosted service to run the same gateway operation. The SSH worker opens the management connection to your server.",
+    sections: [{
+      id: "dispatch", title: "From approval to a gateway job",
+      diagrams: [{
+        title: "Example · create a VPN user",
+        nodes: [
+          { name: "Approved request", detail: "The browser session or assistant grant identifies the setup and requested user." },
+          { name: "Gateway service", detail: "JavaScript validates the request, reserves the target and starts a Node.js child worker." },
+          { name: "SSH worker", detail: "The ssh2 library verifies the server’s approved host key and authenticates." },
+          { name: "Ubuntu gateway", detail: "The Python adapter runs the reviewed operation on the VPS." },
+        ],
+        connections: ["Validate", "Dispatch job", "Pinned SSH"],
+      }],
+      paragraphs: ["The operation determines which gateway recipe runs. Installation and management use reviewed Python and shell code. Structured inputs identify the protocol, user and target. If the presented SSH key changes, authentication stops."],
+    }, {
+      id: "results", title: "Progress, identity and results",
+      terms: [
+        { term: "During setup", meaning: "The browser can follow job checkpoints. For a pair, the entry and exit have independent identities. The deployment checks the exit route and DNS before activating forwarding." },
+        { term: "After setup", meaning: "Services, accounts, firewall rules and supported DNS filtering live on the VPS. Closing the worker session leaves the installed VPN running." },
+        { term: "During recovery", meaning: "Removing a managed protocol acts on its configuration. An eligible whole-OS reinstall has its own erase review, planned replacement SSH identity and verification after restart." },
+      ],
+      links: [{ title: "Hosting service entry point", href: source + "/web/scripts/hosted-pilot.mjs" }, { title: "Gateway service and dispatch", href: source + "/web/src/lib/gateway-service.mjs" }, { title: "Worker process", href: source + "/web/scripts/gateway-worker.mjs" }, { title: "Pinned SSH transport", href: source + "/web/scripts/gateway-ssh.mjs" }, { title: "Ubuntu adapter", href: source + "/web/scripts/gateway_remote.py" }],
+    }, {
+      id: "release", title: "How the hosted worker is released",
+      diagrams: [{
+        title: "Worker release · source to running service",
+        nodes: [
+          { name: "Reviewed revision", detail: "JavaScript service and MCP modules, the npm lockfile and versioned gateway recipes." },
+          { name: "Release archive", detail: "The package records the source revision and a SHA-256 checksum. Runtime dependencies come from the lockfile." },
+          { name: "Hosted runtime", detail: "A dedicated systemd service runs Node.js. Eligible jobs launch SSH workers on demand." },
+        ],
+        connections: ["Package", "Activate"],
+      }],
+      links: [{ title: "Worker dependencies", href: source + "/web/package.json" }, { title: "Service and SSH architecture", href: source + "/docs/WEB-ARCHITECTURE.md" }],
+    }],
+  },
+  {
+    path: "android-architecture", label: "Android app", title: "How the Android app works",
+    intro: "Rookstride on Android has two jobs. It can administer a VPS directly over SSH, and it can carry this device’s traffic through a selected VPN connection.",
+    sections: [{
+      id: "management", title: "Manage servers from Android",
+      diagrams: [{
+        title: "Management path · Android to Ubuntu",
+        nodes: [
+          { name: "Servers screen", detail: "Java controllers read the selected setup from the device vault. Android Keystore protects its encryption key." },
+          { name: "Android SSH client", detail: "JSch verifies the server fingerprint. SSH and SFTP carry the reviewed operation and required files." },
+          { name: "Your VPS", detail: "The gateway runs the job and returns progress, user details or the requested profile." },
+        ],
+        connections: ["Select a setup", "Direct SSH"],
+      }],
+      paragraphs: ["The Android app makes its own management connection from the phone or tablet. The encrypted .rookaccess file lets you reopen the same setup on Web or Android."],
+      links: [{ title: "Android SSH client", href: androidCode + "/Ssh.java" }, { title: "Encrypted vault", href: androidCode + "/Vault.java" }, { title: "Owner access and device files", href: "/docs/owner-access" }],
+    }, {
+      id: "traffic", title: "Connect this device",
+      diagrams: [{
+        title: "Traffic path · when you tap Connect",
+        nodes: [
+          { name: "Selected apps", detail: "Android applies the device’s per-app routing policy." },
+          { name: "VPN service", detail: "Android VpnService provides a virtual network interface to the selected embedded engine." },
+          { name: "VPN gateway", detail: "The entry receives the tunnel. A Double VPN continues through its exit VPS." },
+        ],
+        connections: ["IP packets", "VPN tunnel"],
+      }],
+      paragraphs: ["The profile selects the protocol engine. Examples include strongSwan for IKEv2, AmneziaWG’s Go backend and OpenVPN 3 Core through a native JNI bridge. Connecting the device and choosing apps for the tunnel are Android actions."],
+      links: [{ title: "Android VPN service", href: androidCode + "/engine/EngineVpnService.java" }, { title: "Embedded engines by protocol", href: alpha14 + "/docs/EMBEDDED-ENGINES.md" }],
+    }, {
+      id: "build", title: "How the Android release is built",
+      diagrams: [{
+        title: "Android build · from pinned inputs to APK",
+        nodes: [
+          { name: "Pinned sources", detail: "Python prepares the Java overlay, resources, gateway recipes and upstream strongSwan sources." },
+          { name: "Native engines", detail: "The Android NDK and Go toolchain build native components for the supported device architectures." },
+          { name: "Android package", detail: "Gradle assembles the app. Release signing produces ARM64 and universal APKs with corresponding source." },
+        ],
+        connections: ["Prepare", "Package and sign"],
+      }],
+      paragraphs: ["The source package records upstream versions, build recipes and notices. Some dependencies, including Cronet libraries used by NaïveProxy, are pinned upstream binaries."],
+      links: [{ title: "Android build guide", href: alpha14 + "/docs/BUILD.md" }, { title: "Build entry point", href: alpha14 + "/scripts/build-android.sh" }, { title: "Download the signed release", href: "/downloads" }, { title: "Manual for Android 0.4.0-alpha14", href: "/docs/android/0.4.0-alpha14" }],
     }],
   },
   {
@@ -157,9 +305,9 @@ const pages: DocPage[] = [
     path: "versions", label: "Documentation versions", title: "Documentation versions",
     intro: "Use the current guides for the hosted web workspace and MCP. For an Android installation, choose the version shown in the app.",
     sections: [{
-      id: "web", title: "Web workspace and MCP",
+      id: "web", title: "Web app workspace and MCP",
       paragraphs: ["The hosted services roll out independently of Android. The current guides describe the public example, the local operator and the management controls available in an enabled workspace."],
-      links: [{ title: "Web workspace", href: "/docs/web-architecture" }, { title: "Connect an AI assistant", href: "/docs/assistant" }, { title: "Service status", href: "/status" }],
+      links: [{ title: "Web app workspace", href: "/docs/web-architecture" }, { title: "Connect an AI assistant", href: "/docs/assistant" }, { title: "Service status", href: "/status" }],
     }, {
       id: "android", title: "Android manuals", links: [
         { title: "Android 0.4.0-alpha14", href: "/docs/android/0.4.0-alpha14" }, { title: "Android 0.4.0-alpha7", href: "/docs/android/0.4.0-alpha7" }, { title: "All tagged releases", href: repository + "/releases" },
@@ -212,7 +360,7 @@ export const docs = {
   assistantSetup: "Set up your assistant",
   groups: [
     { title: "Get started", paths: ["", "assistant", "owner-access"] },
-    { title: "Architecture", paths: ["web-architecture", "mcp-architecture"] },
+    { title: "Architecture", paths: ["web-architecture", "mcp-architecture", "ssh-worker", "android-architecture"] },
     { title: "Reference", paths: ["licensing", "versions"] },
   ],
   homeGroups: [
@@ -222,7 +370,9 @@ export const docs = {
     ] },
     { title: "Understand the architecture", entries: [
       { path: "web-architecture", icon: "browser", detail: "Follow a browser action through the SSH worker to your own VPN server." },
-      { path: "mcp-architecture", icon: "server", detail: "See where an assistant gets its permissions and how a profile reaches its owner." },
+      { path: "mcp-architecture", icon: "agent", detail: "See where an assistant gets its permissions and how a profile reaches its owner." },
+      { path: "ssh-worker", icon: "server", detail: "Follow an approved job through host-key verification and a gateway recipe." },
+      { path: "android-architecture", icon: "phone", detail: "Explore server management, device tunnels and the Android build." },
     ] },
     { title: "Source and releases", entries: [
       { path: "versions", icon: "book", detail: "Read the manual and test notes for the Android version you use." },

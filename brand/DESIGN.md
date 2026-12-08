@@ -166,3 +166,9 @@ internet remain clear. Opportunity icons sit with the endpoint, not across lines
 Preserve Rook's single supervisor role above the scene. Phone-based VPN ownership,
 sharing and ongoing control are the provider proposition; free software and paid
 infrastructure have separate roles. No native/story asset changes follow.
+
+## Journey illustration on the public homepage
+
+Use the approved Persia-inspired scene for the illustrated journey. Rook compares a hand-marked field atlas with landmarks along a fading trail. Preserve the complete two-page spread, visible trail and 3:2 composition at each display width. The story card links to the illustrated journey in Comics.
+
+Generate browser renditions from the approved master, preserve the proportions in markup and CSS, and check both small-screen detail and actual transfer size. Keep the cover art separate from the route diagram, which visitors can expand and explore.

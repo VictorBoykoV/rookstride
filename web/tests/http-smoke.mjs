@@ -33,6 +33,10 @@ for (const route of [
   "/how-it-works",
   "/docs",
   "/docs/assistant",
+  "/docs/web-architecture",
+  "/docs/mcp-architecture",
+  "/docs/ssh-worker",
+  "/docs/android-architecture",
   "/docs/licensing",
   "/docs/android/0.4.0-alpha14",
   "/docs/android/0.4.0-alpha7",
@@ -57,6 +61,10 @@ const serviceStatus = await request("/status");
 assert.match(serviceStatus.headers.get("cache-control"), /no-store/);
 const serviceStatusHtml = await serviceStatus.text();
 assert.match(serviceStatusHtml, /Verified VPN installs/);
+assert.match(serviceStatusHtml, /Managed MCP sign-in and discovery/);
+assert.match(serviceStatusHtml, /Read-only MCP example/);
+assert.match(serviceStatusHtml, /Android ARM64 download/);
+assert.match(serviceStatusHtml, /Universal APK on GitHub/);
 assert.doesNotMatch(serviceStatusHtml, /SSH failures in the last minute|Job timings and outcomes/);
 const anonymousOperations = await request("/admin/operations");
 assert.doesNotMatch(await anonymousOperations.text(), /Capacity and worker health|No worker report is available/);
@@ -77,56 +85,44 @@ assert.equal((hero.match(/<a /g) || []).length, 1);
 assert.ok(
   hero.includes('id="how-it-works"') && hero.includes('data-mode="single"'),
 );
-assert.ok(hero.includes("pay them directly"));
+assert.ok(hero.includes("Free and open source. You pay for hosting."));
+assert.ok(hero.includes("Explore diagram") && hero.includes('aria-expanded="false"'));
 const homeOptions = homeHtml.slice(optionsStart, guideStart);
-for (const [page, title] of [
-  ["manage", "Web browser"],
-  ["downloads", "Android phone"],
-  ["agents", "AI assistant"],
+for (const [method, label, href] of [
+  ["web", "Web app", "/manage"],
+  ["android", "Android app", "/downloads"],
+  ["mcp", "AI assistant (MCP)", "/mcp"],
 ]) {
-  const row = homeOptions.match(
-    new RegExp(`<a[^>]*href="/${page}"[^>]*>([\\s\\S]*?)</a>`),
-  )?.[1];
-  assert.ok(row?.includes(`<h3>${title}</h3>`) && row.includes("<svg"));
+  assert.ok(homeOptions.includes(`role="tab" id="method-${method}"`) && homeOptions.includes(label));
+  assert.ok(homeOptions.includes(`role="tabpanel" id="panel-${method}"`) && homeOptions.includes(`href="${href}"`));
 }
-assert.equal((homeOptions.match(/<a /g) || []).length, 6);
-assert.ok(homeOptions.includes('href="/how-it-works"'));
-assert.match(homeHtml, /href="\/how-it-works">How it works<\/a>/);
-assert.ok(
-  homeOptions.includes('href="/manage#practice"') &&
-    homeOptions.includes('href="/connect"'),
-);
+for (const href of ["/manage#practice", "/docs/assistant", "/agents", "/connect"]) {
+  assert.ok(homeOptions.includes(`href="${href}"`));
+}
 assert.match(homeHtml, /<title>Rookstride – Build your own VPN<\/title>/);
-assert.match(
-  homeHtml,
-  /<link\b(?=[^>]*\brel="icon")(?=[^>]*\bhref="\/brand\/rook\.svg")[^>]*>/,
-);
+assert.match(homeHtml, /<link\b(?=[^>]*\brel="icon")(?=[^>]*\bhref="\/brand\/rook\.svg")[^>]*>/);
 assert.ok(ownershipStart > guideStart);
-assert.ok(
-  homeHtml.indexOf('src="/brand/rook-bridge-team.webp"') > ownershipStart,
-);
-assert.ok(homeHtml.includes("Filter out ads and trackers"));
+assert.ok(homeHtml.includes("Filter ads and trackers"));
 assert.ok(homeHtml.includes('href="/comics#rook-origin"'));
-assert.ok(
-  (await request("/comics").then((r) => r.text())).includes('id="rook-origin"'),
-);
-assert.equal(
-  (await request("/comics/missing-chapter-for-local-check")).status,
-  404,
-);
-const bridgeSources = [...homeHtml.matchAll(/(\/_next\/static\/media\/rook-bridge-team-(\d+)\.[a-f0-9]{8}\.avif) (\d+)w/g)];
-assert.deepEqual(bridgeSources.slice(0, 3).map(match => [match[2], match[3]]), [["384", "384"], ["672", "672"], ["1000", "1000"]]);
-for (const [, path] of bridgeSources.slice(0, 3)) {
+assert.ok((await request("/comics").then(r => r.text())).includes('id="rook-origin"'));
+assert.equal((await request("/comics/missing-chapter-for-local-check")).status, 404);
+const picture = homeHtml.match(/<picture>([\s\S]*?)<\/picture>/)?.[1];
+assert.ok(picture && homeHtml.indexOf(picture) > ownershipStart);
+const avifs = [...picture.matchAll(/(\/_next\/static\/media\/rook-persia-atlas-(\d+)\.[a-f0-9]{8}\.avif) (\d+)w/g)];
+assert.deepEqual(avifs.map(match => [match[2], match[3]]), [["384", "384"], ["672", "672"], ["1008", "1008"]]);
+for (const [, path] of avifs) {
   const response = await request(path);
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get("content-type"), /image\/avif/);
+  assert.ok(response.ok && response.headers.get("content-type")?.includes("image/avif"));
 }
-const bridge = await request("/brand/rook-bridge-team.webp");
-assert.equal(bridge.status, 200);
-assert.match(bridge.headers.get("content-type"), /image\/webp/);
-pass(
-  "homepage opens with setup and the interactive route, then the bridge-building illustration links to Rook’s origin",
-);
+const webp = picture.match(/src="(\/_next\/static\/media\/rook-persia-atlas\.[a-f0-9]{8}\.webp)"/)?.[1];
+assert.ok(webp && picture.includes('loading="lazy"') && picture.includes('decoding="async"'));
+assert.match((await request(webp)).headers.get("content-type"), /image\/webp/);
+const footer = homeHtml.match(/<footer[\s\S]*?<\/footer>/)?.[0];
+assert.ok(footer);
+for (const group of ["Get connected", "Explore", "Project"]) assert.ok(footer.includes(`<h2>${group}</h2>`));
+for (const href of ["/manage", "/downloads", "/mcp", "/connect", "/docs", "/journal", "/comics", "/providers",
+  "https://github.com/VictorBoykoV/rookstride", "/docs/licensing", "/status"]) assert.ok(footer.includes(`href="${href}"`));
+pass("homepage presents the three setup methods, accessible route, grouped footer and responsive Persia atlas");
 const setupGuide = homeHtml.match(
   /<section[^>]*aria-labelledby="setup-guide-title"[^>]*>([\s\S]*?)<\/section>/,
 )?.[1];
@@ -546,7 +542,7 @@ if (init.initialized) {
     assert.equal(chapter.status, 201);
     chapterId = (await chapter.json()).doc.id;
     assert.equal((await request(storyPath)).status, 404);
-    assert.ok(!(await request("/").then((r) => r.text())).includes(storyPath));
+    assert.ok(!(await request("/comics").then((r) => r.text())).includes(`href="${storyPath}"`));
     const approveMedia = await request(`/api/media/${mediaId}`, {
       method: "PATCH",
       headers: auth,
@@ -558,7 +554,9 @@ if (init.initialized) {
       storyHome.indexOf('id="story-title"') >
         storyHome.indexOf('id="ownership-heading"'),
     );
-    assert.ok(storyHome.includes(`href="${storyPath}"`));
+    assert.ok(storyHome.includes('href="/comics#rook-origin"'));
+    const library = await request("/comics").then((r) => r.text());
+    assert.ok(library.includes(`href="${storyPath}"`));
     const storyResponse = await request(storyPath);
     assert.equal(storyResponse.status, 200);
     const storyHtml = await storyResponse.text();
@@ -577,7 +575,7 @@ if (init.initialized) {
     });
     assert.equal(unpublish.status, 200);
     assert.equal((await request(storyPath)).status, 404);
-    assert.ok(!(await request("/").then((r) => r.text())).includes(storyPath));
+    assert.ok(!(await request("/comics").then((r) => r.text())).includes(`href="${storyPath}"`));
     const withdrawMedia = await request(`/api/media/${mediaId}`, {
       method: "PATCH",
       headers: auth,

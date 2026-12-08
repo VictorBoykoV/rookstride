@@ -315,3 +315,20 @@
     padding-block-end: env(safe-area-inset-bottom);
   }
 }
+
+/* The homepage preview keeps the four stops on one horizontal track. */
+.summaryMap.map { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); min-height: 123px; margin: 0; }
+.summaryMap .wideLines { display: block; }
+.summaryMap .compactLines, .summaryMap .note, .summaryMap .activitySymbols { display: none; }
+.summaryMap .node { margin: 0; padding: 3px 4px; min-height: 44px; max-width: calc(100% - 4px); gap: 2px; }
+.summaryMap .glyph { width: 16px; height: 16px; margin: 0; }
+.summaryMap .name { font-size: 12px; line-height: 1.15; }
+.summaryMap .node[data-slot="device"] { grid-area: 2 / 1; }
+.summaryMap .node[data-slot="internet"] { grid-area: 2 / 4; }
+.summaryMap .node[data-slot="single"] { grid-area: 1 / 2 / 2 / 4; }
+.summaryMap .node[data-slot="entry"] { grid-area: 1 / 2; }
+.summaryMap .node[data-slot="exit"] { grid-area: 1 / 3; }
+.summaryMap .node[data-slot="filter"] { grid-area: 2 / 2 / 3 / 4; }
+.summaryMap .firstArrow { left: 23%; top: 25%; --angle: 45deg; }
+.summaryMap .bridgeArrow { left: 50%; top: 25%; --angle: 45deg; }
+.summaryMap .lastArrow { left: 87.5%; top: 50%; --angle: 135deg; }

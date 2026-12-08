@@ -12,6 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { discoverOAuthServerInfo, exchangeAuthorization, extractWWWAuthenticateParams,
   startAuthorization } from "@modelcontextprotocol/sdk/client/auth.js";
+import { probeManaged } from "../src/lib/public-status.ts";
 import { createHostedMcpOAuth } from "../src/lib/hosted-mcp-oauth.mjs";
 import { createPilotAssistant } from "../src/lib/pilot-assistant.mjs";
 
@@ -276,4 +277,30 @@ test("denial, code expiry, client revocation, owner revocation before exchange a
   const expiring = (await f.exchange(end, await f.approve(end))).access_token;
   f.advance(10 * 60_000);
   assert.equal((await f.status(expiring)).status, 401);
+});
+
+test("managed status verifies the dedicated sign-in challenge and metadata without authorization or worker dispatch", async () => {
+  const origin = new URL("https://workspace.example");
+  const resourceOrigin = new URL("https://mcp.example");
+  const noDispatch = () => assert.fail("Status discovery dispatched a privileged operation");
+  const oauth = createHostedMcpOAuth({ origin, resourceOrigin, clients, authorize: noDispatch,
+    assistant: { isActiveGrant: noDispatch, handle: noDispatch } });
+  let sparseChallenge = false;
+  const requests = [];
+  async function probe(port, host, path, body) {
+    assert.equal(port, 3105);
+    assert.equal(body, undefined);
+    requests.push([host, path]);
+    const response = await oauth.handle(new Request("https://" + host + path, { headers: { host } }));
+    return { status: response.status, headers: sparseChallenge ? {} : Object.fromEntries(response.headers), body: await response.text() };
+  }
+  assert.equal(await probeManaged(origin, probe), true);
+  assert.deepEqual(requests, [
+    [origin.host, "/.well-known/oauth-protected-resource/vpn/mcp"],
+    [resourceOrigin.host, "/mcp"],
+    [resourceOrigin.host, "/.well-known/oauth-protected-resource/mcp"],
+  ]);
+  sparseChallenge = true;
+  assert.equal(await probeManaged(origin, probe), false);
+  assert.equal(await probeManaged(origin, async () => { throw new Error("offline"); }), undefined);
 });

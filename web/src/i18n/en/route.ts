@@ -48,6 +48,11 @@ export const route = {
   },
   guide: {
     title: "Rook’s guide to your connection",
+    routeTitle: "Your VPN route",
+    expand: "Explore diagram",
+    collapse: "Compact view",
+    routeBenefit: "A VPN can offer another route to blocked apps and services.",
+    stops: { device: "Device", server: "Your server", entry: "Entry VPS", exit: "Exit VPS", internet: "Internet" },
     pickRoute: "Choose your route",
     modes: {
       single: { name: "Single VPN", servers: "One rented server" },
@@ -58,22 +63,22 @@ export const route = {
       two: "Here, a server in your country passes your connection to a second server abroad.",
     },
     setup: {
-      title: "Set up your VPN with Rook",
+      title: "Set up and share your VPN",
       rent: {
-        title: "Choose where to rent",
-        body: "Pick a provider and rent a fresh Ubuntu server in the location you want.",
+        title: "Choose a server",
+        body: "Use an Ubuntu server you already have, or rent one.",
       },
       details: {
-        title: "Find your server details",
-        body: "Get the server address from your provider. Rook helps you check its identity before you sign in.",
+        title: "Install the VPN",
+        body: "Choose a protocol. Rook installs it on your server.",
       },
       connect: {
-        title: "Connect your first device",
-        body: "Review the changes Rook proposes, approve the VPN setup, then connect from your phone or computer.",
+        title: "Connect a device",
+        body: "Import your VPN profile on a phone, tablet, or computer.",
       },
       invite: {
         title: "Invite someone",
-        body: "Give a friend their own VPN login. You can remove their access later.",
+        body: "Create a separate profile for each person you invite.",
       },
     },
   },

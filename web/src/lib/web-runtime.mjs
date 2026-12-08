@@ -9,6 +9,8 @@ export const indexableSitePaths = [
   "/docs/assistant",
   "/docs/web-architecture",
   "/docs/mcp-architecture",
+  "/docs/ssh-worker",
+  "/docs/android-architecture",
   "/docs/owner-access",
   "/docs/licensing",
   "/docs/versions",
@@ -143,7 +145,10 @@ export function publicReaderRoute(encodedPath, method) {
     )
   )
     return true;
-  if (/^\/_next\/static\/media\/rook-bridge-team-(?:384|672|1000)\.[a-f0-9]{8}\.avif$/.test(path))
+  if (
+    /^\/_next\/static\/media\/(?:rook-bridge-team-(?:384|672|1000)|rook-persia-atlas-(?:384|672|1008))\.[a-f0-9]{8}\.avif$/.test(path) ||
+    /^\/_next\/static\/media\/rook-persia-atlas\.[a-f0-9]{8}\.webp$/.test(path)
+  )
     return true;
   if (/^\/_next\/static\/[\w.()[\]/-]+\.(?:js|css|woff2?)$/.test(path))
     return true;
