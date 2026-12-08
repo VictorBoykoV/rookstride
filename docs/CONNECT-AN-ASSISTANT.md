@@ -102,12 +102,29 @@ the second. [Architecture](WEB-ARCHITECTURE.md)
 
 ### Which features carry over?
 
-Installation, guest management, profile delivery and reading DNS settings
-are shared server tasks. In an end-to-end test, a registered MCP client
-installed IKEv2 on a real VPS, created a guest and prepared its profile.
-The signed Android app on an emulator connected with that profile, and a
-separate app saw the VPS’s public IPv4 over HTTPS. Guest revocation restored
-the original roster.
+A registered MCP client installed IKEv2 on a real VPS. Subsequent owner-approved
+tests on that server verified three workflows.
+
+- **Share guest access.** After rotating an IKEv2 guest’s password, the owner
+  downloaded a strongSwan profile (`.sswan`) and a Rookstride connection bundle
+  (`.rookbundle`). Both contained the new VPN password. Revoking the guest
+  restored the original account list.
+- **Add another protocol.** The client tested OpenVPN and AmneziaWG 3.1
+  alongside IKEv2 in separate runs. The OpenVPN guest’s `.ovpn` contained a
+  certificate signed by the VPN’s certificate authority and a matching private
+  key. The AmneziaWG guest’s `.conf` pointed to the approved server and UDP
+  port and included the expected routes and DNS servers. For each protocol,
+  the native file and `.rookbundle` held matching guest credentials. After each
+  run, the client revoked the guest and removed the extra protocol. The original
+  IKEv2 accounts and services passed their checks both times.
+- **Change DNS filtering.** The client applied Strong and then Strict. The
+  browser and MCP both confirmed the return to the original Standard preset.
+
+The signed Rookstride Android app connected with an IKEv2 guest profile on
+one emulator and imported a fresh OpenVPN `.ovpn` through the file picker on
+another. In each test, an independent app saw the VPS’s public IPv4 address
+over HTTPS. In the OpenVPN test it also detected the Android VPN connection
+and confirmed that disconnecting returned traffic to the ordinary connection.
 
 The available tools depend on the connector, server, protocol and permissions.
 Hosted Double VPN replacement and recovery have separate two-server acceptance
