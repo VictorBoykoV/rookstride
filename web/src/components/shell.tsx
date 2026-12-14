@@ -10,11 +10,14 @@ type SiteShellProps = { navigationOrigin?: string; workspace?: string };
 export function Header({ navigationOrigin = "" }: SiteShellProps) {
   const destinations = [
     [copy.how, "/how-it-works"],
+    [copy.rent, "/rent-a-server"],
+    [home.device, "/connect"],
+    [copy.docs, "/docs"],
     [copy.journal, "/journal"],
     [copy.providers, "/providers"],
   ];
   const links = destinations.map(([label, path]) => (
-    <Link key={path} href={navigationOrigin + path}>
+    <Link key={path} href={navigationOrigin + path} prefetch={false}>
       {label}
     </Link>
   ));
@@ -34,7 +37,13 @@ export function Header({ navigationOrigin = "" }: SiteShellProps) {
         </nav>
         <details className={styles.menu}>
           <summary>{copy.menu}</summary>
-          <nav aria-label={copy.mainNav}>{links}</nav>
+          <nav aria-label={copy.mainNav}>
+            {destinations.map(([label, path]) => (
+              <a key={path} href={navigationOrigin + path}>
+                {label}
+              </a>
+            ))}
+          </nav>
         </details>
         <Link
           href={navigationOrigin + "/#setup-options"}
@@ -57,6 +66,7 @@ export function Footer({
       title: copy.getConnected,
       links: [
         [copy.webApp, workspace],
+        [copy.rent, navigationOrigin + "/rent-a-server"],
         [copy.android, navigationOrigin + "/downloads"],
         [copy.agents, navigationOrigin + "/mcp"],
         [home.device, navigationOrigin + "/connect"],
@@ -65,6 +75,7 @@ export function Footer({
     {
       title: copy.explore,
       links: [
+        [copy.how, navigationOrigin + "/how-it-works"],
         [copy.docs, navigationOrigin + "/docs"],
         [copy.journal, navigationOrigin + "/journal"],
         [copy.comics, navigationOrigin + "/comics"],
@@ -97,10 +108,7 @@ export function Footer({
               <ul>
                 {group.links.map(([label, href]) => (
                   <li key={label}>
-                    <Link
-                      href={href}
-                      prefetch={label === copy.status ? false : undefined}
-                    >
+                    <Link href={href} prefetch={false}>
                       {label === copy.source && (
                         <img
                           src="/brand/github-mark.svg"

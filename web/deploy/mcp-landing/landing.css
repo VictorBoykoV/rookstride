@@ -239,3 +239,34 @@ header a:hover,
     min-height: 44px;
   }
 }
+
+@media (max-width: 1060px) {
+  .desktopNav { display:none; }
+  .menu { display:block; margin-inline-start:auto; }
+  .menu summary { cursor:pointer; }
+  .menu summary::-webkit-details-marker {display:none;}
+  .menu nav {
+    position:absolute; z-index:10; inset-inline-end:0; top:100%;
+    display:grid; min-width:12rem; padding: .5rem 1rem;
+    background:white; border:1px solid var(--border); border-radius: .7rem;
+    box-shadow:0 12px 28px #1b29371a;
+  }
+  .menu nav a {display:flex; align-items:center; min-height:44px; font-size: .95rem;}
+}
+@media (max-width: 420px) {
+  .headerInner {gap:5px;}
+  .start {padding-inline: .55rem; white-space:nowrap;}
+  .start svg {display:none;}
+  .menu summary {font-size:0; width:36px; justify-content:center;}
+  .menu summary::after {content:"☰"; font-size:1.2rem; padding:0;}
+}
+@media (max-width: 330px) {
+  .brand {font-size:1rem;}
+  .start {font-size:.76rem;}
+}
+
+body {
+  background:
+    radial-gradient(ellipse 62% 22rem at 92% 0%, #ffecdf99, transparent 96%),
+    radial-gradient(ellipse 74% 24rem at 8% 0%, #e7eff9aa, transparent 96%), white;
+}

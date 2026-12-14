@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { Icon } from "./icons";
 
 export type Host = "Codex" | "Claude Code" | "Cursor" | "Gemini CLI" | "Antigravity";
+const displayName = (host: Host) => host === "Cursor" ? "Grok Build (Cursor)" : host;
 const hosts: Host[] = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "Antigravity"];
 const slugs = {
   Codex: "codex",
@@ -177,7 +178,7 @@ export function AgentSetup({
             <button
               type="button"
               key={name}
-              aria-label={formatMessage(copy.show, { host: name })}
+              aria-label={formatMessage(copy.show, { host: displayName(name) })}
               aria-pressed={host === name}
               onClick={() => choose(name)}
             >
@@ -186,7 +187,7 @@ export function AgentSetup({
                   ? <img src={`/brand/assistants/${clients[name].icon}`} width="32" height="32" alt="" />
                   : <Icon name="agent" width="28" height="28" />}
               </span>
-              <strong>{name}</strong>
+              <strong>{displayName(name)}</strong>
               <span>
                 {copy.steps}
                 <Icon name="arrow" />
@@ -197,7 +198,7 @@ export function AgentSetup({
       </div>
       <div className="agent-instructions">
         <h2 ref={instructions} tabIndex={-1}>
-          {formatMessage(copy.connect, { host })}
+          {formatMessage(copy.connect, { host: displayName(host) })}
         </h2>
         <ol className="connection-steps">
           <li>
@@ -212,7 +213,7 @@ export function AgentSetup({
           <details className="agent-terminal-help">
             <summary>{copy.terminalMissing}</summary>
             <a className="text-link" href={clients[host].install} target="_blank" rel="noreferrer">
-              {formatMessage(copy.installGuide, { host })}<Icon name="external" />
+              {formatMessage(copy.installGuide, { host: displayName(host) })}<Icon name="external" />
             </a>
           </details>
         )}
@@ -226,7 +227,7 @@ export function AgentSetup({
         </section>
         <p className="agent-help">
           <a href={clients[host].url} target="_blank" rel="noreferrer">
-            {formatMessage(copy.docs, { host })}
+            {formatMessage(copy.docs, { host: displayName(host) })}
             <Icon name="external" />
           </a>
         </p>
@@ -271,7 +272,7 @@ export function AgentSetup({
               <RichMessage
                 text={copy.open}
                 values={{
-                  host,
+                  host: displayName(host),
                   file: (
                     <bdi dir="ltr" className="config-location">
                       {clients[host].file}
@@ -283,8 +284,8 @@ export function AgentSetup({
             <li>{copy.merge}</li>
             <li>{copy.reload}</li>
           </ol>
-          <CopyBlock label={formatMessage(copy.settings, { host })} value={config} action={copy.copySettings}
-            onCopy={() => copyText(config, formatMessage(copy.settingsCopied, { host }))} />
+          <CopyBlock label={formatMessage(copy.settings, { host: displayName(host) })} value={config} action={copy.copySettings}
+            onCopy={() => copyText(config, formatMessage(copy.settingsCopied, { host: displayName(host) }))} />
           <section className="agent-task">
             <h3>{copy.taskHeading}</h3>
             <p className="prepared-task" tabIndex={0}>

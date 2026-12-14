@@ -19,10 +19,11 @@ export const site = {
     webApp: "Web app",
     comics: "Comics",
     providers: "For providers",
+    rent: "Rent a server",
     docs: "Docs",
-    start: "Set up your VPN",
+    start: "Set up my VPN",
     menu: "Menu",
-    getConnected: "Get connected",
+    getConnected: "Get started",
     explore: "Explore",
     project: "Project",
     license: "License",
@@ -39,7 +40,7 @@ export const site = {
   },
   layout: {
     skip: "Skip to content",
-    pageTitle: "Rookstride – Build your own VPN",
+    pageTitle: "Rookstride – Run a VPN you control",
     description:
       "Rent a server, set up your own VPN and choose who can use it. Explore Rookstride with Rook as your guide.",
   },
@@ -130,11 +131,11 @@ export const site = {
     action: "Try the VPN setup demo",
   },
   home: {
-    metaTitle: "Rookstride – Build your own VPN",
+    metaTitle: "Rookstride – Run a VPN you control",
     metaDescription:
       "Set up a VPN on an Ubuntu server you rent. Explore single-server VPN, two-server Double VPN, and DNS filtering for ads and trackers.",
     ...tagline,
-    lead: "Rook sets up a VPN on your server and helps you manage it. You choose who can connect.",
+    lead: "Rookstride sets up your VPN on a server you rent or links two for Double VPN. You choose the protocols and who can connect.",
     start: "Set up your VPN",
     cost: "Free and open source. You pay for hosting.",
     options: "Choose how to set up your VPN",
@@ -318,7 +319,7 @@ export const site = {
     assistant: {
       name: "AI assistant",
       description:
-        "Connect Codex, Claude Code, Cursor or Gemini CLI to the local tool for setting up and managing your own VPN.",
+        "Connect Codex, Claude Code, Grok Build (Cursor) or Gemini CLI to the local tool for setting up and managing your own VPN.",
       action: "Connect an assistant",
     },
   },
@@ -439,7 +440,7 @@ export const site = {
   },
   agents: {
     back: "← Other ways to get started",
-    title: "Connect your AI assistant to Rookstride",
+    title: "Try the read-only MCP example",
     lead: "The Model Context Protocol (MCP) lets your assistant use Rookstride tools from a conversation. Start with a sample server. You can try it before renting a VPS or sharing any credentials.",
     startExample: "Set up my assistant",
     goWorkspace: "I have a VPN to manage",
@@ -496,7 +497,7 @@ export const site = {
     details: "Development and compatibility details",
     compatible:
       "The connector uses local MCP over standard input and output and has passed MCP SDK tests. The setup follows each assistant’s documentation. Compatibility with each installed app still needs its own check.",
-    metaTitle: "Connect your AI assistant to Rookstride",
+    metaTitle: "Try the read-only MCP example and local operator",
     operatorTitle: "What your assistant can manage",
     operatorBody:
       "It supports ten Single VPN methods and can manage accounts, save profiles, and remove owned VPN components. Double VPN also supports encrypted recovery files. Reviewed Ubuntu rebuilds are available on eligible servers when enabled. Check the setup guide for supported routes and recovery options.",
@@ -504,7 +505,7 @@ export const site = {
   mcpLanding: {
     title: "Rookstride’s public MCP examples",
     intro:
-      "Add this address to an MCP-compatible assistant to try a sample server. The guide includes Codex, Claude Code, Cursor, Gemini CLI and Antigravity.",
+      "Add this address to an MCP-compatible assistant to try a sample server. The guide includes Codex, Claude Code, Grok Build (Cursor), Gemini CLI and Antigravity.",
     endpoint: "MCP server URL",
     setup: "Connect your assistant",
     practice: "The connector uses read-only practice examples.",
@@ -518,14 +519,14 @@ export const site = {
     previewLead: {
       codex: "Open Terminal on your Mac and run the command below. It adds the example to your Codex settings.",
       claude: "In Terminal, open the project folder where you use Claude Code. This command adds the example for you in this folder.",
-      cursor: "In your Cursor project, open or create .cursor/mcp.json. If it already has an mcpServers section, add just the rookstride-preview entry inside it.",
+      cursor: "In your Grok Build (Cursor) project, open or create .cursor/mcp.json. If it already has an mcpServers section, add just the rookstride-preview entry inside it.",
       gemini: "In Terminal, open the project folder where you use Gemini CLI. This command adds the example to that project’s .gemini/settings.json.",
       antigravity: "In the Antigravity IDE, open the agent panel’s … menu. Choose MCP Servers → Manage MCP Servers → View raw config. If mcpServers already exists, add just the rookstride-preview entry inside it.",
     },
     previewCheck: {
       codex: "Start a new Codex CLI session, enter /mcp and look for rookstride-preview.",
       claude: "Start Claude Code in the same folder. Enter /mcp and check that rookstride-preview is connected.",
-      cursor: "Save the file and open MCP settings in Cursor. Enable rookstride-preview if prompted and check that its tools appear.",
+      cursor: "Save the file and open MCP settings in Grok Build (Cursor). Enable rookstride-preview if prompted and check that its tools appear.",
       gemini: "Start Gemini CLI in the same folder, enter /mcp and look for rookstride-preview and its tools.",
       antigravity: "Save the configuration, return to Manage MCP Servers and refresh the list. Check that rookstride-preview has tools available.",
     },

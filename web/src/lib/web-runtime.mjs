@@ -20,6 +20,7 @@ export const indexableSitePaths = [
   "/how-it-works",
   "/journal",
   "/providers",
+  "/rent-a-server",
   "/start",
 ];
 const discoveryPaths = new Set(["/robots.txt", "/sitemap.xml", "/llms.txt"]);

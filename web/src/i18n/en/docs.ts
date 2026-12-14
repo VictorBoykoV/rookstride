@@ -37,7 +37,7 @@ const pages: DocPage[] = [
     sections: [],
   },
   {
-    path: "assistant", label: "Connect an AI assistant", title: "Connect your AI assistant to Rookstride",
+    path: "assistant", label: "Connect an AI assistant", title: "Connect an AI assistant using MCP",
     intro: "In your assistant, add a remote MCP server using Streamable HTTP. Choose an address below.",
     sections: [{
       id: "manage", title: "Manage your VPN",
@@ -365,7 +365,7 @@ export const docs = {
   ],
   homeGroups: [
     { title: "Use Rookstride", entries: [
-      { path: "assistant", icon: "agent", detail: "Connect Codex, Claude Code, Cursor, Gemini CLI or Antigravity to the public example." },
+      { path: "assistant", icon: "agent", detail: "Connect Codex, Claude Code, Grok Build (Cursor), Gemini CLI or Antigravity to the public example." },
       { path: "owner-access", icon: "download", detail: "Reopen your workspace, share a guest connection or recover a server operation." },
     ] },
     { title: "Understand the architecture", entries: [

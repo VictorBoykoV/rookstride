@@ -92,6 +92,9 @@ test("public reading only permits named pages and single-file asset routes", () 
     "/agents",
     "/comics/story-1",
     "/connect",
+    "/rent-a-server",
+    "/brand/rook-celebrate.svg",
+    "/brand/rook-builder.svg",
     "/docs",
     "/how-it-works",
     "/journal/caf%C3%A9",
@@ -875,4 +878,11 @@ test("hosted rebuild reattaches the same operation after restart and admits only
   assert.equal((await send({ action: "pairAdopt", ...originalNodes })).status, 400);
   assert.equal((await send({ action: "pairAdopt", ...returnedNodes })).status, 200);
   assert.equal(runs, 2);
+});
+
+test("reader discovery keeps rental, partnerships and public guidance separate from services", () => {
+  for (const path of ["/rent-a-server", "/providers", "/journal", "/docs/assistant", "/agents", "/connect", "/how-it-works"])
+    assert.ok(indexableSitePaths.includes(path), path);
+  for (const path of ["/mcp", "/manage", "/admin", "/api", "/status", "/vpn"])
+    assert.ok(!indexableSitePaths.includes(path), path);
 });

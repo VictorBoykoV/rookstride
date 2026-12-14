@@ -413,3 +413,19 @@ The homepage uses three AVIF renditions and one WebP fallback of the journey ill
 The GitHub mark in the project footer identifies the source repository and remains a trademark of GitHub. [GitHub logo guidance](https://github.com/logos)
 
 The public architecture guides cover the [web workspace](https://rookstride.com/docs/web-architecture), [MCP server](https://rookstride.com/docs/mcp-architecture), [SSH worker](https://rookstride.com/docs/ssh-worker) and [Android app](https://rookstride.com/docs/android-architecture). For a new guide, check the visible navigation, canonical URL, sitemap and assistant index. Inspect search exclusions by URL. Browser workspaces, private operations and MCP transport endpoints serve different purposes from indexed reader pages.
+
+### Public reader discovery
+
+For each release, run `node tests/reader-discovery.mjs` with the public
+reader role on loopback and its canonical origin configured. This checks
+the sitemap, HTML without scripts, canonical tags, assistant guidance and
+crawler rules. Keep device and assistant query links under their base
+canonical URLs. Preserve editor and workspace exclusions.
+
+The rental guide compares payment and server countries independently.
+Its [data](src/components/reader/directory.json) adapts the 30 November 2026
+[BestVPSHosting.net data](https://bestvpshosting.net/data/) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes include
+provider selection, grouping, payment names, regional checkout rules and
+first-party plan sources checked on 14 December 2026. A published location
+does not establish current inventory, payment eligibility or connectivity.

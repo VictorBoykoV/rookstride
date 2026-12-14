@@ -41,6 +41,8 @@ for (const route of [
   "/docs/android/0.4.0-alpha14",
   "/docs/android/0.4.0-alpha7",
   "/providers",
+  "/rent-a-server",
+  "/connect",
   "/agents?client=cursor",
   "/agents?client=constructor",
   "/agents",
@@ -72,34 +74,17 @@ pass("public VPN aggregate and private-only Operations view");
 const homeHtml = await request("/").then((r) => r.text());
 assert.ok(homeHtml.includes('href="/docs"'));
 assert.ok(homeHtml.includes('href="/docs/assistant"'));
-const heroStart = homeHtml.indexOf('aria-labelledby="home-title"');
+const heroStart = homeHtml.indexOf('class="hero"');
 const optionsStart = homeHtml.indexOf('id="setup-options"');
-const guideStart = homeHtml.indexOf('aria-labelledby="setup-guide-title"');
-const ownershipStart = homeHtml.indexOf('aria-labelledby="ownership-heading"');
-assert.ok(
-  heroStart >= 0 && optionsStart > heroStart && guideStart > optionsStart,
-);
-const hero = homeHtml.slice(heroStart, optionsStart);
-assert.match(hero, /href="#setup-options">Set up your VPN/);
-assert.equal((hero.match(/<a /g) || []).length, 1);
-assert.ok(
-  hero.includes('id="how-it-works"') && hero.includes('data-mode="single"'),
-);
-assert.ok(hero.includes("Free and open source. You pay for hosting."));
-assert.ok(hero.includes("Explore diagram") && hero.includes('aria-expanded="false"'));
+const guideStart = homeHtml.indexOf('class="route-band"');
+const ownershipStart = homeHtml.indexOf("What you control");
+assert.ok(heroStart >= 0 && optionsStart > heroStart && guideStart > optionsStart);
+const hero = homeHtml.slice(heroStart,optionsStart);
+for(const text of ['href="/#setup-options"', "Set up my VPN", "Try VPN setup", "Free and open source", "Beijing", "New York City", "Connect a device",'href="/manage#practice"', 'aria-pressed="true">Double VPN']) assert.ok(hero.includes(text),text);
 const homeOptions = homeHtml.slice(optionsStart, guideStart);
-for (const [method, label, href] of [
-  ["web", "Web app", "/manage"],
-  ["android", "Android app", "/downloads"],
-  ["mcp", "AI assistant (MCP)", "/mcp"],
-]) {
-  assert.ok(homeOptions.includes(`role="tab" id="method-${method}"`) && homeOptions.includes(label));
-  assert.ok(homeOptions.includes(`role="tabpanel" id="panel-${method}"`) && homeOptions.includes(`href="${href}"`));
-}
-for (const href of ["/manage#practice", "/docs/assistant", "/agents", "/connect"]) {
-  assert.ok(homeOptions.includes(`href="${href}"`));
-}
-assert.match(homeHtml, /<title>Rookstride – Build your own VPN<\/title>/);
+for(const text of ["Web app", "Android app", "AI assistant (MCP)", "Connection guide", "Try the read-only example"]) assert.ok(homeOptions.includes(text),text);
+for(const href of ["/manage","/downloads","/mcp","/manage#practice","/docs/assistant","/agents","/rent-a-server","/connect"]) assert.ok(homeOptions.includes('href="'+href+'"'),href);
+assert.ok(homeHtml.includes("<title>Rookstride – Run a VPN you control</title>"));
 assert.match(homeHtml, /<link\b(?=[^>]*\brel="icon")(?=[^>]*\bhref="\/brand\/rook\.svg")[^>]*>/);
 assert.ok(ownershipStart > guideStart);
 assert.ok(homeHtml.includes("Filter ads and trackers"));
@@ -119,24 +104,27 @@ assert.ok(webp && picture.includes('loading="lazy"') && picture.includes('decodi
 assert.match((await request(webp)).headers.get("content-type"), /image\/webp/);
 const footer = homeHtml.match(/<footer[\s\S]*?<\/footer>/)?.[0];
 assert.ok(footer);
-for (const group of ["Get connected", "Explore", "Project"]) assert.ok(footer.includes(`<h2>${group}</h2>`));
-for (const href of ["/manage", "/downloads", "/mcp", "/connect", "/docs", "/journal", "/comics", "/providers",
+for (const group of ["Get started", "Explore", "Project"]) assert.ok(footer.includes(`<h2>${group}</h2>`));
+for (const href of ["/manage", "/downloads", "/mcp", "/connect", "/docs", "/journal", "/comics", "/providers", "/rent-a-server", "/how-it-works",
   "https://github.com/VictorBoykoV/rookstride", "/docs/licensing", "/status"]) assert.ok(footer.includes(`href="${href}"`));
 pass("homepage presents the three setup methods, accessible route, grouped footer and responsive Persia atlas");
-const setupGuide = homeHtml.match(
-  /<section[^>]*aria-labelledby="setup-guide-title"[^>]*>([\s\S]*?)<\/section>/,
-)?.[1];
-assert.ok(setupGuide && !/<button|<details/.test(setupGuide));
-assert.equal((setupGuide.match(/data-art="rook-setup-map"/g) || []).length, 1);
-assert.ok(!setupGuide.includes("rook-character rook-"));
-assert.equal((setupGuide.match(/<h3>/g) || []).length, 4);
-pass("one Rook illustration guides four visible setup steps");
+const rental = await request("/rent-a-server").then(r=>r.text());
+assert.ok(rental.includes("How to rent a server") && rental.includes("HOSTKEY.com"));
+assert.equal((rental.match(/class="host-name"/g)||[]).length,210);
+assert.ok(rental.includes("creativecommons.org/licenses/by/4.0/"));
+for(const device of ["android","iphone","macos","windows"]) {
+ const html = await request("/connect?device="+device).then(r=>r.text());
+ assert.equal((html.match(/data-method=/g)||[]).length,10);
+ assert.ok(html.includes(".rookvpn") && html.includes(".rookbundle") && html.includes(".rookaccess"));
+}
+pass("the full public directory and all ten device choices render before hydration");
 const formerGuide = await request("/self-hosted-vpn", { redirect: "manual" });
 assert.equal(formerGuide.status, 308);
 assert.equal(new URL(formerGuide.headers.get("location"), base).pathname, "/how-it-works");
 const guide = await request("/how-it-works").then((r) => r.text());
-assert.match(guide, /<h1>How Rookstride works<\/h1>/);
-assert.match(guide, /aria-label="How a one-server VPN connects"/);
+assert.match(guide, /<h1>How it works<\/h1>/);
+const singleGuide = await request("/how-it-works?route=single").then(r=>r.text());
+assert.match(singleGuide, /aria-label="How a one-server VPN connects"/);
 assert.match(guide, /aria-label="How a two-server VPN connects"/);
 assert.match(guide, /<table aria-labelledby="route-comparison">/);
 assert.match(guide, /href="#route-comparison">Jump to comparison<\/a>/);
@@ -153,7 +141,8 @@ assert.doesNotMatch(
 pass("the setup guide renders locally while preview indexing remains disabled");
 const providerHtml = await request("/providers").then((r) => r.text());
 for (const [html, mode] of [
-  [homeHtml, "single"],
+  [singleGuide, "single"],
+  [homeHtml,"two"],
   [providerHtml, "two"],
 ]) {
   const map = html.match(
@@ -259,7 +248,7 @@ const headingText = (html) =>
       .replace(/\s+/g, " ")
       .trim(),
   );
-assert.ok(headingText(cursorHtml).includes("Connect Rookstride to Cursor."));
+assert.ok(headingText(cursorHtml).includes("Connect Rookstride to Grok Build (Cursor)."));
 for (const query of ["client=constructor", "client=cursor&client=gemini"]) {
   const fallbackHtml = await request(`/agents?${query}`).then((r) => r.text());
   assert.ok(headingText(fallbackHtml).includes("Connect Rookstride to Codex."));
